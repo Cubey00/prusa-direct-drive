@@ -30,7 +30,7 @@ from .auto_calibration import AutoCalibration
 from ..ipc import GUARD_STATUS
 from .left_panel import LeftPanel
 from .plates_panel import PlatesPanel
-from .printer_box import PrinterBox
+from .printer_box import PrinterBox, link_from_settings
 from .point_model import PointTableModel
 from .point_table import PointTable
 from .force_graph import ForceGraph
@@ -172,9 +172,14 @@ class MainWindow(QMainWindow):
         split.setSizes([430, 760, 430])
         self.focusfield = FocusFieldPanel(self)
         self.focusfield.hardwareActivityChanged.connect(self._optical_activity)
-        self.repeatability = RepeatabilityPanel(self.runs_folder(), self._prepare_repeatability)
+        self.repeatability = RepeatabilityPanel(
+            self.runs_folder(), self._prepare_repeatability,
+            printer_link=lambda: link_from_settings(self.settings) if self.printer.configured() else None,
+        )
         self.repeatability.activeChanged.connect(self._repeatability_activity)
         self._close_after_repeatability = False
+        self._repeatability_camera = False
+        self._repeatability_physical = False
         tabs = QTabWidget()
         tabs.addTab(split, "Print, calibration & touch")
         tabs.addTab(self.focusfield, "Focus-Field MTF")
@@ -1217,18 +1222,28 @@ class MainWindow(QMainWindow):
         return None
 
     def _repeatability_activity(self, active):
+        if active:
+            self._repeatability_camera = self.repeatability.optical.physical
+            self._repeatability_physical = (self._repeatability_camera or
+                                            (not self.repeatability.optical.active and
+                                             not self.repeatability.simulate.isChecked()))
+            if self._repeatability_camera:
+                self.photo.release()
         tabs = self.centralWidget()
         tabs.setTabEnabled(0, not active)
         tabs.setTabEnabled(1, not active)
         self.printer.hardware_busy = active
         self.printer.refresh()
         if not active:
-            if not self.repeatability.simulate.isChecked():
+            if self._repeatability_camera and not self._close_after_repeatability:
+                self.photo.resume()
+            if self._repeatability_physical:
                 # A test can home or STOP outside the print tab's tracked session.
                 self._needs_home = True
                 self._hovering = False
                 self._set_contact(None)
                 self._update_next_button(False)
+            self._repeatability_camera = self._repeatability_physical = False
             if self._close_after_repeatability:
                 QTimer.singleShot(0, self, self.close)
 

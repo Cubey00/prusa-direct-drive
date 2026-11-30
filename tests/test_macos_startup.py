@@ -1,6 +1,7 @@
 """Existing app windows can launch on macOS without opening devices."""
 import os
 from pathlib import Path
+import platform
 import subprocess
 import sys
 import textwrap
@@ -28,6 +29,20 @@ sys.meta_path.insert(0, NoCameraSDK())
                             cwd=tmp_path, env=dict(os.environ, PYTHONPATH=str(ROOT),
                             QT_QPA_PLATFORM="offscreen"), capture_output=True, text=True, timeout=30)
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.skipif(platform.machine() != "x86_64", reason="Intel macOS OpenCL workaround")
+@pytest.mark.parametrize("entrypoint", ["pathprogrammer.ui.main_window", "focusfield.__main__"])
+def test_optical_startup_disables_opencl_before_use(tmp_path, entrypoint):
+    run_isolated(tmp_path, f"""
+        import importlib
+        import os
+        os.environ.pop('OPENCV_OPENCL_RUNTIME', None)
+        importlib.import_module({entrypoint!r})
+        import cv2
+        assert os.environ['OPENCV_OPENCL_RUNTIME'] == 'disabled'
+        assert not cv2.ocl.haveOpenCL()
+    """)
 
 
 def test_existing_path_programmer_window(tmp_path):
