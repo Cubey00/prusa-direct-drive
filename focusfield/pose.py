@@ -51,6 +51,14 @@ def _correspondences(chart, observed, image_size):
 
 def estimate_chart_pose(chart, marker_corners_px, lens, *, max_reprojection_rms_px=3.0,
                         ambiguity_gap_px=0.25, max_tilt_deg=75.0):
+    """Determine the pose of the Focus-Field chart in native sensor pixels."""
+    points, pixels = _correspondences(chart, marker_corners_px, lens.image_size_px)
+    return estimate_planar_pose(points, pixels, lens, max_reprojection_rms_px=max_reprojection_rms_px,
+                                ambiguity_gap_px=ambiguity_gap_px, max_tilt_deg=max_tilt_deg)
+
+
+def estimate_planar_pose(points, pixels, lens, *, max_reprojection_rms_px=3.0,
+                         ambiguity_gap_px=0.25, max_tilt_deg=75.0):
     """Fit planar IPPE candidates, then score/refine them in distorted sensor pixels.
 
     Chart X/Y follow the print right/down; its +Z points away from the camera
@@ -59,9 +67,15 @@ def estimate_chart_pose(chart, marker_corners_px, lens, *, max_reprojection_rms_
     if not (np.isfinite([max_reprojection_rms_px, ambiguity_gap_px, max_tilt_deg]).all()
             and max_reprojection_rms_px > 0 and ambiguity_gap_px >= 0 and 0 < max_tilt_deg < 90):
         raise ValueError("Invalid optical pose quality limits")
-    points, pixels = _correspondences(chart, marker_corners_px, lens.image_size_px)
+    points, pixels = np.asarray(points, dtype=float), np.asarray(pixels, dtype=float)
+    if (points.ndim != 2 or points.shape[1] != 3 or len(points) < 4
+            or pixels.shape != (len(points), 2) or not np.isfinite(points).all()
+            or not np.isfinite(pixels).all() or not np.all(points[:, 2] == 0)
+            or np.any(pixels < 0) or np.any(pixels >= lens.image_size_px)
+            or np.linalg.matrix_rank(points[:, :2] - points[0, :2]) != 2):
+        raise ValueError("Pose requires at least four corresponding points in the target plane")
     origin = points.mean(axis=0)
-    points -= origin
+    points = points - origin
     matrix, coeffs = np.asarray(lens.camera_matrix), np.asarray(lens.dist_coeffs)
     fisheye = lens.model == "fisheye"
     ideal = lens.undistort(pixels, matrix)

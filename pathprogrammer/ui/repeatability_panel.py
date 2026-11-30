@@ -9,11 +9,13 @@ from threading import Event
 from PySide6.QtCore import QIODevice, QSaveFile, QThread, Qt, Signal
 from PySide6.QtWidgets import (QCheckBox, QFileDialog, QFormLayout, QGridLayout,
                                QGroupBox, QHBoxLayout, QHeaderView, QLabel, QLineEdit, QMessageBox,
-                               QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QVBoxLayout, QWidget)
+                               QPushButton, QSpinBox, QTableWidget, QTableWidgetItem, QTabWidget,
+                               QVBoxLayout, QWidget)
 
 import machine_settings
 from ..repeatability import (HOME, MEASURE, MOVE, SEQUENCE_FORMAT, Plan, PrinterMotion, RunLog, Step,
                              dial_value, load_sequence)
+from .optical_repeatability_panel import OpticalRepeatabilityPanel
 from .style import ACCENT, ACCENT_DARK, STOP, STOP_DARK, action_button
 
 SEQUENCE_FILTER = "Repeatability sequences (*.json)"
@@ -98,7 +100,7 @@ class RepeatabilityWorker(QThread):
 class RepeatabilityPanel(QWidget):
     activeChanged = Signal(bool)
 
-    def __init__(self, runs_folder, prepare_run, parent=None):
+    def __init__(self, runs_folder, prepare_run, parent=None, *, printer_link=lambda: None):
         super().__init__(parent)
         self.prepare_run = prepare_run
         self.worker = None
@@ -216,16 +218,30 @@ class RepeatabilityPanel(QWidget):
         buttons.addWidget(self.start)
         buttons.addWidget(self.stop)
         buttons.addStretch()
-        layout = QVBoxLayout(self)
+        manual = QWidget()
+        layout = QVBoxLayout(manual)
         layout.addWidget(self.setup, 1)
         layout.addWidget(self.prompt)
         layout.addLayout(buttons)
         layout.addWidget(self.status)
         self._saved_sequence = self._sequence_data()
+        self.optical = OpticalRepeatabilityPanel(runs_folder, prepare_run, printer_link)
+        self.modes = QTabWidget()
+        self.modes.addTab(manual, "Dial gauges")
+        self.modes.addTab(self.optical, "Camera XY")
+        tabs = QVBoxLayout(self)
+        tabs.setContentsMargins(0, 0, 0, 0)
+        tabs.addWidget(self.modes)
+        self.optical.activeChanged.connect(self.activeChanged.emit)
+        self.activeChanged.connect(self._lock_mode)
 
     @property
     def active(self):
-        return self.worker is not None
+        return self.worker is not None or self.optical.active
+
+    def _lock_mode(self, active):
+        for index in range(self.modes.count()):
+            self.modes.setTabEnabled(index, not active or index == self.modes.currentIndex())
 
     def _show_dials(self, count):
         for i, name in enumerate(self.dial_names):
@@ -432,6 +448,9 @@ class RepeatabilityPanel(QWidget):
         self.worker.readings.put(tuple(values))
 
     def stop_run(self):
+        if self.optical.active:
+            self.optical.stop_run()
+            return
         if self.worker is not None:
             self.worker.stop()
             self.prompt.hide()

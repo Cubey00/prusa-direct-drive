@@ -4,6 +4,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from time import monotonic
 
 from . import config as cfg
 
@@ -99,7 +100,36 @@ def check_compatible(version, profile):
                           f"install {need} or newer.")
 
 
-def slice_plate(model_path, exe=None, profile_path=None, filament_ini=None, start_ini=None):
+def _run_slicer(cmd, cancel):
+    if cancel is None:
+        return subprocess.run(cmd, capture_output=True, text=True, timeout=cfg.SLICER_TIMEOUT)
+    if cancel.is_set():
+        raise InterruptedError("Slicing stopped before launch")
+    deadline = monotonic() + cfg.SLICER_TIMEOUT
+    with subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+        try:
+            while not cancel.is_set():
+                remaining = deadline - monotonic()
+                if remaining <= 0:
+                    raise SlicerError("PrusaSlicer timed out")
+                try:
+                    stdout, stderr = process.communicate(timeout=min(remaining, 0.25))
+                except subprocess.TimeoutExpired:
+                    continue
+                return subprocess.CompletedProcess(cmd, process.returncode, stdout, stderr)
+            raise InterruptedError("Slicing stopped by operator")
+        finally:
+            if process.poll() is None:
+                process.terminate()
+                try:
+                    process.communicate(timeout=2)
+                except subprocess.TimeoutExpired:
+                    process.kill()
+                    process.communicate()
+
+
+def slice_plate(model_path, exe=None, profile_path=None, filament_ini=None, start_ini=None, *,
+                overrides=None, cancel=None):
     """Slice one plate; returns (gcode path, slicer log). .bgcode if the profile enables binary G-code.
     filament_ini (slicing.filaments.write_filament_ini) replaces the profile's filament settings,
     start_ini (slicing.startgcode.write_start_ini) its start G-code."""
@@ -115,9 +145,10 @@ def slice_plate(model_path, exe=None, profile_path=None, filament_ini=None, star
     for extra in (filament_ini, start_ini):
         if extra:
             loads += ["--load", str(extra)]
-    cmd = [str(exe), *loads, *cfg.SLICER_OVERRIDES, "--dont-arrange",
+    options = cfg.SLICER_OVERRIDES if overrides is None else overrides
+    cmd = [str(exe), *loads, *options, "--dont-arrange",
            "--export-gcode", str(model_path), "--output", str(out)]
-    proc = subprocess.run(cmd, capture_output=True, text=True, timeout=cfg.SLICER_TIMEOUT)
+    proc = _run_slicer(cmd, cancel)
     log = proc.stdout + proc.stderr
     if proc.returncode != 0 or not out.exists():
         tail = "\n".join(log.strip().splitlines()[-10:])

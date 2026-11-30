@@ -105,7 +105,7 @@ Three tabs:
 |---|---|
 | **Print, calibration & touch** | The daily work: plates, printing, calibration, measuring, photos. |
 | **Focus-Field MTF** | Optical tests of the camera: focus over the field, MTF/SFR. See [section 6](#6-the-other-tabs). |
-| **Positioning Repeatability** | Move sequences with manual dial-gauge readings. See [section 6](#6-the-other-tabs). |
+| **Positioning Repeatability** | Manual dial-gauge sequences and automated camera XY measurements. See [section 6](#6-the-other-tabs). |
 
 On the first tab:
 
@@ -296,10 +296,23 @@ Read [docs/focusfield.md](docs/focusfield.md) before using it on hardware.
 
 ### Positioning Repeatability
 
-Tests how repeatable the gantry positions: build a sequence of **Move**, **Home X/Y** and **Measure**
+In **Dial gauges**, build a sequence of **Move**, **Home X/Y** and **Measure**
 steps, run it for a number of cycles, and type the dial-gauge readings when it pauses at a
 **Measure** step. Sequences can be saved and reopened; every run writes a CSV
 (`repeatability_<date_time>.csv`) with the plan and all readings.
+
+In **Camera XY**, start in **Simulate** to exercise the complete workflow. On hardware, select a
+Focus-Field `lens.json`, use the same camera, focus and capture geometry, and measure the physical
+working distance to the top of a cross. Enter the measured machine-minus-bed XY offsets and the
+measurement and clearance Z values. Leave **Existing targets.json** empty to generate, slice and
+print a plate with white crosses, or select the manifest of an unchanged plate to reuse it. At the
+setup prompt, enter the measured centre-to-centre pitch of the squares around the centre cross.
+
+Run the **Pilot** first to verify clearance, contrast, image detection and settling. **Complete
+A–D protocol** compares XY homing and camera remounts at one XY speed. In **Speed trial (A only)**,
+enter a comma-separated list of verified speeds. The run measures a common reference at **XY speed**,
+then repeats the same diagonal at each listed speed. It records the firmware travel acceleration
+when available. A run folder contains the target layout, captured images, CSV logs and comparisons.
 
 ---
 
@@ -407,6 +420,7 @@ the press, so the real force stays near each target even when the current scale 
 | `photos/autocal_<date_time>/` | One automatic calibration: before / after / difference images per touch, `autocal.json`. |
 | `runs/<run name>/` | Touch programs: `run_log.json`, `images.json`, images, height map. |
 | `runs/repeatability/`, repeatability CSVs | Positioning Repeatability sequences and logs. |
+| `runs/repeatability/camera_xy/` | Camera XY targets, images, per-arrival CSV, session data and reports. |
 | `logs/runs/focusfield/` | Focus-Field scans and analyses. |
 | `%TEMP%\prusa-direct-drive-serial.log` | Every serial line to and from the printer (kept below 5 MB). |
 | `machine_settings.toml` | Updated by a successful calibration. |

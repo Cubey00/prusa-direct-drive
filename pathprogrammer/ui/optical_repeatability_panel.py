@@ -1,0 +1,358 @@
+"""Camera XY setup, physical checkpoints and results on the repeatability tab."""
+
+import json
+from math import dist
+from pathlib import Path
+from queue import Queue
+from threading import Event
+
+from PySide6.QtCore import QThread, Qt, QUrl, Signal
+from PySide6.QtGui import QDesktopServices
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
+                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
+                               QPlainTextEdit, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
+
+import machine_settings
+from ..optical_repeatability import Mount, OpticalPlan, OpticalRun
+from ..repeatability import dial_value
+from .style import ACCENT, ACCENT_DARK, STOP, STOP_DARK, action_button
+
+
+class OpticalWorker(QThread):
+    progress = Signal(str)
+    waiting = Signal(str, bool)
+
+    def __init__(self, plan, settings, folder, link, parent=None):
+        super().__init__(parent)
+        self.plan, self.settings, self.folder, self.link = plan, settings, folder, link
+        self.cancel = Event()
+        self.confirmation = Queue()
+        self.session = None
+        self.path = None
+        self.result = ""
+
+    def checkpoint(self, text, *, request_pitch=False):
+        if self.plan.simulate:
+            self.progress.emit(text)
+            return
+        if self.cancel.is_set():
+            raise InterruptedError("Stopped before the setup checkpoint")
+        self.waiting.emit(text, request_pitch)
+        answer = self.confirmation.get()
+        if answer is None or self.cancel.is_set():
+            raise InterruptedError("Stopped at setup checkpoint")
+        return answer
+
+    def stop(self):
+        self.cancel.set()
+        if self.session is not None:
+            self.session.interrupt()
+        self.confirmation.put(None)
+
+    def run(self):
+        try:
+            self.session = OpticalRun(self.plan, self.settings, self.folder, self.cancel,
+                                      self.progress.emit, self.checkpoint, link=self.link)
+            self.path = self.session.files.path
+            self.session.run()
+            self.result = "Camera XY finished."
+        except Exception as exc:
+            self.result = f"{'Stopped' if self.cancel.is_set() else 'Camera XY failed'}: {exc}"
+
+
+class OpticalRepeatabilityPanel(QWidget):
+    activeChanged = Signal(bool)
+
+    def __init__(self, runs_folder, prepare_run, printer_link, parent=None):
+        super().__init__(parent)
+        self.prepare_run, self.printer_link = prepare_run, printer_link
+        self.worker = None
+        self.run_path = None
+        self.session_folder = Path(runs_folder) / "repeatability" / "camera_xy"
+        self.settings_widget = QWidget()
+        fields = QVBoxLayout(self.settings_widget)
+
+        setup = QGroupBox("Target plate and camera")
+        form = QFormLayout(setup)
+        self.simulate = QCheckBox("Simulate (no hardware)")
+        self.simulate.setChecked(True)
+        self.mode = QComboBox()
+        for title, key in (("Complete A–D protocol", "protocol"), ("Pilot (five cycles)", "pilot"),
+                           ("Speed trial (A only)", "baseline")):
+            self.mode.addItem(title, key)
+        self.plate = QLineEdit()
+        self.lens = QLineEdit()
+        self.filament = QLineEdit(machine_settings.SETTINGS.printing.filament)
+        self.filament.setPlaceholderText("Loaded white PrusaSlicer filament preset")
+        self.pitch = QLineEdit()
+        self.pitch.setPlaceholderText("X, Y in mm · nominal 12, 12")
+        self.working_distance = self._number(1, 100, 20, 2)
+        self.exposure = self._number(10, 1000000, 10000, 0)
+        self.gain = self._number(0, 100, 1, 2)
+        form.addRow("Run", self.mode)
+        form.addRow("", self.simulate)
+        form.addRow("Existing targets.json", self._browse_row(self.plate, "Select an existing target layout"))
+        form.addRow("White filament preset", self.filament)
+        form.addRow("Focus-Field lens.json", self._browse_row(self.lens, "Select Focus-Field lens.json"))
+        form.addRow("Measured M square pitch", self.pitch)
+        form.addRow("Physical work distance (mm)", self.working_distance)
+        form.addRow("Exposure (µs)", self.exposure)
+        form.addRow("Camera gain", self.gain)
+        fields.addWidget(setup)
+
+        motion = QGroupBox("Motion and measurement")
+        form = QFormLayout(motion)
+        self.first_offset, self.assembled_offset = QLineEdit(), QLineEdit()
+        self.first_offset.setPlaceholderText("X, Y in mm")
+        self.assembled_offset.setPlaceholderText("X, Y in mm")
+        self.first_z, self.assembled_z, self.clearance = QLineEdit(), QLineEdit(), QLineEdit()
+        for field in (self.first_z, self.assembled_z, self.clearance):
+            field.setPlaceholderText("mm")
+        self.speed = self._number(0.1, 200, 20, 1)
+        self.trial_speeds = QLineEdit()
+        self.trial_speeds.setPlaceholderText("Optional list, e.g. 10, 15, 20, 15")
+        self.trial_speeds.setEnabled(False)
+        self.mode.currentIndexChanged.connect(
+            lambda: self.trial_speeds.setEnabled(self.mode.currentData() == "baseline"))
+        self.settle = self._number(0, 20, 1, 2)
+        self.cycles = self._integer(2, 100, 20)
+        self.remounts = self._integer(1, 10, 3)
+        self.remount_cycles = self._integer(2, 100, 5)
+        self.frames = self._integer(1, 10, 3)
+        form.addRow("A/B machine-minus-bed XY", self.first_offset)
+        form.addRow("C/D machine-minus-bed XY", self.assembled_offset)
+        form.addRow("A/B measurement Z", self.first_z)
+        form.addRow("C/D measurement Z", self.assembled_z)
+        form.addRow("Clearance Z", self.clearance)
+        form.addRow("XY speed (mm/s)", self.speed)
+        form.addRow("Trial speeds (mm/s)", self.trial_speeds)
+        form.addRow("Settle after stop (s)", self.settle)
+        form.addRow("Cycles per phase", self.cycles)
+        form.addRow("D remounts", self.remounts)
+        form.addRow("Cycles per remount", self.remount_cycles)
+        form.addRow("Frames per arrival", self.frames)
+        fields.addWidget(motion)
+        self.hint = QLabel("An empty target-layout field generates a new plate. Measure the pitch "
+                           "between the centres of the four squares at M before a real run. A larger Z "
+                           "lowers the bed. A speed trial measures a shared reference at XY speed, then "
+                           "runs A at each listed speed without re-homing between speeds.")
+        self.hint.setWordWrap(True)
+        fields.addWidget(self.hint)
+        fields.addStretch()
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.settings_widget)
+
+        self.status = QLabel()
+        self.status.setTextFormat(Qt.PlainText)
+        self.status.setWordWrap(True)
+        self.summary = QPlainTextEdit()
+        self.summary.setReadOnly(True)
+        self.summary.setMaximumHeight(140)
+        self.summary.hide()
+        self.start = QPushButton("Start Camera XY")
+        action_button(self.start, ACCENT, ACCENT_DARK)
+        self.start.clicked.connect(self._start)
+        self.resume = QPushButton("Setup confirmed · continue")
+        self.resume.clicked.connect(self._continue)
+        self.resume.hide()
+        self.measured_pitch = QLineEdit()
+        self.measured_pitch.setPlaceholderText("Measured M pitch X, Y (mm)")
+        self.measured_pitch.hide()
+        self.stop = QPushButton("STOP")
+        action_button(self.stop, STOP, STOP_DARK)
+        self.stop.clicked.connect(self.stop_run)
+        self.stop.setEnabled(False)
+        self.open_results = QPushButton("Open run folder")
+        self.open_results.setEnabled(False)
+        self.open_results.clicked.connect(self._open_results)
+
+        buttons = QHBoxLayout()
+        for button in (self.start, self.resume, self.stop, self.open_results):
+            buttons.addWidget(button)
+        buttons.addStretch()
+        layout = QVBoxLayout(self)
+        layout.addWidget(scroll, 1)
+        layout.addWidget(self.status)
+        layout.addWidget(self.measured_pitch)
+        layout.addWidget(self.summary)
+        layout.addLayout(buttons)
+
+    @property
+    def active(self):
+        return self.worker is not None
+
+    @property
+    def physical(self):
+        return self.active and not self.worker.plan.simulate
+
+    @staticmethod
+    def _number(low, high, value, decimals):
+        field = QDoubleSpinBox()
+        field.setDecimals(decimals)
+        field.setRange(low, high)
+        field.setValue(value)
+        return field
+
+    @staticmethod
+    def _integer(low, high, value):
+        field = QSpinBox()
+        field.setRange(low, high)
+        field.setValue(value)
+        return field
+
+    def _browse_row(self, field, title):
+        button = QPushButton("Browse…")
+
+        def choose():
+            path, _ = QFileDialog.getOpenFileName(self, title, field.text(), "JSON files (*.json)")
+            if path:
+                field.setText(path)
+
+        button.clicked.connect(choose)
+        row = QHBoxLayout()
+        row.addWidget(field, 1)
+        row.addWidget(button)
+        return row
+
+    @staticmethod
+    def _pair(field, label, fallback):
+        if not field.text().strip() and fallback is not None:
+            return fallback
+        try:
+            left, right = field.text().split(",")
+            return dial_value(left), dial_value(right)
+        except ValueError:
+            raise ValueError(f"Enter {label} as two numbers separated by a comma") from None
+
+    def _plan(self):
+        simulate = self.simulate.isChecked()
+        mode = self.mode.currentData()
+
+        def z(field, label, fallback):
+            if simulate and not field.text().strip():
+                return fallback
+            try:
+                return dial_value(field.text())
+            except ValueError:
+                raise ValueError(f"Enter {label} in mm") from None
+
+        first = Mount(self._pair(self.first_offset, "the A/B offset", (0, 0) if simulate else None),
+                      z(self.first_z, "A/B measurement Z", 60))
+        assembled = Mount(self._pair(self.assembled_offset, "the C/D offset", (0, 0) if simulate else None),
+                          z(self.assembled_z, "C/D measurement Z", 60))
+        # When generating the plate its geometry is measured at the post-print checkpoint.
+        nominal_pitch = self._pair(self.pitch, "the measured M pitch", (12, 12)
+                                   if simulate or not self.plate.text().strip() else None)
+        trials = self.trial_speeds.text().strip() if mode == "baseline" else ""
+        try:
+            speeds = tuple(dial_value(value) for value in trials.split(",")) if trials else ()
+        except ValueError:
+            raise ValueError("Enter trial speeds in mm/s separated by commas") from None
+        return OpticalPlan(simulate, mode, first, assembled, z(self.clearance, "clearance Z", 90),
+                           self.speed.value(), self.settle.value(), self.cycles.value(), self.remounts.value(),
+                           self.remount_cycles.value(), self.frames.value(), self.working_distance.value(),
+                           nominal_pitch, self.exposure.value(), self.gain.value(), self.lens.text().strip(),
+                           self.plate.text().strip(), self.filament.text().strip(), speeds)
+
+    def _start(self):
+        if self.active:
+            return
+        try:
+            plan = self._plan()
+            settings = machine_settings.load()
+            plan.validate(settings)
+            points = plan.positions(settings)
+            link = None if plan.simulate else self.printer_link()
+            if not plan.simulate and link is None:
+                raise ValueError("Configure PrusaLink in Printer settings before running Camera XY")
+        except (OSError, TypeError, ValueError, RuntimeError) as error:
+            self.status.setText(str(error))
+            return
+        if not plan.simulate:
+            print_note = ("Reuse the unchanged plate from the selected manifest."
+                          if plan.existing_plate else
+                          "This starts a print. Confirm a clean, empty black plate, white filament "
+                          "loaded, and the sensor, bracket and measurement camera removed from the "
+                          "head. Stay at the printer for its start sequence.")
+            message = (f"{print_note}\n\nP {points['P']} · Q {points['Q']} · "
+                       f"{dist(points['P'], points['Q']):.1f} mm diagonal\n"
+                       f"XY {plan.speed_mm_s:g} mm/s · clearance Z {plan.clearance_z:g} mm")
+            if plan.trial_speeds:
+                message += "\nConfirm the trial speeds are safe: " + ", ".join(
+                    f"{speed:g}" for speed in plan.trial_speeds) + " mm/s."
+            if QMessageBox.question(self, "Start Camera XY", message) != QMessageBox.Yes:
+                return
+        problem = self.prepare_run(plan.simulate)
+        if problem:
+            self.status.setText(problem)
+            return
+        self.worker = OpticalWorker(plan, settings, self.session_folder, link, self)
+        self.worker.progress.connect(self.status.setText)
+        self.worker.waiting.connect(self._waiting)
+        self.worker.finished.connect(self._finished)
+        self.settings_widget.setEnabled(False)
+        self.start.setEnabled(False)
+        self.stop.setEnabled(True)
+        self.open_results.setEnabled(False)
+        self.summary.hide()
+        self.status.setText("Starting Camera XY…")
+        self.activeChanged.emit(True)
+        self.worker.start()
+
+    def _waiting(self, text, request_pitch):
+        if self.worker is not None and not self.worker.cancel.is_set():
+            self.status.setText(text)
+            self.measured_pitch.setText(self.pitch.text())
+            self.measured_pitch.setVisible(request_pitch)
+            self.resume.show()
+
+    def _continue(self):
+        if self.worker is not None and self.resume.isVisible() and not self.worker.cancel.is_set():
+            answer = True
+            if self.measured_pitch.isVisible():
+                try:
+                    answer = self._pair(self.measured_pitch, "the measured M pitch", None)
+                    if min(answer) <= 0:
+                        raise ValueError("Measured M pitch must be positive")
+                except ValueError as error:
+                    self.status.setText(str(error))
+                    return
+            self.measured_pitch.hide()
+            self.resume.hide()
+            self.worker.confirmation.put(answer)
+
+    def stop_run(self):
+        if self.worker is not None:
+            self.resume.hide()
+            self.measured_pitch.hide()
+            self.stop.setEnabled(False)
+            self.status.setText("Stopping Camera XY…")
+            self.worker.stop()
+
+    def _open_results(self):
+        if self.run_path is not None:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(self.run_path)))
+
+    def _finished(self):
+        worker, self.worker = self.worker, None
+        self.run_path = worker.path
+        self.status.setText(worker.result + (f"\n{worker.path}" if worker.path else ""))
+        self.resume.hide()
+        self.measured_pitch.hide()
+        self.settings_widget.setEnabled(True)
+        self.start.setEnabled(True)
+        self.stop.setEnabled(False)
+        self.open_results.setEnabled(worker.path is not None)
+        if worker.path is not None:
+            report = worker.path / "report.md"
+            manifest = worker.path / "session.json"
+            if report.exists():
+                self.summary.setPlainText(report.read_text(encoding="utf-8"))
+                self.summary.show()
+            elif manifest.exists():
+                document = json.loads(manifest.read_text(encoding="utf-8"))
+                self.summary.setPlainText(document.get("error", ""))
+                self.summary.show()
+        worker.deleteLater()
+        self.activeChanged.emit(False)

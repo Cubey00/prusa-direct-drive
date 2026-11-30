@@ -142,8 +142,9 @@ class RunLog:
 class PrinterMotion:
     """Use existing gantry commands with cancellation between every leg of a move."""
 
-    def __init__(self, cancel):
+    def __init__(self, cancel, *, xy_speed_mm_s=None):
         self.cancel = cancel
+        self.xy_speed_mm_s = xy_speed_mm_s
         self.opened = False
         self.xy = None
         self._stop_lock = Lock()
@@ -170,7 +171,8 @@ class PrinterMotion:
             gc.move_absolute(z=z, Zfeed=config.APPROACH_SPEED * 60, cancel=self.cancel)
             return
         gc.move_absolute(z=clearance_z, cancel=self.cancel)
-        gc.move_absolute(x=x, y=y, cancel=self.cancel)
+        feed = {} if self.xy_speed_mm_s is None else {"XYfeed": round(self.xy_speed_mm_s * 60)}
+        gc.move_absolute(x=x, y=y, cancel=self.cancel, **feed)
         if z != clearance_z:
             gc.move_absolute(z=z, Zfeed=config.APPROACH_SPEED * 60, cancel=self.cancel)
         self.xy = x, y
