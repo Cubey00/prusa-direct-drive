@@ -193,6 +193,10 @@ Below **Start calibration** is the **Automatic calibration** heading: choose **t
 1 – front left and 2 – front right; far apart gives the best rotation) and click
 **Start automatic calibration**. No jogging by hand; it needs the camera and the LED light on.
 
+**How it works, with all the maths step by step** (the photo subtraction, the contrast check,
+finding the imprint centre, pixels to millimetres, the corrections and the plate fit):
+[docs/automatic-calibration-math.md](docs/automatic-calibration-math.md).
+
 Per cone it:
 1. homes X/Y (first cone only), drives above the cone at a safe height and stops 5 mm above the
    expected tip;
@@ -432,6 +436,7 @@ the press, so the real force stays near each target even when the current scale 
 | [How to start.md](How%20to%20start.md) | First-time setup, step by step. |
 | [docs/connecting-the-printer.md](docs/connecting-the-printer.md) | Network cable, fixed addresses, Windows and macOS, troubleshooting. |
 | [docs/calibration-plan.md](docs/calibration-plan.md) | Background and plan of the calibration (layers, accuracy, next steps). |
+| [docs/automatic-calibration-math.md](docs/automatic-calibration-math.md) | The maths of the automatic cone calibration, step by step. |
 | [docs/focusfield.md](docs/focusfield.md) | Focus-Field MTF: setup, measurement, limits. |
 | [docs/focusfield-review.md](docs/focusfield-review.md) | Review notes of the Focus-Field implementation. |
 | [docs/macos-setup.md](docs/macos-setup.md) | Running on macOS (camera backend, printer). |
