@@ -1,21 +1,31 @@
-"""Printer box: send the selected plate to the printer over PrusaLink and follow the print.
-Network calls run in short background threads; results come back as Qt signals."""
+"""Upload and follow prints over PrusaLink, with an optional post-print USB bed command."""
+import math
 import threading
+from dataclasses import dataclass
 from pathlib import Path
+from time import time
 
 from PySide6.QtCore import QSettings, Qt, QTimer, Signal
-from PySide6.QtWidgets import (QApplication, QDialog, QDialogButtonBox, QFormLayout, QGridLayout, QGroupBox,
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout, QGroupBox,
                                QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QVBoxLayout)
 
 from machine_settings import SETTINGS
-from prusalink import PrusaLink, PrusaLinkError, fmt_duration
+from prusalink import PrusaLink, PrusaLinkError, fmt_duration, safe_name
 from .style import GO, GO_DARK, action_button
 
 POLL_MS = 2000              # while the printer answers
 POLL_OFFLINE_MS = 3000      # after it didn't: retried often, so it connects soon after it is plugged in
+BED_HOLD_FRESH_S = 15       # a long polling gap or computer sleep must never cause a delayed reheat
 
 STATE_COLORS = {"PRINTING": "#2d7be5", "PAUSED": "#b36b00", "FINISHED": "#1b7a1b", "STOPPED": "#b36b00",
                 "ERROR": "#c00000", "ATTENTION": "#c00000", "BUSY": "#b36b00"}
+
+
+@dataclass
+class BedHold:
+    filename: str
+    job_id: int | None = None
+    target: float | None = None
 
 
 def printer_host(settings):
@@ -105,6 +115,8 @@ class PrinterBox(QGroupBox):
     pollFailed = Signal(str)
     actionDone = Signal(str)        # message after upload/stop/pause/resume
     actionFailed = Signal(str)
+    bedHoldDone = Signal(str)
+    bedHoldFailed = Signal(str)
 
     def __init__(self, plate_source, settings=None, parent=None):
         """plate_source() -> (gcode Path or None, label) of the plate selected in the Print plates box."""
@@ -112,12 +124,20 @@ class PrinterBox(QGroupBox):
         self.settings = settings or QSettings("TUDelft", "pathprogrammer")
         self.plate_source = plate_source
         self.status = None
+        self._status_at = 0.0
         self._polling = self._busy = self._finished_note = False
+        self._bed_hold = None
+        self._bed_hold_note = ""
+        self._closing = threading.Event()
         self.hardware_busy = False
 
         self.settings_btn = QPushButton("Printer settings...")
         self.print_btn = QPushButton("Print this plate")
         action_button(self.print_btn, GO, GO_DARK)
+        self.keep_bed = QCheckBox("Keep bed warm after printing")
+        self.keep_bed.setChecked(self.settings.value("printer/keep_bed", False, type=bool))
+        self.keep_bed.setToolTip("For plates started here, restore the print's bed target once over USB. "
+                                 "The printer's normal heater timeout still applies.")
         self.state_label = QLabel("")
         self.state_label.setWordWrap(True)
         self.link_dot = QLabel("")
@@ -139,15 +159,19 @@ class PrinterBox(QGroupBox):
         g.addWidget(self.detail_label, 4, 0, 1, 2)
         g.addWidget(self.pause_btn, 5, 0)
         g.addWidget(self.stop_btn, 5, 1)
+        g.addWidget(self.keep_bed, 6, 0, 1, 2)
 
         self.settings_btn.clicked.connect(self.open_settings)
         self.print_btn.clicked.connect(self.print_plate)
         self.pause_btn.clicked.connect(self.toggle_pause)
         self.stop_btn.clicked.connect(self.stop_print)
+        self.keep_bed.toggled.connect(self._set_keep_bed)
         self.statusReady.connect(self._on_status)
         self.pollFailed.connect(self._on_poll_failed)
         self.actionDone.connect(self._on_action_done)
         self.actionFailed.connect(self._on_action_failed)
+        self.bedHoldDone.connect(self._on_bed_hold_done)
+        self.bedHoldFailed.connect(self._on_bed_hold_failed)
 
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.poll)
@@ -160,6 +184,8 @@ class PrinterBox(QGroupBox):
 
     def _restart_polling(self):
         self.status = None
+        self._bed_hold = None
+        self._bed_hold_note = ""
         if self.configured():
             self.state_label.setStyleSheet("")
             self.state_label.setText(f"Connecting to {printer_host(self.settings)} ...")
@@ -177,6 +203,8 @@ class PrinterBox(QGroupBox):
         """Enable the buttons that make sense now."""
         st, busy = self.status, self._busy or self.hardware_busy
         gcode, _ = self.plate_source()
+        self.settings_btn.setEnabled(not self._busy)
+        self.keep_bed.setEnabled(not self._busy)
         self.print_btn.setEnabled(bool(gcode) and st is not None and st.can_start and not busy)
         self.print_btn.setToolTip("" if gcode else "Select a sliced plate in the Print plates box")
         has_job = st is not None and st.job_id is not None and st.state in ("PRINTING", "PAUSED")
@@ -211,7 +239,7 @@ class PrinterBox(QGroupBox):
         threading.Thread(target=target, daemon=True).start()
 
     def poll(self):
-        if self._polling or not self.configured():
+        if self._closing.is_set() or self._polling or not self.configured():
             return
         self._polling = True
         try:
@@ -225,6 +253,9 @@ class PrinterBox(QGroupBox):
     def _on_status(self, st):
         self._polling = False
         was = self.status
+        now = time()
+        recent = 0 <= now - self._status_at <= BED_HOLD_FRESH_S
+        self._status_at = now
         self.status = st
         self._set_dot(True)
         if self.timer.interval() != POLL_MS:
@@ -242,15 +273,21 @@ class PrinterBox(QGroupBox):
         self.state_label.setText(text)
         if st.progress is not None:
             self.progress.setValue(int(round(st.progress)))
-        parts = []
-        if st.time_printing is not None:
-            parts.append(f"printing {fmt_duration(st.time_printing)}")
-        if st.time_remaining is not None and st.state in ("PRINTING", "PAUSED"):
-            parts.append(f"about {fmt_duration(st.time_remaining)} left")
-        if st.temp_nozzle is not None:
-            parts.append(f"nozzle {st.temp_nozzle:.0f} C, bed {st.temp_bed or 0:.0f} C")
-        self.detail_label.setText(", ".join(parts))
+        self._watch_bed_hold(st, was if recent else None)
+        self._show_details()
         self.refresh()
+
+    def _show_details(self):
+        st = self.status
+        parts = []
+        if st is not None:
+            if st.time_printing is not None:
+                parts.append(f"printing {fmt_duration(st.time_printing)}")
+            if st.time_remaining is not None and st.state in ("PRINTING", "PAUSED"):
+                parts.append(f"about {fmt_duration(st.time_remaining)} left")
+            if st.temp_nozzle is not None:
+                parts.append(f"nozzle {st.temp_nozzle:.0f} C, bed {st.temp_bed or 0:.0f} C")
+        self.detail_label.setText("\n".join(filter(None, (", ".join(parts), self._bed_hold_note))))
 
     def _on_poll_failed(self, message):
         self._polling = False
@@ -259,8 +296,82 @@ class PrinterBox(QGroupBox):
         self.timer.setInterval(POLL_OFFLINE_MS)
         self.state_label.setStyleSheet("color: #c00000;")
         self.state_label.setText(f"Printer not reachable: {message}")
-        self.detail_label.setText("")
+        self._show_details()
         self.refresh()
+
+    # ---------------- post-print bed heating ----------------
+    def _set_keep_bed(self, enabled):
+        self.settings.setValue("printer/keep_bed", enabled)
+        if not enabled:
+            self._bed_hold = None
+
+    def _watch_bed_hold(self, st, previous):
+        hold = self._bed_hold
+        if hold is None:
+            return
+        if st.state == "FINISHED" and hold.job_id is not None:
+            # Buddy can omit the job ID in FINISHED. Consume the request before sending anything.
+            self._bed_hold = None
+            if previous is None or not previous.active or st.job_id not in (None, hold.job_id):
+                self._bed_hold_note = "Bed hold skipped: the print finish could not be confirmed."
+            elif hold.target is None:
+                self._bed_hold_note = "Bed hold skipped: no heated bed target was reported during printing."
+            elif self.hardware_busy or self._busy:
+                self._bed_hold_note = "Bed hold skipped: the printer is in use."
+            else:
+                self._restore_bed_target(hold)
+            return
+        stopped = st.state == "STOPPED" and (previous is None or previous.state != "STOPPED")
+        if stopped or st.state == "ERROR" or (hold.job_id is not None and not st.active):
+            self._bed_hold = None
+            return
+        if not st.active or st.job_id is None:
+            return
+        if hold.job_id is None:
+            if st.state not in ("PRINTING", "PAUSED") or not st.file:
+                return
+            if st.file.casefold() != hold.filename.casefold():
+                self._bed_hold = None
+                return
+            hold.job_id = st.job_id
+        elif st.job_id != hold.job_id:
+            self._bed_hold = None
+            return
+        target = st.target_bed
+        if st.state == "PRINTING" and isinstance(target, (int, float)) and 0 < target < math.inf:
+            hold.target = target
+
+    def _restore_bed_target(self, hold):
+        link = link_from_settings(self.settings)
+        finished_at = self._status_at
+
+        def check_finished():
+            st = link.status()
+            if not 0 <= time() - finished_at <= BED_HOLD_FRESH_S:
+                raise PrusaLinkError("the printer's finish status is too old")
+            if st.state != "FINISHED" or st.job_id not in (None, hold.job_id):
+                raise PrusaLinkError("the printer is no longer on the finished job")
+            if st.target_bed != 0:
+                raise PrusaLinkError("the printer's bed target is already set or unavailable")
+
+        def work():
+            from gantry_controls import send_gcode_with_temporary_connection
+            # A single M140 sets the bed only. Further commands could restart the heater timeout.
+            send_gcode_with_temporary_connection(f"M140 S{hold.target:g}", check_finished, cancel=self._closing)
+            return f"Bed target restored to {hold.target:g} °C."
+
+        self._busy = True
+        self._bed_hold_note = "Restoring the bed target over USB…"
+        self._run(work, self.bedHoldDone, self.bedHoldFailed)
+
+    def _on_bed_hold_done(self, message):
+        self._busy = False
+        self._bed_hold_note = message
+        self._show_details()
+        self.refresh()
+
+    def _on_bed_hold_failed(self, message):
+        self._on_bed_hold_done(f"Bed hold skipped: {message}")
 
     # ---------------- actions ----------------
     def _action(self, work, busy_text):
@@ -280,6 +391,7 @@ class PrinterBox(QGroupBox):
             with DeviceLease("printer"):
                 return work(link)
         self._run(exclusive_action, self.actionDone, self.actionFailed)
+        return True
 
     def print_plate(self):
         gcode, label = self.plate_source()
@@ -294,8 +406,11 @@ class PrinterBox(QGroupBox):
         if QMessageBox.question(self, "Print this plate", msg) != QMessageBox.Yes:
             return
         remote_name = f"{gcode.parent.name}_{gcode.name}"
-        self._action(lambda link: f"Uploaded {link.upload(gcode, remote_name)}; the printer starts it now.",
-                     f"Uploading {gcode.name} ...")
+        started = self._action(lambda link: f"Uploaded {link.upload(gcode, remote_name)}; the printer starts it now.",
+                               f"Uploading {gcode.name} ...")
+        if started:
+            self._bed_hold_note = ""
+            self._bed_hold = BedHold(safe_name(remote_name)) if self.keep_bed.isChecked() else None
 
     def toggle_pause(self):
         st = self.status
@@ -314,6 +429,7 @@ class PrinterBox(QGroupBox):
                                 f"Stop the running print{f' ({st.file})' if st.file else ''}? "
                                 "It cannot be resumed.") != QMessageBox.Yes:
             return
+        self._bed_hold = None
         self._action(lambda link: (link.stop(st.job_id), "Print stopped")[1], "Stopping ...")
 
     def _on_action_done(self, message):
@@ -325,6 +441,7 @@ class PrinterBox(QGroupBox):
 
     def _on_action_failed(self, message):
         self._busy = False
+        self._bed_hold = None
         self.refresh()
         QMessageBox.warning(self, "Printer", message)
         self.poll()
@@ -334,4 +451,6 @@ class PrinterBox(QGroupBox):
             self._restart_polling()
 
     def shutdown(self):
+        self._closing.set()
+        self._bed_hold = None
         self.timer.stop()

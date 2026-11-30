@@ -12,7 +12,7 @@ import serial
 from serial.tools import list_ports
 
 from machine_settings import SETTINGS
-from device_session import DeviceLease
+from device_session import DeviceBusy, DeviceLease
 
 # ---------------- settings ----------------
 BAUD = 115200
@@ -291,6 +291,23 @@ def send_gcode(cmd, timeout=30, *, cancel=None):
     """Thread-safe public version of _send."""
     with _lock:
         return _send(cmd, timeout, cancel=cancel)
+
+
+def send_gcode_with_temporary_connection(cmd, check, *, cancel=None):
+    """Run check before sending one command on an otherwise unused USB connection."""
+    if not _lock.acquire(blocking=False):
+        raise DeviceBusy("the printer's USB connection is already in use")
+    try:
+        if _connected():
+            raise DeviceBusy("the printer's USB connection is already in use")
+        connect()
+        try:
+            check()
+            return _send(cmd, timeout=5, cancel=cancel)
+        finally:
+            disconnect()
+    finally:
+        _lock.release()
 
 
 def _resync_serial(timeout=15):

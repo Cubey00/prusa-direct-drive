@@ -123,6 +123,93 @@ def test_box_stop_asks_first(box, qtbot, printer, gcode, monkeypatch):
     qtbot.waitUntil(lambda: printer.state == "STOPPED", timeout=5000)
 
 
+@pytest.fixture
+def bed_commands(box, qtbot, monkeypatch):
+    import gantry_controls
+    from pathprogrammer.ui import printer_box
+
+    sent = []
+
+    def send(command, check, *, cancel):
+        check()
+        sent.append(command)
+
+    monkeypatch.setattr(gantry_controls, "send_gcode_with_temporary_connection", send)
+    monkeypatch.setattr(printer_box.QMessageBox, "question", lambda *a: printer_box.QMessageBox.Yes)
+    qtbot.waitUntil(box.print_btn.isEnabled, timeout=5000)
+    return sent
+
+
+def test_bed_hold_restores_the_last_print_target_once(box, qtbot, printer, bed_commands):
+    assert not box.keep_bed.isChecked()
+    box.keep_bed.setChecked(True)
+    box.print_btn.click()
+    printer.target_bed = 85.0
+    qtbot.waitUntil(lambda: box.status is not None and box.status.state == "PRINTING"
+                   and box.status.target_bed == 85.0, timeout=5000)
+    printer.target_bed = 75.0
+    qtbot.waitUntil(lambda: box.status.target_bed == 75.0, timeout=5000)
+    printer.target_bed = 0.0
+    qtbot.waitUntil(lambda: box.status.target_bed == 0.0, timeout=5000)
+    assert bed_commands == []
+    printer.state = "FINISHED"
+    qtbot.waitUntil(lambda: "Bed target restored" in box.detail_label.text(), timeout=5000)
+    assert box.status.job_id is None
+    qtbot.wait(300)  # repeats FINISHED with target zero, as if the firmware had cut the heat again
+    assert bed_commands == ["M140 S75"]
+
+
+def test_bed_hold_does_not_heat_after_stopping_a_print(box, qtbot, printer, bed_commands):
+    box.keep_bed.setChecked(True)
+    box.print_btn.click()
+    printer.target_bed = 75.0
+    qtbot.waitUntil(box.stop_btn.isEnabled, timeout=5000)
+    box.stop_btn.click()
+    qtbot.waitUntil(lambda: box.status.state == "STOPPED", timeout=5000)
+    printer.target_bed = 0.0
+    printer.state = "FINISHED"
+    qtbot.waitUntil(lambda: box.status.state == "FINISHED", timeout=5000)
+    assert bed_commands == []
+
+
+def test_bed_hold_does_not_heat_for_a_print_started_elsewhere(box, qtbot, printer, gcode, bed_commands):
+    box.keep_bed.setChecked(True)
+    PrusaLink(printer.host, api_key=API_KEY).upload(gcode)
+    printer.target_bed = 75.0
+    qtbot.waitUntil(box.stop_btn.isEnabled, timeout=5000)
+    printer.target_bed = 0.0
+    printer.state = "FINISHED"
+    qtbot.waitUntil(lambda: box.status.state == "FINISHED", timeout=5000)
+    assert bed_commands == []
+
+
+def test_bed_hold_preserves_a_target_already_set_after_printing(box, qtbot, printer, bed_commands):
+    box.keep_bed.setChecked(True)
+    box.print_btn.click()
+    printer.target_bed = 75.0
+    qtbot.waitUntil(box.stop_btn.isEnabled, timeout=5000)
+    printer.target_bed = 60.0
+    printer.state = "FINISHED"
+    qtbot.waitUntil(lambda: "Bed hold skipped" in box.detail_label.text(), timeout=5000)
+    assert bed_commands == []
+
+
+def test_bed_hold_skips_a_finish_detected_after_computer_sleep(box, qtbot, printer, bed_commands, monkeypatch):
+    from pathprogrammer.ui import printer_box
+
+    clock = [100.0]
+    monkeypatch.setattr(printer_box, "time", lambda: clock[0])
+    box.keep_bed.setChecked(True)
+    box.print_btn.click()
+    printer.target_bed = 75.0
+    qtbot.waitUntil(box.stop_btn.isEnabled, timeout=5000)
+    clock[0] += 3600.0
+    printer.target_bed = 0.0
+    printer.state = "FINISHED"
+    qtbot.waitUntil(lambda: "Bed hold skipped" in box.detail_label.text(), timeout=5000)
+    assert bed_commands == []
+
+
 def test_box_shows_unreachable_printer(qtbot, tmp_path):
     from pathprogrammer.ui.printer_box import PrinterBox
     settings = QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat)

@@ -36,6 +36,7 @@ class PrintStatus:
     file: str = None                # display name of the printed file
     temp_nozzle: float = None
     temp_bed: float = None
+    target_bed: float = None
 
     @property
     def active(self):
@@ -97,7 +98,7 @@ class PrusaLink:
         p, j = d.get("printer", {}), d.get("job") or {}
         st = PrintStatus(state=p.get("state", "UNKNOWN"), job_id=j.get("id"), progress=j.get("progress"),
                          time_remaining=j.get("time_remaining"), time_printing=j.get("time_printing"),
-                         temp_nozzle=p.get("temp_nozzle"), temp_bed=p.get("temp_bed"))
+                         temp_nozzle=p.get("temp_nozzle"), temp_bed=p.get("temp_bed"), target_bed=p.get("target_bed"))
         if st.job_id is not None:
             st.file = self.job_file()
         return st

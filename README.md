@@ -154,6 +154,11 @@ What the slicing adds on top of Prusa's profile (because of the spacer blocks an
    starts; the box shows state, progress, time left and temperatures, with pause / resume / stop.
 3. Stay with the printer until the first layer is down (purge line first, then the skirt).
 
+For warm calibration and measuring, tick **Keep bed warm after printing** before starting the plate.
+Keep the app open and connect the same printer over USB as well as PrusaLink. After a successful
+print, the app restores the last heated bed setpoint once. The printer's normal inactivity shutdown
+still applies. The printer box shows whether the command was sent or skipped.
+
 ### 5.3 Calibrate (find the plate with the sensor)
 
 Put the sensor back on the head and click the blue **Start calibration**. Choose one of three

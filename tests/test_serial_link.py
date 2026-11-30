@@ -69,6 +69,30 @@ def fake_port(monkeypatch):
     monkeypatch.setattr(gc, "_ser", None)
 
 
+def test_temporary_connection_closes_when_check_refuses_to_send(fake_port):
+    port = FakeSerial()
+    fake_port.append(port)
+
+    def check():
+        raise ValueError("the job changed")
+
+    with pytest.raises(ValueError, match="the job changed"):
+        gc.send_gcode_with_temporary_connection("M140 S75", check)
+    assert port.written == [] and not port.is_open
+
+
+def test_temporary_connection_leaves_an_existing_connection_alone(fake_port):
+    port = FakeSerial()
+    fake_port.append(port)
+    gc.connect()
+    try:
+        with pytest.raises(gc.DeviceBusy):
+            gc.send_gcode_with_temporary_connection("M140 S75", lambda: None)
+        assert port.written == [] and port.is_open
+    finally:
+        gc.disconnect()
+
+
 def test_disconnect_does_not_hang_on_a_command_waiting_forever(fake_port):
     port = FakeSerial()
     fake_port.append(port)

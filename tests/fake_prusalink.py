@@ -9,6 +9,7 @@ API_KEY = "testkey"
 class FakePrinter:
     def __init__(self):
         self.state = "IDLE"
+        self.target_bed = 0.0
         self.job = None              # dict with id, progress, ... while a job exists
         self.files = {}              # remote path -> bytes
         self.uploads = []            # (path, headers dict)
@@ -51,8 +52,9 @@ class FakePrinter:
                 if not self._auth():
                     return
                 if self.path == "/api/v1/status":
-                    body = {"printer": {"state": fake.state, "temp_nozzle": 215.0, "temp_bed": 60.0}}
-                    if fake.job:
+                    body = {"printer": {"state": fake.state, "temp_nozzle": 215.0, "temp_bed": 60.0,
+                                        "target_bed": fake.target_bed}}
+                    if fake.job and fake.state != "FINISHED":
                         body["job"] = {k: fake.job[k] for k in ("id", "progress", "time_remaining",
                                                                 "time_printing")}
                     self._send(200, body)
