@@ -29,6 +29,10 @@ programmer's existing
 manual-GUI startup attempts to configure printer metrics, as it does on development.
 No new camera panel, experiment modes, package installer or storage layout is added.
 
+With Intel Python on macOS, the optical modules default to CPU processing to avoid a
+crash in the Intel OpenCL driver during checkerboard detection. An explicit
+`OPENCV_OPENCL_RUNTIME` value in the launch environment takes precedence.
+
 For **Print plates**, install PrusaSlicer 2.9 or newer in `/Applications` or
 `~/Applications`. The app finds `PrusaSlicer.app/Contents/MacOS/PrusaSlicer` there
 and uses the same executable with `--gcodeviewer` for **Show in 3D**. A custom
