@@ -632,6 +632,7 @@ class MainWindow(QMainWindow):
         self._proc = {"stage": "home", "start": start, "travel_z": t.travel_z, "source": t.source,
                       "folder": self.photo.folder() / start.strftime("%Y-%m-%d_%H-%M-%S"),
                       "stop_g": stop_g, "step_mm": self.measure.step_mm.value(),
+                      "raw_photos": self.photo.raw_photos.isChecked(),
                       "steps": self.measure.n_steps.value(), "queue": points, "n_points": len(points),
                       "point": None, "done": 0, "photos": [], "points": list(skipped),
                       "photo_name": None, "last_depth": None, "at_limit": False, "wait_hello": False}
@@ -733,7 +734,7 @@ class MainWindow(QMainWindow):
         if p is None or p["stage"] != "photo":
             return
         tag = self._photo_tag()
-        name = self.photo.take_tagged(p["folder"], tag) if tag else None
+        name = self.photo.take_tagged(p["folder"], tag, raw=p["raw_photos"]) if tag else None
         if name is None:
             self._procedure_finish("No camera connected: photo not taken.", "error")
             return
@@ -762,10 +763,10 @@ class MainWindow(QMainWindow):
         p = self._proc
         if p is None or p["stage"] != "photo" or p["photo_name"] is None:
             return
+        if path is not None and Path(path) != p["folder"] / p["photo_name"]:
+            return
         if error:
             self._procedure_finish(f"Photo not saved: {error}", "error")
-            return
-        if Path(path).name != p["photo_name"]:
             return
         self._timeout_token += 1
         p["photos"].append(dict(p.pop("pending", None) or {"file": p["photo_name"]}, path=str(path)))
@@ -810,7 +811,7 @@ class MainWindow(QMainWindow):
                 "end": datetime.now().isoformat(timespec="seconds"),
                 "plate": str(self.model_path) if self.model_path else None,
                 "calibration": p["source"], "max_force_g": p["stop_g"], "step_mm": p["step_mm"],
-                "steps_per_part": p["steps"], "result": result,
+                "steps_per_part": p["steps"], "raw_photos": p["raw_photos"], "result": result,
                 "points": sorted(p["points"], key=lambda r: r["point"]),
                 "photos": p["photos"]}, indent=2), encoding="utf-8")
         except OSError:

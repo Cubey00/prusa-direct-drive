@@ -5,12 +5,13 @@ the photo taken now (Measure): the file name then says so, and a line goes into 
 the photo folder (file, time, object, indentation, force)."""
 import csv
 import re
+import sys
 from datetime import datetime
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QUrl, Signal
 from PySide6.QtGui import QDesktopServices, QImage, QPixmap
-from PySide6.QtWidgets import (QAbstractSpinBox, QDoubleSpinBox, QFileDialog, QGroupBox, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QAbstractSpinBox, QCheckBox, QDoubleSpinBox, QFileDialog, QGroupBox, QHBoxLayout, QLabel,
                                QPushButton, QSizePolicy, QVBoxLayout)
 
 from .. import config
@@ -73,7 +74,7 @@ class LiveView(QLabel):
 class PhotoPanel(QGroupBox):
     frameReady = Signal(object)         # numpy preview, from the feed thread
     stateChanged = Signal(bool, str)
-    photoSaved = Signal(object, object)  # path or None, error or None
+    photoSaved = Signal(object, object)  # path, error or None
     frameGrabbed = Signal(object, object)  # tag, full frame (numpy), asked with grab()
 
     def __init__(self, settings=None, open_camera=None, parent=None):
@@ -89,6 +90,10 @@ class PhotoPanel(QGroupBox):
         self.photo_btn = QPushButton("Take photo")
         action_button(self.photo_btn, ACCENT, ACCENT_DARK)
         self.photo_btn.setEnabled(False)
+        self.raw_photos = QCheckBox("Save full-resolution raw (FITS)")
+        self.raw_photos.setEnabled(sys.platform != "darwin")
+        self.raw_photos.setToolTip(
+            "Save the full sensor's 12-bit Bayer samples as FITS. Requires the IDS peak backend.")
         self.folder_btn = QPushButton("Folder...")
         self.folder_btn.setToolTip("Folder the photos are saved in")
         self.open_btn = QPushButton("Open folder")
@@ -130,6 +135,7 @@ class PhotoPanel(QGroupBox):
         row.addWidget(self.folder_btn)
         row.addWidget(self.open_btn)
         lay.addLayout(row)
+        lay.addWidget(self.raw_photos)
         lay.addWidget(self.saved_label)
 
         self.photo_btn.clicked.connect(self.take_photo)
@@ -176,8 +182,9 @@ class PhotoPanel(QGroupBox):
             tag = self.tag_provider()
         except Exception:
             tag = None
-        name = tagged_name(tag) if tag else None
-        if not self.feed.take_photo(self.folder(), name):
+        raw = self.raw_photos.isChecked()
+        name = self._photo_filename(tag, raw)
+        if not self.feed.take_photo(self.folder(), name, raw=raw):
             self.saved_label.setText("No camera connected: no photo was taken.")
             return
         if tag:
@@ -188,13 +195,18 @@ class PhotoPanel(QGroupBox):
         frameGrabbed(tag, frame). False without a camera."""
         return self.feed.grab_frame(lambda frame: self.frameGrabbed.emit(tag, frame))
 
-    def take_tagged(self, folder, tag):
+    @staticmethod
+    def _photo_filename(tag, raw):
+        name = tagged_name(tag) if tag else photo_name()
+        return name.removesuffix(".tif") + "_raw.fits" if raw else name
+
+    def take_tagged(self, folder, tag, *, raw=False):
         """A photo with object / depth_mm / force_g in its name into `folder` (made if needed), logged in
         that folder's measurements.csv once saved. Returns the file name, or None without a camera."""
         folder = Path(folder)
         folder.mkdir(parents=True, exist_ok=True)
-        name = tagged_name(tag)
-        if not self.feed.take_photo(folder, name):
+        name = self._photo_filename(tag, raw)
+        if not self.feed.take_photo(folder, name, raw=raw):
             return None
         self._tags[name] = tag
         return name
@@ -235,11 +247,11 @@ class PhotoPanel(QGroupBox):
             self.view.clear_image("No camera image")
 
     def _on_saved(self, path, error):
+        tag = self._tags.pop(Path(path).name, None) if path is not None else None
         if error:
             self.saved_label.setText(f"Photo not saved: {error}")
             return
         self.count += 1
-        tag = self._tags.pop(Path(path).name, None)
         extra = ""
         if tag:
             try:

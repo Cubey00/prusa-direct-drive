@@ -273,6 +273,15 @@ folder chosen with **Folder...**). **Exposure** (ms) and **Gain** are below the 
 After a first touch in Measure, a photo is named with object, indentation and force and logged in
 `measurements.csv`.
 
+Tick **Save full-resolution raw (FITS)** in Photo control before taking a photo or starting **Do whole
+measuring procedure**. With the IDS U3-38L1XLS-C and IDS peak (Windows/Linux), this captures the
+full **4056 × 3040** sensor and saves its **12-bit RGGB Bayer samples** in a single-channel uint16
+`*_raw.fits` image. Each sensor value is preserved in the range 0–4095. The FITS header includes
+`BAYERPAT=RGGB`, `BITDEPTH=12`, exposure time in seconds and camera gain. A FITS viewer shows
+the Bayer mosaic, which can be debayered during analysis.
+The option applies to manual photos and to every photo in a measuring procedure when selected
+at its start. The live preview resumes after each capture. Leave the box unticked for RGB TIFFs.
+
 ### 5.6 Touch programs (Execute program)
 
 Open **Model control** and **Points in ascending order**, click on the model to place touch points,

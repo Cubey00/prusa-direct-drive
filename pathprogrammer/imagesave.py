@@ -1,20 +1,48 @@
-"""Background TIFF writer for run images (same idea as imaging.py's saver thread). No Qt."""
+"""Background writer for RGB TIFFs and raw FITS images. No Qt."""
 import queue
 import threading
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 
 import tifffile
 
 
+def _write_raw_fits(path, pixels, metadata):
+    from astropy.io import fits
+
+    header = fits.Header()
+    header["BAYERPAT"] = (metadata["cfa_layout"], "Color filter array at the sensor origin")
+    header["ROWORDER"] = ("TOP-DOWN", "First data row is the first camera row")
+    header["BITDEPTH"] = (metadata["bit_depth"], "Significant bits per sensor sample")
+    header["BUNIT"] = ("ADU", "Unscaled digital sensor counts")
+    header["PIXFMT"] = (metadata["native_pixel_format"], "Camera transport pixel format")
+    header["EXPTIME"] = (metadata["exposure_us"] / 1_000_000, "Exposure time in seconds")
+    header["CAMGAIN"] = (metadata["gain"], "Camera gain setting")
+    header["DETSER"] = (metadata["camera_serial"], "Camera serial number")
+    header["DATE-HST"] = (metadata["timestamp"].removesuffix("+00:00"), "UTC timestamp recorded by host")
+    if "device_frame_id" in metadata:
+        header["FRAMEID"] = (metadata["device_frame_id"], "Camera frame ID")
+
+    with NamedTemporaryFile(dir=path.parent, suffix=".tmp", delete=False) as file:
+        temp = Path(file.name)
+    try:
+        # Astropy stores uint16 as standard signed FITS integers with BZERO=32768.
+        fits.writeto(temp, pixels, header, overwrite=True, checksum=True)
+        temp.replace(path)
+    finally:
+        temp.unlink(missing_ok=True)
+
+
 class ImageSaver:
-    def __init__(self):
+    def __init__(self, on_saved=None):
         self._q = queue.Queue()
+        self._on_saved = on_saved
         self.errors = []
         self._thread = threading.Thread(target=self._work, daemon=True)
         self._thread.start()
 
-    def put(self, array, path):
-        self._q.put((array, Path(path)))
+    def put(self, array, path, *, raw_metadata=None):
+        self._q.put((array, Path(path), raw_metadata))
 
     def _work(self):
         while True:
@@ -22,13 +50,20 @@ class ImageSaver:
             if item is None:
                 self._q.task_done()
                 return
-            arr, path = item
+            arr, path, raw_metadata = item
+            error = None
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                tifffile.imwrite(path, arr)
+                if raw_metadata is None:
+                    tifffile.imwrite(path, arr)
+                else:
+                    _write_raw_fits(path, arr, raw_metadata)
             except Exception as e:
-                self.errors.append(f"{path.name}: {e}")
+                error = f"{path.name}: {e}"
+                self.errors.append(error)
             self._q.task_done()
+            if self._on_saved is not None:
+                self._on_saved(path, error)
 
     def close(self):
         """Waits until everything queued is on disk."""

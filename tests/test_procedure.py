@@ -24,7 +24,7 @@ def run(win, plate, tmp_path, qtbot):
     shots = []
     feed = win.photo.feed
     feed.connected = True
-    feed.take_photo = lambda folder, name=None: shots.append(Path(folder) / name) or True
+    feed.take_photo = lambda folder, name=None, *, raw=False: shots.append(Path(folder) / name) or True
     win.photo.settings.setValue("photo_folder", str(tmp_path / "photos"))
     win._shots = shots
     return win
@@ -166,3 +166,15 @@ def test_settings_are_remembered(run):
     w.measure.max_force.setValue(1.0)          # clamped to the minimum (10 g)
     w._load_procedure_settings()
     assert (w.measure.max_force.value(), w.measure.step_mm.value(), w.measure.n_steps.value()) == (10.0, 0.05, 50)
+
+
+def test_procedure_uses_raw_photo_option_selected_at_start(run, qtbot):
+    w = run
+    w.photo.raw_photos.setChecked(True)
+    start(w, steps=1)
+    w.photo.raw_photos.setChecked(False)
+    reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
+    first = save_photo(w, qtbot, 1)
+    assert first.name.endswith("_raw.fits")
+    assert json.loads((first.parent / "procedure.json").read_text())["raw_photos"] is True
+    w._procedure_finish("Test complete", "ok", retract=False)

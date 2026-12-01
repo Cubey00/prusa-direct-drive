@@ -1,7 +1,7 @@
 """Live camera feed for the Foto control panel. No Qt: callbacks run in the feed's own thread.
 
 The feed keeps trying to open the camera (every RETRY_S) until one is plugged in, shows every
-frame through on_frame (a small copy) and saves a full-size TIFF when a photo is asked for.
+frame through on_frame (a small copy) and saves RGB TIFF or raw FITS photos on request.
 A camera can be used by one owner at a time: release() before a run opens it itself.
 """
 import os
@@ -82,12 +82,12 @@ def photo_name(when=None):
 
 class CameraFeed:
     def __init__(self, on_frame, on_state, on_saved, open_camera=default_camera):
-        """on_frame(array) small preview; on_state(connected, message); on_saved(path or None, error)."""
+        """on_frame(array) small preview; on_state(connected, message); on_saved(path, error or None)."""
         self.on_frame, self.on_state, self.on_saved = on_frame, on_state, on_saved
         self.open_camera = open_camera
         self._stop = threading.Event()
         self._thread = None
-        self._photo = []                 # folders of photos asked for, taken from the next frame
+        self._photo = []                 # queued RGB and full-resolution raw photo requests
         self._grabs = []                 # [callback, frames to skip]: full frames asked for in memory
         self._lock = threading.Lock()
         self._settings = {}              # exposure_us / gain to apply (again after every reconnect)
@@ -126,12 +126,12 @@ class CameraFeed:
             self._grabs.append([callback, 1])
         return True
 
-    def take_photo(self, folder, name=None):
-        """Save the next frame to folder (as `name`, default photo_name()). False if there is no camera."""
+    def take_photo(self, folder, name=None, *, raw=False):
+        """Queue a photo in folder. False if there is no camera."""
         if not self.connected:
             return False
         with self._lock:
-            self._photo.append((Path(folder), name))
+            self._photo.append((Path(folder), name, raw))
         return True
 
     def set_settings(self, exposure_us=None, gain=None):
@@ -162,9 +162,8 @@ class CameraFeed:
 
     def _run(self):
         cam = None
-        saver = ImageSaver()
+        saver = ImageSaver(self.on_saved)
         last_error = None
-        reported = 0                     # saver errors passed on so far
         try:
             while not self._stop.is_set():
                 if cam is None:
@@ -201,20 +200,25 @@ class CameraFeed:
                         callback(frame)
                     except Exception as e:      # noqa: BLE001  never let a caller stop the feed
                         print(f"Frame callback failed: {e}")
-                for folder, name in folders:
+                for folder, name, raw in folders:
                     path = folder / (name or photo_name())
-                    saver.put(frame, path)
-                    self.on_saved(path, None)
-                while reported < len(saver.errors):
-                    self.on_saved(None, saver.errors[reported])
-                    reported += 1
+                    if raw:
+                        try:
+                            capture_raw = getattr(cam, "capture_raw_full_resolution", None)
+                            if capture_raw is None:
+                                raise RuntimeError("Full-resolution raw requires the IDS peak camera backend")
+                            capture = capture_raw()
+                        except Exception as e:
+                            self.on_saved(path, str(e) or type(e).__name__)
+                        else:
+                            saver.put(capture.pixels, path, raw_metadata=capture.metadata)
+                    else:
+                        saver.put(frame, path)
                 self.on_frame(preview_of(frame))
                 self._stop.wait(FRAME_INTERVAL_S)
         finally:
             self._close(cam)
             saver.close()
-            for e in saver.errors[reported:]:
-                self.on_saved(None, e)
             self._set_state(False, "Camera released")
 
     @staticmethod

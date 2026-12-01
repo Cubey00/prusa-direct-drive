@@ -4,8 +4,10 @@ import threading
 import numpy as np
 import pytest
 import tifffile
+from astropy.io import fits
 from PySide6.QtCore import QSettings
 
+from focusfield.acquisition import Capture, capture_metadata
 from pathprogrammer import camera_feed
 from pathprogrammer.camera_feed import CameraFeed, preview_of
 from pathprogrammer.ui import photo_panel
@@ -161,3 +163,53 @@ def test_measuring_photo_gets_object_depth_and_force(qtbot, tmp_path):
     assert rows[0] == "file;time;object;indentation_mm;force_g"
     assert rows[1].startswith(files[0].name) and rows[1].endswith(";mini square;0.200;123.5")
     assert "indentation 0.200 mm" in panel.saved_label.text()
+
+
+@pytest.mark.parametrize("failure", [None, "capture", "write"])
+def test_full_resolution_raw_photo_is_only_reported_after_success(qtbot, tmp_path, monkeypatch, failure):
+    settings = QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat)
+    settings.setValue("photo_folder", str(tmp_path / "photos"))
+    samples = np.zeros((3040, 4056), dtype=np.uint16)
+    samples[0, :4] = [1, 0x123, 0xABC, 4095]
+
+    class RawCamera(FakeCamera):
+        def capture_raw_full_resolution(self):
+            if failure == "capture":
+                raise RuntimeError("Incomplete IDS frame")
+            return Capture(samples, capture_metadata("BayerRG12", "CAM123", 1000, 1,
+                           native_pixel_format="BayerRG12g24IDS")).validate()
+
+    if failure == "write":
+        def fail_write(path, *args, **kwargs):
+            path.write_bytes(b"partial FITS")
+            raise OSError("disk full")
+        monkeypatch.setattr(fits, "writeto", fail_write)
+    panel = PhotoPanel(settings, open_camera=RawCamera)
+    panel.tag_provider = lambda: {"object": "part", "depth_mm": 0.1, "force_g": 25}
+    qtbot.addWidget(panel)
+    try:
+        qtbot.waitUntil(panel.photo_btn.isEnabled, timeout=5000)
+        panel.raw_photos.setChecked(True)
+        with qtbot.waitSignal(panel.photoSaved, timeout=5000) as signal:
+            panel.photo_btn.click()
+        path, error = signal.args
+        assert path.name.endswith("_raw.fits")
+        if failure is None:
+            assert error is None and panel.count == 1
+            with fits.open(path) as image:
+                hdu = image[0]
+                header = hdu.header
+                assert hdu.verify_checksum() == 1 and hdu.verify_datasum() == 1
+                assert header["BITPIX"] == 16 and header["BZERO"] == 32768
+                assert header["BITDEPTH"] == 12 and header["BAYERPAT"] == "RGGB"
+                assert header["PIXFMT"] == "BayerRG12g24IDS"
+                assert header["EXPTIME"] == 0.001 and header["CAMGAIN"] == 1
+                assert hdu.data.dtype == np.uint16
+                np.testing.assert_array_equal(hdu.data, samples)
+            assert path.name in (path.parent / photo_panel.LOG_NAME).read_text()
+        else:
+            expected = "Incomplete IDS frame" if failure == "capture" else "disk full"
+            assert expected in error and expected in panel.saved_label.text()
+            assert panel.count == 0 and not list(path.parent.glob("*"))
+    finally:
+        panel.shutdown()

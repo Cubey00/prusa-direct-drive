@@ -1,6 +1,9 @@
 import numpy as np
 import sys
 
+
+BAYER12_WIRE_FORMATS = ("BayerRG12g24IDS", "BayerRG12")
+
 if sys.platform != "darwin":
     from ids_peak import ids_peak as peak
     from ids_peak import ids_peak_ipl_extension
@@ -39,6 +42,8 @@ class IDS_Camera:
         # We use this to prevent accidentally using the camera after
         # camera.close() has been called.
         self._closed = False
+        self._stream_started = False
+        self._acquisition_started = False
         self._lease = None
         self._last_frame_info = {}
 
@@ -157,86 +162,7 @@ class IDS_Camera:
             self.data_stream = (
                 self.device.DataStreams()[0].OpenDataStream()
             )
-
-
-            # =================================================================
-            # 6. WORK OUT HOW MUCH MEMORY EACH IMAGE NEEDS
-            # =================================================================
-            #
-            # "PayloadSize" tells us how many bytes are required for one
-            # image buffer.
-            #
-            # We need to give IDS enough memory to hold incoming images.
-            #
-            payload_size = self.remote_nodemap.FindNode(
-                "PayloadSize"
-            ).Value()
-
-
-            # IDS tells us the minimum number of buffers required.
-            #
-            # We allocate that many buffers.
-            #
-            num_buffers = (
-                self.data_stream.NumBuffersAnnouncedMinRequired()
-            )
-
-
-            # =================================================================
-            # 7. CREATE AND QUEUE THE IMAGE BUFFERS
-            # =================================================================
-            #
-            # This is one of the more confusing parts of IDS peak.
-            #
-            # The camera needs somewhere to put each image it captures.
-            #
-            # Once queued, the camera can fill it with an image.
-            #
-            for _ in range(num_buffers):
-
-                buffer = self.data_stream.AllocAndAnnounceBuffer(
-                    payload_size
-                )
-
-                # Tell the camera that this buffer is available.
-                self.data_stream.QueueBuffer(buffer)
-
-
-            # =================================================================
-            # 8. LOCK CAMERA PARAMETERS
-            # =================================================================
-            #
-            # TLParamsLocked prevents certain transport-layer parameters
-            # from being changed while acquisition is running.
-            #
-            # This is mainly housekeeping required by the GenICam interface.
-            #
-            self.remote_nodemap.FindNode(
-                "TLParamsLocked"
-            ).SetValue(1)
-
-
-            # =================================================================
-            # 9. START THE DATA STREAM
-            # =================================================================
-            #
-            # Start receiving image data from the camera.
-            #
-            self.data_stream.StartAcquisition()
-
-
-            # =================================================================
-            # 10. TELL THE CAMERA TO START ACQUIRING
-            # =================================================================
-            #
-            # The previous command started the computer-side data stream.
-            #
-            # This command tells the actual camera to start its acquisition.
-            #
-            self.remote_nodemap.FindNode(
-                "AcquisitionStart"
-            ).Execute()
-
+            self._start_stream()
 
         except Exception:
 
@@ -247,6 +173,35 @@ class IDS_Camera:
             # Then pass the original error back to the user.
             raise
 
+
+    def _start_stream(self):
+        nodes = self.remote_nodemap
+        stream = self.data_stream
+        size = nodes.FindNode("PayloadSize").Value()
+        for _ in range(stream.NumBuffersAnnouncedMinRequired()):
+            stream.QueueBuffer(stream.AllocAndAnnounceBuffer(size))
+        nodes.FindNode("TLParamsLocked").SetValue(1)
+        stream.StartAcquisition()
+        self._stream_started = True
+        nodes.FindNode("AcquisitionStart").Execute()
+        self._acquisition_started = True
+
+    def _stop_stream(self):
+        """Stop and release buffers before changing the camera's payload size."""
+        nodes = self.remote_nodemap
+        stream = self.data_stream
+        if self._acquisition_started:
+            stop = nodes.FindNode("AcquisitionStop")
+            stop.Execute()
+            stop.WaitUntilDone()
+            self._acquisition_started = False
+        if self._stream_started:
+            stream.StopAcquisition(peak.AcquisitionStopMode_Default)
+            self._stream_started = False
+        stream.Flush(peak.DataStreamFlushMode_DiscardAll)
+        for buffer in stream.AnnouncedBuffers():
+            stream.RevokeBuffer(buffer)
+        nodes.FindNode("TLParamsLocked").SetValue(0)
 
     # =========================================================================
     # SNAP AND FLUSH
@@ -503,25 +458,31 @@ class IDS_Camera:
 
     def capture_raw(self):
         from focusfield.acquisition import Capture
+        from focusfield.camera_info import validate_raw_geometry
+
         if self._closed:
             raise RuntimeError("Camera has been closed.")
-        info = self.capture_info()
-        if info["pixel_format"] not in {"Mono8", "Mono10", "Mono12", "Mono16", "BayerRG8", "BayerRG10", "BayerRG12"}:
-            raise RuntimeError("Raw format is packed or unsupported; reopen with an unpacked pixel_format")
+        source_format = self.remote_nodemap.FindNode("PixelFormat").CurrentEntry().SymbolicValue()
+        pixel_format = "BayerRG12" if source_format in BAYER12_WIRE_FORMATS else source_format
+        if pixel_format not in {"Mono8", "Mono10", "Mono12", "Mono16", "BayerRG8", "BayerRG10", "BayerRG12"}:
+            raise RuntimeError(f"Unsupported IDS raw pixel format: {source_format}")
         buffer = self.data_stream.WaitForFinishedBuffer(5000)
         try:
             if buffer.IsIncomplete():
                 raise RuntimeError("Incomplete IDS frame")
+            if buffer.PixelFormat() != getattr(ids_peak_ipl, f"PixelFormatName_{source_format}"):
+                raise RuntimeError("IDS frame pixel format differs from the camera setting")
             native = ids_peak_ipl_extension.BufferToImage(buffer)
-            # The vendor bindings document get_numpy_2D as an 8-bit view.
-            # Unpacked Mono10/12/16 and BayerRG10/12 need the explicit 16-bit view.
+            if source_format == "BayerRG12g24IDS":
+                # Expand the IDS transport packing into one 12-bit sample per pixel, retaining RGGB.
+                native = native.ConvertTo(ids_peak_ipl.PixelFormatName_BayerRG12)
+            self._last_frame_info = self._buffer_info(buffer)
+            info = self.capture_info(pixel_format)
+            # Unpacked formats above eight bits need the explicit uint16 view.
             view = native.get_numpy_2D() if info["bit_depth"] == 8 else native.get_numpy_2D_16()
             pixels = np.array(view, copy=True)
-            from focusfield.camera_info import validate_raw_geometry
             inventory = self.diagnostics()
-            validate_raw_geometry(inventory, info["pixel_format"])
-            self._last_frame_info = self._buffer_info(buffer)
-            info = self.capture_info()
+            validate_raw_geometry(inventory, pixel_format)
             features = inventory["features"]
             info.update(camera_inventory=inventory, payload_bytes=features["PayloadSize"])
             for node, key in (("Width", "width_px"), ("Height", "height_px")):
@@ -530,6 +491,88 @@ class IDS_Camera:
             return Capture(pixels, info).validate()
         finally:
             self.data_stream.QueueBuffer(buffer)
+
+    def capture_raw_full_resolution(self):
+        """Take a fresh 12-bit Bayer photo at full sensor size, then restore the live stream."""
+        from focusfield.camera_info import read_node
+
+        if self._closed:
+            raise RuntimeError("Camera has been closed.")
+        nodemap = self.remote_nodemap
+        pixel_format = nodemap.FindNode("PixelFormat")
+        original_format = pixel_format.CurrentEntry().SymbolicValue()
+        available = self.diagnostics()["available_pixel_formats"]
+        target_format = next((name for name in BAYER12_WIRE_FORMATS if name in available), None)
+        if target_format is None:
+            raise RuntimeError("This camera does not offer a supported 12-bit Bayer format")
+
+        offsets = [nodemap.FindNode(name) for name in ("OffsetX", "OffsetY")]
+        dimensions = [nodemap.FindNode(name) for name in ("Width", "Height")]
+        sampling = [(nodemap.TryFindNode(name), value) for name, value in (
+            ("BinningHorizontal", 1), ("BinningVertical", 1),
+            ("DecimationHorizontal", 1), ("DecimationVertical", 1),
+            ("ReverseX", False), ("ReverseY", False),
+        )]
+        sampling = [(node, value) for node, value in sampling if node is not None and node.IsReadable()]
+        original = [(node, node.Value()) for node in dimensions + offsets]
+        original_sampling = [(node, node.Value()) for node, _ in sampling]
+        resampling = any(type(target) is int and current != target
+                         for (_, current), (_, target) in zip(original_sampling, sampling))
+
+        def set_value(node, value):
+            if node.Value() != value:
+                node.SetValue(value)
+            if node.Value() != value:
+                raise RuntimeError(f"IDS camera did not set {node.Name()} to {value}")
+
+        def set_format(name):
+            if pixel_format.CurrentEntry().SymbolicValue() != name:
+                pixel_format.SetCurrentEntry(name)
+            if pixel_format.CurrentEntry().SymbolicValue() != name:
+                raise RuntimeError(f"IDS camera did not set pixel format to {name}")
+
+        def clear_roi():
+            for node in offsets:
+                set_value(node, 0)
+            if resampling:
+                # Fit both sampling modes before changing the binning/decimation factors.
+                for node in dimensions:
+                    set_value(node, node.Minimum())
+
+        try:
+            self._stop_stream()
+        except Exception:
+            self.close()
+            raise
+        try:
+            clear_roi()
+            for node, value in sampling:
+                set_value(node, value)
+            set_format(target_format)
+            width, height = (node.Maximum() for node in dimensions)
+            if ("U3-38L1XLS-C" in str(read_node(nodemap, "DeviceModelName"))
+                    and (width, height) != (4056, 3040)):
+                raise RuntimeError(f"Expected full sensor size 4056 × 3040, got {width} × {height}")
+            for node, value in zip(dimensions, (width, height)):
+                set_value(node, value)
+            self._start_stream()
+            capture = self.capture_raw()
+            if capture.pixels.shape != (height, width):
+                raise RuntimeError("IDS raw frame dimensions differ from full sensor size")
+            return capture
+        finally:
+            try:
+                self._stop_stream()
+                clear_roi()
+                set_format(original_format)
+                for node, value in original_sampling:
+                    set_value(node, value)
+                for node, value in original:
+                    set_value(node, value)
+                self._start_stream()
+            except Exception:
+                self.close()  # The live feed will reopen the camera if restoration failed.
+                raise
 
     def restart_acquisition(self):
         """Discard queued/in-flight pre-motion exposures, without changing pixel format."""

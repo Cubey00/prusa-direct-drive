@@ -62,7 +62,9 @@ def test_ids_native_samples_and_format_selected_before_buffer_allocation(monkeyp
     buffer.FrameID.return_value = 17
     stream.WaitForFinishedBuffer.return_value = buffer
     monkeypatch.setitem(sys.modules, "ids_peak", SimpleNamespace(ids_peak=peak, ids_peak_ipl_extension=conversion))
-    monkeypatch.setitem(sys.modules, "ids_peak_ipl", SimpleNamespace(ids_peak_ipl=Mock()))
+    ipl = Mock()
+    buffer.PixelFormat.return_value = getattr(ipl, f"PixelFormatName_{pixel_format}")
+    monkeypatch.setitem(sys.modules, "ids_peak_ipl", SimpleNamespace(ids_peak_ipl=ipl))
     monkeypatch.setattr(sys, "platform", "linux")
     camera_class = runpy.run_path(str(Path(__file__).resolve().parents[1] / "ids_camera.py"))["IDS_Camera"]
     camera = camera_class(pixel_format=pixel_format)
@@ -90,6 +92,105 @@ def test_ids_native_samples_and_format_selected_before_buffer_allocation(monkeyp
         stream.QueueBuffer.assert_called_with(buffer)
     finally:
         camera.close()
+
+
+@pytest.mark.parametrize("incomplete", [False, True])
+def test_ids_full_resolution_bayer_photo_restores_preview(monkeypatch, incomplete):
+    camera_path = Path(__file__).resolve().parents[1] / "ids_camera.py"
+    peak = SimpleNamespace(AcquisitionStopMode_Default=1, DataStreamFlushMode_DiscardAll=2)
+    ipl = SimpleNamespace(PixelFormatName_BayerRG12g24IDS=3, PixelFormatName_BayerRG12=4)
+    pixels = np.zeros((3040, 4056), dtype=np.uint16)
+    pixels[0, :4] = [1, 0x123, 0xABC, 4095]
+    native = Mock()
+    native.ConvertTo.return_value.get_numpy_2D_16.return_value = pixels
+    extension = SimpleNamespace(BufferToImage=Mock(return_value=native))
+    monkeypatch.setitem(sys.modules, "ids_peak", SimpleNamespace(ids_peak=peak, ids_peak_ipl_extension=extension))
+    monkeypatch.setitem(sys.modules, "ids_peak_ipl", SimpleNamespace(ids_peak_ipl=ipl))
+    monkeypatch.setattr(sys, "platform", "linux")
+    camera_class = runpy.run_path(str(camera_path))["IDS_Camera"]
+    camera = camera_class.__new__(camera_class)
+    camera._closed = False
+    camera._stream_started = camera._acquisition_started = True
+    camera._lease = None
+    camera._last_frame_info = {}
+    camera.close = Mock()
+    original = dict(Width=1000, Height=500, OffsetX=4, OffsetY=8, BinningHorizontal=2,
+                    BinningVertical=2, ReverseX=True)
+    values = dict(original, DeviceModelName="U3-38L1XLS-C", TLParamsLocked=1,
+                  ExposureTime=1000, Gain=1, DeviceSerialNumber="CAM123")
+    nodes = {name: Mock() for name in ("AcquisitionStart", "AcquisitionStop")}
+
+    def value_node(name):
+        node = Mock()
+        node.IsReadable.return_value = True
+        node.Value.side_effect = lambda: values[name]
+        node.SetValue.side_effect = lambda value: values.update({name: value})
+        return node
+
+    for name in values:
+        nodes[name] = value_node(name)
+    nodes["Width"].Minimum.return_value = 24
+    nodes["Height"].Minimum.return_value = 32
+    nodes["Width"].Maximum.side_effect = lambda: 4056 // values["BinningHorizontal"] - values["OffsetX"]
+    nodes["Height"].Maximum.side_effect = lambda: 3040 // values["BinningVertical"] - values["OffsetY"]
+
+    def set_binning(name, dimension, full_size, value):
+        if values[dimension] > full_size // value:
+            raise RuntimeError("ROI too large for requested binning")
+        values[name] = value
+
+    nodes["BinningHorizontal"].SetValue.side_effect = lambda value: set_binning("BinningHorizontal", "Width", 4056, value)
+    nodes["BinningVertical"].SetValue.side_effect = lambda value: set_binning("BinningVertical", "Height", 3040, value)
+    pixel_format = nodes["PixelFormat"] = Mock()
+    wire_format = ["BayerRG10g40IDS"]
+    pixel_format.CurrentEntry.return_value.SymbolicValue.side_effect = lambda: wire_format[0]
+    pixel_format.SetCurrentEntry.side_effect = lambda value: wire_format.__setitem__(0, value)
+
+    def payload_size():
+        return values["Width"] * values["Height"] * (12 if wire_format[0] == "BayerRG12g24IDS" else 10) // 8
+
+    nodes["PayloadSize"] = SimpleNamespace(Value=payload_size)
+    nodemap = camera.remote_nodemap = Mock()
+    nodemap.FindNode.side_effect = lambda name: nodes[name]
+    nodemap.TryFindNode.side_effect = nodes.get
+    camera.diagnostics = Mock(side_effect=lambda: dict(
+        available_pixel_formats=["BayerRG10g40IDS", "BayerRG12g24IDS"],
+        features=dict(values, PayloadSize=payload_size())))
+    buffer = Mock()
+    buffer.IsIncomplete.return_value = incomplete
+    buffer.PixelFormat.return_value = ipl.PixelFormatName_BayerRG12g24IDS
+    buffer.FrameID.return_value = 10
+    stream = camera.data_stream = Mock()
+    stream.AnnouncedBuffers.return_value = []
+    stream.NumBuffersAnnouncedMinRequired.return_value = 1
+    stream.WaitForFinishedBuffer.return_value = buffer
+
+    if incomplete:
+        with pytest.raises(RuntimeError, match="Incomplete"):
+            camera.capture_raw_full_resolution()
+        native.ConvertTo.assert_not_called()
+    else:
+        capture = camera.capture_raw_full_resolution()
+        assert capture.metadata["native_pixel_format"] == "BayerRG12g24IDS"
+        assert capture.metadata["bit_depth"] == 12 and capture.metadata["cfa_layout"] == "RGGB"
+        assert capture.pixels.shape == (3040, 4056) and not np.shares_memory(capture.pixels, pixels)
+        np.testing.assert_array_equal(capture.pixels[0, :4], pixels[0, :4])
+        native.ConvertTo.assert_called_once_with(ipl.PixelFormatName_BayerRG12)
+    stream.QueueBuffer.assert_any_call(buffer)
+    assert [call.args[0] for call in stream.AllocAndAnnounceBuffer.call_args_list] == [
+        4056 * 3040 * 12 // 8, 1000 * 500 * 10 // 8]
+    assert {name: values[name] for name in original} == original
+    assert wire_format == ["BayerRG10g40IDS"] and values["TLParamsLocked"] == 1
+    assert stream.StartAcquisition.call_count == 2
+    camera.close.assert_not_called()
+
+
+def test_ids_ipl_unpacking_preserves_twelve_bit_bayer_samples():
+    ipl = pytest.importorskip("ids_peak_ipl.ids_peak_ipl")
+    image = ipl.Image.CreateFromSize(ipl.PixelFormatName_BayerRG12g24IDS, 4, 2)
+    image.get_numpy_1D()[:] = [0x00, 0x12, 0x31, 0xAB, 0xFF, 0xFC] * 2
+    unpacked = image.ConvertTo(ipl.PixelFormatName_BayerRG12)
+    np.testing.assert_array_equal(unpacked.get_numpy_2D_16(), [[1, 0x123, 0xABC, 4095]] * 2)
 
 
 @pytest.mark.skipif(importlib.util.find_spec("scientific_camera") is None, reason="optional SCC backend not installed")
