@@ -5,7 +5,7 @@ from pathlib import Path
 
 from machine_settings import SETTINGS
 from . import config as cfg
-from .layout import make_grid
+from .layout import Grid, make_grid
 from .plate import build_plates, write_manifest
 from .filaments import Bundle, FilamentError, printer_suffix, write_filament_ini
 from .startgcode import write_start_ini
@@ -39,18 +39,38 @@ def prepare_filament(filament, profile, out_dir):
 
 
 def run(dataset, out_dir, pitch=cfg.CELL_PITCH, profile=cfg.SLICER_PROFILE, do_slice=True,
-        on_status=print, filament=None):
+        on_status=print, filament=None, *, mnist_options=None, mnist_rows=None):
     """Returns the summary dict (also written to summary.json) plus 'manifests' (not written).
     filament: a PrusaSlicer filament preset name (e.g. 'Generic PETG @COREONE HF0.4'); None keeps
     the one in the profile. Slicing problems don't raise: they end up in 'slice_error' (none
     sliced) or 'slice_failed'."""
     out_dir = Path(out_dir)
     grid = make_grid(pitch=pitch)
-    on_status(f"Raster {grid.cols} x {grid.rows} = {grid.capacity} parts per plate, "
-              f"pitch {grid.pitch:g} mm, parts up to {grid.cell_free:g} mm")
-    out_dir.mkdir(parents=True, exist_ok=True)
-    clean_output(out_dir)
-    manifests, rejected = build_plates(dataset, out_dir, grid)
+    if mnist_options is None:
+        out_dir.mkdir(parents=True, exist_ok=True)
+        clean_output(out_dir)
+        manifests, rejected = build_plates(dataset, out_dir, grid)
+    else:
+        from .mnist3d import prepare
+
+        # A new directory per import keeps every saved trial linked to its own printed geometry.
+        out_dir.mkdir(parents=True, exist_ok=False)
+        dataset = out_dir / "meshes"
+        benchmark, samples, upstream_rejected = prepare(dataset, mnist_options, on_status, mnist_rows)
+        if mnist_options.mode == "small":
+            footprint = (grid.cell_free, grid.cell_free)
+            # Keep neighboring digit envelopes clear when a whole active radius of random shifts
+            # is allowed. The original cell-size restrictions still apply to the printed mesh.
+            pitch = max(pitch, 2 * mnist_options.active_diameter + 2)
+            grid = make_grid(pitch=pitch, footprint=footprint[0])
+        else:
+            (x0, x1), (y0, y1) = cfg.USABLE_AREA
+            footprint = (x1 - x0 - 2 * cfg.MARGIN_X, y1 - y0 - 2 * cfg.MARGIN_Y)
+            grid = Grid(1, 1, min(footprint) + cfg.MIN_GAP, (x0 + x1) / 2, (y0 + y1) / 2)
+        manifests, rejected = build_plates(dataset, out_dir, grid, benchmark=benchmark,
+                                           samples=samples, footprint=footprint)
+        rejected = upstream_rejected + rejected
+    on_status(f"Raster {grid.cols} x {grid.rows} = {grid.capacity} parts per plate, pitch {grid.pitch:g} mm")
     n_parts = sum(len(m["parts"]) for m in manifests)
     on_status(f"{n_parts} parts on {len(manifests)} plate(s), {len(rejected)} rejected")
     for r in rejected:

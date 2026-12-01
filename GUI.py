@@ -424,7 +424,11 @@ class App:
             max_mm = float(msg.get("max_mm", 15.0))
             fast_speed = float(msg.get("fast_speed", CREEP_FAST_SPEED))
             speed = float(msg.get("speed", CREEP_SPEED))
+            min_z = float(msg["min_z"]) if "min_z" in msg else None
         except (TypeError, ValueError):
+            return
+        if min_z is not None and not 0 <= min_z <= SETTINGS.printer.z_max:
+            self.link.send_touch_done(False, "error", "Invalid calibrated contact-search limit.")
             return
         if not (0.01 <= speed <= 0.5 and 0.1 <= fast_speed <= 5.0):
             self.link.send_touch_done(False, "error", "Touch refused: slow speed 0.01-0.5 mm/s and fast "
@@ -451,7 +455,8 @@ class App:
                                        speed=speed, fast_speed=fast_speed,
                                        on_status=lambda m: None, rise_g=fo.contact_rise_g,
                                        rise_s=fo.contact_rise_s, abs_g=fo.jog_stop_g,
-                                       hold_s=fo.contact_hold_s, verify_s=fo.contact_verify_s)
+                                       hold_s=fo.contact_hold_s, verify_s=fo.contact_verify_s,
+                                       **({"min_z": min_z} if min_z is not None else {}))
                 self.motion.halt()                       # next jog starts from the real position
                 ok_text = "The sensor touches the object." + (
                     f" ({res.false_alarms} false contact(s) in the air ignored.)" if res.false_alarms else "")
@@ -469,9 +474,13 @@ class App:
         from touch import press_step
         try:
             mm, stop_g = float(msg.get("mm", 0.1)), float(msg.get("stop_g", 300.0))
+            min_z = float(msg["min_z"]) if "min_z" in msg else None
         except (TypeError, ValueError):
             return
         fo = SETTINGS.forces
+        if min_z is not None and not 0 <= min_z <= SETTINGS.printer.z_max:
+            self.link.send_touch_done(False, "error", "Invalid calibrated indentation limit.")
+            return
         if not 0 < mm <= 1.0 or not 0 < stop_g < fo.max_force_g:
             self.link.send_touch_done(False, "error", f"Step refused: max 1 mm and the limit below {fo.max_force_g:g} g")
             return
@@ -488,7 +497,7 @@ class App:
                 return
             try:
                 res = press_step(self.gauge, step_mm=mm, stop_g=stop_g, max_force_g=fo.max_force_g,
-                                 cancel=self._creep_cancel)
+                                 cancel=self._creep_cancel, **({"min_z": min_z} if min_z is not None else {}))
                 self.motion.halt()
                 texts = {"overload": f"Too much force ({res.peak_g:.0f} g): stopped.", "aborted": "Stopped."}
                 self.link.send_touch_done(res.status == "ok", res.status, texts.get(res.status, res.message),

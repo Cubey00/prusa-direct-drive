@@ -30,7 +30,7 @@ def dataset_files(folder):
                   key=lambda f: f.name.lower())
 
 
-def load_dataset(folder, grid):
+def load_dataset(folder, grid, footprint=None):
     """All .3mf/.stl files in `folder` -> (accepted parts, rejected [{file, reasons}])."""
     files = dataset_files(folder)
     if not files:
@@ -45,7 +45,7 @@ def load_dataset(folder, grid):
             rejected.append({"file": f.name, "reasons": [f"could not load: {e}"]})
             continue
         mesh = on_bed(model.mesh)
-        chk = check_part(mesh, grid)
+        chk = check_part(mesh, grid, footprint)
         warnings = chk.warnings + ([model.units_note] if model.units_note else [])
         if chk.ok:
             parts.append(Part(part_id, f, model.sha256, mesh, chk.size, warnings))
@@ -60,7 +60,7 @@ def _translate(mesh, x, y):
     return m
 
 
-def build_plate(parts, grid, number, out_dir):
+def build_plate(parts, grid, number, out_dir, benchmark=None, samples=None):
     """Write plate_NN.3mf and plate_NN.json; returns the manifest dict."""
     out_dir = Path(out_dir)
     name = f"plate_{number:02d}"
@@ -73,6 +73,8 @@ def build_plate(parts, grid, number, out_dir):
         placed.append({"id": p.id, "source": str(p.source), "sha256": p.sha256,
                        "cell": [col, row], "x": round(x, 3), "y": round(y, 3),
                        "size": [round(v, 3) for v in p.size], "warnings": p.warnings})
+        if benchmark is not None:
+            placed[-1]["mnist3d"] = {**samples[p.id], "mesh": p.source.relative_to(out_dir).as_posix()}
     fids = fiducials()
     cone = fiducial()
     for f in fids:
@@ -95,6 +97,8 @@ def build_plate(parts, grid, number, out_dir):
                            "height": cfg.FIDUCIAL_HEIGHT},
         "parts": placed,
     }
+    if benchmark is not None:
+        manifest["tactile_mnist"] = benchmark
     write_manifest(manifest, out_dir)
     return manifest
 
@@ -105,12 +109,15 @@ def write_manifest(manifest, out_dir):
     return path
 
 
-def build_plates(folder, out_dir, grid=None):
+def build_plates(folder, out_dir, grid=None, *, benchmark=None, samples=None, footprint=None):
     """Dataset folder -> plate files in out_dir. Returns (manifests, rejected)."""
     grid = grid or make_grid()
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    parts, rejected = load_dataset(folder, grid)
-    manifests = [build_plate(chunk, grid, n, out_dir)
+    parts, rejected = load_dataset(folder, grid, footprint) if dataset_files(folder) or benchmark is None else ([], [])
+    if benchmark is not None:
+        for item in rejected:
+            item["sample_id"] = samples[Path(item["file"]).stem]["sample_id"]
+    manifests = [build_plate(chunk, grid, n, out_dir, benchmark, samples)
                  for n, chunk in enumerate(split_plates(parts, grid.capacity), start=1)]
     return manifests, rejected

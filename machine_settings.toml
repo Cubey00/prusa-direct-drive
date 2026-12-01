@@ -90,6 +90,7 @@ offset_z = -62.3
 measured = false
 hover_clearance = 10.0             # mm the sensor stays above the plate (cones, parts) when it travels
 # Size of the sensor housing, for clearance checks between neighbouring parts. TODO measure.
+active_diameter = 22.0            # active polymer diameter for tactile benchmark plans
 housing_diameter = 50.0
 polymer_protrusion = 5.0           # how far the polymer sticks out below the housing
 

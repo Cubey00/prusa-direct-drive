@@ -173,3 +173,75 @@ def test_waiting_for_a_busy_printer_is_shown(win, plate):
     win.measure.hover_btn.click()
     msg(win, "status", ok=True, message="Waiting to go to point 1: the printer is busy with homing X and Y")
     assert "busy with homing" in win.measure.status.text()
+
+
+def test_benchmark_surface_finds_disk_maximum_inside_a_sloping_triangle():
+    from pathprogrammer.tactile_mnist import Surface
+
+    surface = Surface([[[-3, -3, 0], [3, -3, 6], [0, 5, 3]]])
+    assert surface.height((0, 0), 0.75) == pytest.approx(3.75)
+    assert surface.height((0, 10), 0.75) is None
+
+
+@pytest.fixture
+def benchmark_plate(tmp_path):
+    """Prepare an upright ring, whose center can be covered without being solid."""
+    import trimesh
+
+    from slicing import mnist3d, pipeline
+
+    def make(mode="small", height=3.0):
+        mesh = trimesh.creation.annulus(r_min=0.004, r_max=0.005, height=0.002, sections=64)
+        out = tmp_path / f"{mode}-{height}"
+        options = mnist3d.ImportOptions(mode=mode, height=height, xy_size=0.5 if mode == "small" else 2)
+        result = pipeline.run(None, out, do_slice=False, mnist_options=options,
+                              mnist_rows=[{"id": 8002, "label": 0, "mesh": {"vertices": mesh.vertices,
+                                                                            "faces": mesh.faces}}])
+        assert len(result["manifests"]) == 1, result["rejected"]
+        return out / result["manifests"][0]["model"]
+
+    return make
+
+
+def test_benchmark_center_and_random_offsets_are_repeatable(win, benchmark_plate):
+    from pathprogrammer.tactile_mnist import Acquisition, build_plan
+
+    model = benchmark_plate()
+    settings, manifest = calibrate(model)
+    centered = build_plan(manifest, model.parent, settings, None, Acquisition())
+    assert len(centered.targets) == 1 and not centered.failures
+    (center,) = centered.locations
+    assert (center.offset_x, center.offset_y, center.nominal_z) == pytest.approx((0, 0, 3))
+    random = Acquisition(protocol="random", count=7, seed=76)
+    one = build_plan(manifest, model.parent, settings, None, random)
+    two = build_plan(manifest, model.parent, settings, None, random)
+    assert len(one.targets) == 7 and not one.failures and one.locations == two.locations
+    assert all((loc.offset_x**2 + loc.offset_y**2)**0.5 < 11 - random.positioning_mm for loc in one.locations)
+    assert len({loc.touch_id for loc in one.locations}) == 7
+
+
+def test_benchmark_grid_keeps_empty_cells_and_flags_coverage(win, benchmark_plate):
+    from pathprogrammer.tactile_mnist import Acquisition, build_plan
+
+    model = benchmark_plate(mode="grid")
+    settings, manifest = calibrate(model)
+    acq = Acquisition(protocol="grid", rows=3, columns=3)
+    plan = build_plan(manifest, model.parent, settings, None, acq)
+    assert len(plan.locations) == 9
+    assert next(loc for loc in plan.locations if (loc.row, loc.column) == (1, 1)).status == "empty"
+    assert len(plan.targets) == 8 and not plan.failures
+    coarse = build_plan(manifest, model.parent, settings, None, Acquisition(protocol="grid", rows=1, columns=1))
+    assert coarse.coverage and not coarse.targets
+
+
+def test_benchmark_preflight_checks_cone_fit_against_positioning_uncertainty(win, benchmark_plate):
+    from dataclasses import replace
+
+    from pathprogrammer.tactile_mnist import Acquisition, build_plan
+
+    model = benchmark_plate()
+    settings, manifest = calibrate(model)
+    x, y, z = settings.calibration.cone_F1
+    bad = replace(settings, calibration=replace(settings.calibration, cone_F1=(x + 5, y, z)))
+    with pytest.raises(measure.MeasureError, match="positioning uncertainty"):
+        build_plan(manifest, model.parent, bad, None, Acquisition())

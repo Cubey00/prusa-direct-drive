@@ -1,20 +1,23 @@
 """Main window: print plates, printer and calibration | Foto control + model preview + model control
 (folded) | points (folded), force graph and run controls."""
 import json
+import math
 import re
 from datetime import datetime
 from collections import deque
 from pathlib import Path
 
 from PySide6.QtCore import QSettings, Qt, QThread, QTimer, Signal
-from PySide6.QtWidgets import (QFileDialog, QGridLayout, QLabel, QMainWindow, QMessageBox, QPushButton,
-                               QScrollArea, QSplitter, QTabWidget, QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QGridLayout, QLabel,
+                               QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
+                               QSplitter, QTabWidget, QVBoxLayout, QWidget)
 
 from .collapsible import CollapsibleBox
 from .led_ring_controls import PENDING_MESSAGE
 from .photo_panel import PhotoPanel
 from .measure_box import MeasureBox
-from .. import measure
+from .. import measure, tactile_mnist
+from ..mnist_grid import write_grid_contact_sheet
 from .sensor_offset import SensorOffsetDialog, offset_text
 import machine_settings
 
@@ -75,6 +78,10 @@ class MainWindow(QMainWindow):
         self._pending_goto = None         # goto for Measure, sent once the calibrator says hello
         self._measuring = None            # label of the Measure move under way
         self._needs_home = True           # X/Y position unknown until the calibrator homed them
+        self._benchmark_plate = False
+        self._benchmark_plan = None
+        self._benchmark_stopped = False
+        self._hover_target = None
         self._hovering = False            # the sensor hovers above the point (nothing moved since)
         self._contact = None              # first touch: {"object", "z0", "depth_mm", "force_g"}
         self._proc = None                 # 'Do whole measuring procedure' under way: its state (dict)
@@ -211,6 +218,12 @@ class MainWindow(QMainWindow):
         self.measure.step_btn.clicked.connect(self.press_deeper)
         self.measure.next_btn.clicked.connect(self.next_point)
         self.measure.proc_btn.clicked.connect(self.start_procedure)
+        self.measure.preview_btn.clicked.connect(self.preview_benchmark)
+        self.measure.protocol.currentIndexChanged.connect(self._invalidate_benchmark_plan)
+        for w in (self.measure.random_count, self.measure.random_seed, self.measure.grid_rows,
+                  self.measure.grid_columns, self.measure.bed_margin, self.measure.z_uncertainty,
+                  self.measure.xy_uncertainty):
+            w.valueChanged.connect(self._invalidate_benchmark_plan)
         self.photo.photoSaved.connect(self._on_procedure_photo)
         self._load_procedure_settings()
         for w in (self.measure.max_force, self.measure.step_mm, self.measure.n_steps, self.measure.hover_mm,
@@ -219,6 +232,7 @@ class MainWindow(QMainWindow):
         self.measure.set_hover_text(self._hover_mm())
         self.photo.tag_provider = self._photo_tag
         self.left.calibrationChanged.connect(self.refit)
+        self.left.calibrationChanged.connect(self._invalidate_benchmark_plan)
         self.left.faceSizeChanged.connect(self.refit)
         self.view.faceClicked.connect(self.add_point_at)
         self.view.pointMoved.connect(self.points.set_xy)
@@ -305,6 +319,9 @@ class MainWindow(QMainWindow):
         return self.open_model(path)
 
     def open_model(self, path, orientation=None):
+        if self._benchmark_plate and (self._proc is not None or self._measuring):
+            self.measure.set_status("Wait for benchmark motion to finish before changing the plate.", "error")
+            return False
         try:
             self.model = load_model(path)
         except Exception as e:
@@ -312,6 +329,15 @@ class MainWindow(QMainWindow):
             return False
         self._render_cache.clear()
         self.model_path = Path(path)
+        manifest = calibration.manifest_for(self.model_path)
+        mode = (manifest or {}).get("tactile_mnist", {}).get("mode")
+        if mode or self._benchmark_plate:
+            self._benchmark_plan = None
+            self._hover_target = None
+            self._hovering = False
+            self._set_contact(None)
+        self._benchmark_plate = mode is not None
+        self.measure.set_benchmark_mode(mode)
         self._point_index = None
         self._update_next_button(self._measuring is None)
         self.orientation = orientation or Orientation()
@@ -393,6 +419,7 @@ class MainWindow(QMainWindow):
         if not self.photo.lighting.begin_capture("calibration"):
             self._auto_status(PENDING_MESSAGE, "error")
             return
+        self._invalidate_benchmark_plan()
         for b in (self.left.auto_btn, self.left.calib_btn, self.measure.proc_btn, self.measure.hover_btn):
             b.setEnabled(False)
         try:
@@ -431,6 +458,7 @@ class MainWindow(QMainWindow):
             return
         dlg = SensorOffsetDialog(settings, self)
         if dlg.exec() and dlg.saved is not None:
+            self._invalidate_benchmark_plan()
             self.show_sensor_offset(dlg.saved)
             if self.wizard is not None:
                 self.wizard.settings = dlg.saved
@@ -438,9 +466,13 @@ class MainWindow(QMainWindow):
 
     def start_calibration(self):
         """'Start calibration': the step-by-step window; it starts the calibrator when needed."""
+        if self._benchmark_plate and (self._proc is not None or self._measuring):
+            self.measure.set_status("Wait for benchmark motion to finish before calibrating.", "error")
+            return
         if self.focusfield.hardware_active:
             QMessageBox.warning(self, "Printer in use", "An optical scan owns the printer and camera.")
             return
+        self._invalidate_benchmark_plan()
         if self.wizard is None:
             self.wizard = CalibrationWizard(self)
             self.wizard.restart()             # a new calibration: old machine points no longer count
@@ -478,6 +510,70 @@ class MainWindow(QMainWindow):
     def _point_label(index):
         return f"point {index + 1}"
 
+    def _invalidate_benchmark_plan(self, *_):
+        if self._benchmark_plate and self._proc is None and not self._measuring:
+            self._benchmark_plan = None
+            self._hover_target = None
+            self._hovering = False
+            self._point_index = None
+            self._set_contact(None)
+            self._update_next_button(self._measuring is None)
+
+    def _plan_benchmark(self, manifest, settings, acq):
+        try:
+            plan = tactile_mnist.build_plan(manifest, self.model_path.parent, settings, self.left.cal_points(), acq)
+        except (KeyError, ValueError, TypeError) as e:
+            raise measure.MeasureError(f"Invalid benchmark plate data: {e}") from e
+        self._benchmark_plan = plan
+        return plan
+
+    @staticmethod
+    def _require_benchmark_targets(plan):
+        if plan.failures:
+            raise measure.MeasureError(f"Benchmark preflight failed. {plan.failures[0]} See Preview touch plan.")
+        if not plan.targets:
+            raise measure.MeasureError("The benchmark plan has no measuring locations.")
+
+    def preview_benchmark(self):
+        manifest = calibration.manifest_for(self.model_path) if self.model_path else None
+        if not manifest or not manifest.get("tactile_mnist"):
+            return
+        acq = self.measure.acquisition()
+        lines = [f"{acq.protocol.capitalize()} protocol. Printed dimensions in mm:"]
+        for part in manifest["parts"]:
+            lines.append(f"{part['id']}: " + " × ".join(f"{size:g}" for size in part["size"]))
+        try:
+            plan = self._plan_benchmark(manifest, machine_settings.load(), acq)
+        except (measure.MeasureError, machine_settings.SettingsError) as e:
+            lines.extend(("", f"Preflight: {e}"))
+        else:
+            empty = sum(loc.status == "empty" for loc in plan.locations)
+            lines.extend(("", f"Touch locations: {len(plan.targets)}. Empty grid cells: {empty}.",
+                          f"Minimum bed clearance at first contact: {acq.required_mm:g} mm plus uncertainty."))
+            if acq.protocol == "grid" and plan.locations:
+                status = {"planned": "●", "empty": "·", "unsafe": "×"}
+                cells = {(loc.row, loc.column): status[loc.status] for loc in plan.locations}
+                lines.extend(("", "Grid (bed Y up; ● planned, · empty, × unsafe):"))
+                for r in reversed(range(acq.rows)):
+                    lines.append(" ".join(cells.get((r, c), "?") for c in range(acq.columns)))
+            if plan.failures or plan.coverage:
+                lines.extend(("", *plan.failures, *plan.coverage))
+            if plan.locations:
+                lines.extend(("", "Touch ID | bed X | bed Y | status"))
+                lines.extend(f"{loc.touch_id} | {loc.bed_x:.3f} | {loc.bed_y:.3f} | {loc.status}"
+                             for loc in plan.locations)
+        dialog = QDialog(self)
+        dialog.setWindowTitle("Tactile MNIST touch plan")
+        layout = QVBoxLayout(dialog)
+        preview = QPlainTextEdit("\n".join(lines))
+        preview.setReadOnly(True)
+        layout.addWidget(preview)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout.addWidget(buttons)
+        dialog.resize(640, 450)
+        dialog.exec()
+
     def hover_above_point(self, index=0):
         """'Hover 3 mm above point 1' (index 0) / 'Go to next point': sensor measure.HOVER_MM above part
         `index` of the opened plate. The calibrator lifts to the travel height (clear of every
@@ -486,13 +582,26 @@ class MainWindow(QMainWindow):
             return
         manifest = calibration.manifest_for(self.model_path) if self.model_path else None
         try:
-            settings = machine_settings.load()
-            t = measure.hover_target(manifest, settings, self.left.cal_points(), part_index=index,
-                                     hover=self._hover_mm())
+            if self._proc is not None and self._proc.get("benchmark") is not None:
+                t = self._proc["targets"][index]
+            else:
+                settings = machine_settings.load()
+                if self._benchmark_plate:
+                    plan = self._benchmark_plan
+                    if index == 0 or plan is None:
+                        plan = self._plan_benchmark(manifest, settings, self.measure.acquisition())
+                    self._require_benchmark_targets(plan)
+                    if not 0 <= index < len(plan.targets):
+                        raise measure.MeasureError(f"Benchmark point {index + 1} does not exist.")
+                    t = plan.targets[index]
+                else:
+                    t = measure.hover_target(manifest, settings, self.left.cal_points(), part_index=index,
+                                             hover=self._hover_mm())
         except (measure.MeasureError, machine_settings.SettingsError) as e:
             self.measure.set_status(str(e), "error")
             return
         self._hover_target = t
+        self._benchmark_stopped = False
         self._target_index = index
         label = self._point_label(index)
         args = (t.x, t.y, t.travel_z, label)
@@ -524,9 +633,19 @@ class MainWindow(QMainWindow):
                                     "error")
             return
         m = self.measure
+        t = self._hover_target
+        bounds = {}
         fast = max(0.0, self._hover_mm() - m.slow_zone.value()) if self._hovering else 0.0
-        if not self.server.creep(fast, self._hover_mm() + self.CREEP_BEYOND_MM, m.fast_speed.value(),
-                                 m.slow_speed.value()):
+        max_mm = self._hover_mm() + self.CREEP_BEYOND_MM
+        if self._benchmark_plate:
+            if t is None or t.contact_floor_z is None or not self._hovering or self._needs_home:
+                self.measure.set_status("Hover above a verified benchmark point before touching it.", "error")
+                return
+            bounds["min_z"] = t.contact_floor_z
+            max_mm = t.z - t.contact_floor_z
+            fast = 0.0
+        self._last_touch_status = None
+        if not self.server.creep(fast, max_mm, m.fast_speed.value(), m.slow_speed.value(), **bounds):
             self.measure.set_status("The printer connection does not respond; try again.", "error")
             return
         self._measuring = "touch"
@@ -551,7 +670,19 @@ class MainWindow(QMainWindow):
         self._start_step(self.PRESS_STEP_MM, self.PRESS_STOP_G)
 
     def _start_step(self, mm, stop_g):
-        if not self.server.is_running() or not self.server.step(mm, stop_g):
+        bounds = {}
+        if self._benchmark_plate:
+            t, c = self._hover_target, self._contact
+            if (t is None or t.contact_floor_z is None or c is None or c["z0"] < t.contact_floor_z
+                    or c["depth_mm"] + mm > t.stroke_mm + 1e-6):
+                reason = "Indentation would exceed the measured benchmark clearance or configured stroke."
+                self.measure.set_status(reason, "error")
+                if self._proc is not None:
+                    self._procedure_finish(reason, "error")
+                return False
+            bounds["min_z"] = max(t.contact_floor_z, c["z0"]) - t.stroke_mm
+        self._last_touch_status = None
+        if not self.server.is_running() or not self.server.step(mm, stop_g, **bounds):
             self.measure.set_status("The printer connection does not respond; try again.", "error")
             if self._proc is not None:
                 self._procedure_finish("The printer connection does not respond.", "error")
@@ -584,6 +715,7 @@ class MainWindow(QMainWindow):
         for key, attr, _default in self.PROC_KEYS:
             self.settings.setValue(key, getattr(self.measure, attr).value())
         self.measure.set_hover_text(self._hover_mm())
+        self._invalidate_benchmark_plan()
 
     def _hover_mm(self):
         return float(self.measure.hover_mm.value())
@@ -607,6 +739,67 @@ class MainWindow(QMainWindow):
         manifest = calibration.manifest_for(self.model_path) if self.model_path else None
         try:
             settings = machine_settings.load()
+        except machine_settings.SettingsError as e:
+            self.measure.set_status(str(e), "error")
+            return
+        benchmark, targets = None, None
+        if self._benchmark_plate:
+            try:
+                acq = self.measure.acquisition()
+                plan = self._plan_benchmark(manifest, settings, acq)
+                self._require_benchmark_targets(plan)
+            except measure.MeasureError as e:
+                self.measure.set_status(str(e), "error")
+                return
+            targets = plan.targets
+            t = max(targets, key=lambda target: target.travel_z)
+            points, skipped = list(range(len(targets))), []
+            benchmark = plan.provenance(manifest, acq)
+            benchmark["acquisition"]["slow_speed_mm_s"] = self.measure.slow_speed.value()
+        else:
+            result = self._legacy_procedure_targets(manifest, settings)
+            if result is None:
+                return
+            t, points, skipped = result
+        stop_g = self.measure.max_force.value()
+        if stop_g >= settings.forces.max_force_g:
+            self.measure.set_status(f"Max force must stay below {settings.forces.max_force_g:g} g "
+                                    "([forces] max_force_g).", "error")
+            return
+        if not self.photo.lighting.begin_capture("procedure"):
+            self.measure.set_status(PENDING_MESSAGE, "error")
+            return
+        start = datetime.now()
+        folder = self.photo.folder() / start.strftime("%Y-%m-%d_%H-%M-%S")
+        if benchmark is not None and folder.exists():
+            folder = self.photo.folder() / start.strftime("%Y-%m-%d_%H-%M-%S-%f")
+        self._proc = {"stage": "home", "start": start, "travel_z": t.travel_z, "source": t.source,
+                      "benchmark": benchmark, "targets": targets,
+                      "folder": folder,
+                      "stop_g": stop_g, "step_mm": self.measure.step_mm.value(),
+                      "raw_photos": self.photo.raw_photos.isChecked(),
+                      "steps": self.measure.n_steps.value(), "queue": points, "n_points": len(points),
+                      "point": None, "done": 0, "photos": [], "points": list(skipped),
+                      "photo_name": None, "last_depth": None, "at_limit": False, "wait_hello": False}
+        if benchmark is not None and not self._write_procedure_log(self._proc, "running"):
+            self._proc = None
+            self.photo.lighting.end_capture("procedure")
+            self.measure.set_status("Cannot save the benchmark plan in the run folder.", "error")
+            return
+        self._set_measure_buttons(False)
+        self._set_contact(None)
+        self._measuring = HOME_LABEL
+        self._benchmark_stopped = False
+        self._arm_measure_timeout(self.MEASURE_ANSWER_MS)
+        if self.server.is_running():
+            self._procedure_send_home()
+        else:
+            self._proc["wait_hello"] = True
+            self.open_calibrator()
+            self.measure.set_status("Procedure: starting the printer connection...", "busy")
+
+    def _legacy_procedure_targets(self, manifest, settings):
+        try:
             t = measure.hover_target(manifest, settings, self.left.cal_points(), part_index=0,
                                      hover=self._hover_mm())
         except measure.MeasureError as e:
@@ -614,9 +807,6 @@ class MainWindow(QMainWindow):
                 self.measure.set_status(str(e), "error")
                 return
             t = None
-        except machine_settings.SettingsError as e:
-            self.measure.set_status(str(e), "error")
-            return
         # which parts can the sensor reach? the others are skipped
         points, skipped = [], []
         for i, part in enumerate(manifest["parts"]):
@@ -630,32 +820,7 @@ class MainWindow(QMainWindow):
         if not points:
             self.measure.set_status("No part of this plate is within reach of the sensor.", "error")
             return
-        stop_g = self.measure.max_force.value()
-        if stop_g >= settings.forces.max_force_g:
-            self.measure.set_status(f"Max force must stay below {settings.forces.max_force_g:g} g "
-                                    "([forces] max_force_g).", "error")
-            return
-        if not self.photo.lighting.begin_capture("procedure"):
-            self.measure.set_status(PENDING_MESSAGE, "error")
-            return
-        start = datetime.now()
-        self._proc = {"stage": "home", "start": start, "travel_z": t.travel_z, "source": t.source,
-                      "folder": self.photo.folder() / start.strftime("%Y-%m-%d_%H-%M-%S"),
-                      "stop_g": stop_g, "step_mm": self.measure.step_mm.value(),
-                      "raw_photos": self.photo.raw_photos.isChecked(),
-                      "steps": self.measure.n_steps.value(), "queue": points, "n_points": len(points),
-                      "point": None, "done": 0, "photos": [], "points": list(skipped),
-                      "photo_name": None, "last_depth": None, "at_limit": False, "wait_hello": False}
-        self._set_measure_buttons(False)
-        self._set_contact(None)
-        self._measuring = HOME_LABEL
-        self._arm_measure_timeout(self.MEASURE_ANSWER_MS)
-        if self.server.is_running():
-            self._procedure_send_home()
-        else:
-            self._proc["wait_hello"] = True
-            self.open_calibrator()
-            self.measure.set_status("Procedure: starting the printer connection...", "busy")
+        return t, points, skipped
 
     def _procedure_send_home(self):
         p = self._proc
@@ -668,18 +833,23 @@ class MainWindow(QMainWindow):
         p = self._proc
         done = p["n_points"] - len(p["queue"])
         obj = self._hover_target.part_id if getattr(self, "_hover_target", None) is not None else ""
-        return f"Part {done} of {p['n_points']} (point {p['point'] + 1}, {obj})"
+        unit = "Touch" if p["benchmark"] is not None else "Part"
+        return f"{unit} {done} of {p['n_points']} (point {p['point'] + 1}, {obj})"
 
     def _procedure_next_point(self):
         """On to the next part (the calibrator lifts to the travel height first), or the end."""
         p = self._proc
         if not p["queue"]:
-            self._procedure_finish("All parts measured.", "ok")
+            message = "Benchmark acquisition finished." if p["benchmark"] is not None else "All parts measured."
+            self._procedure_finish(message, "ok")
             return
         p["point"] = p["queue"].pop(0)
         p.update(stage="hover", done=0, last_depth=None, at_limit=False)
         p["points"].append({"point": p["point"] + 1, "object": None, "result": "started", "steps_done": 0,
                             "photos": 0})
+        if p["benchmark"] is not None:
+            t = p["targets"][p["point"]]
+            p["points"][-1].update(touch_id=t.touch_id, bed_x=t.bed_x, bed_y=t.bed_y)
         self.hover_above_point(p["point"])
         if self._measuring is None:
             self._procedure_finish(f"Could not go to point {p['point'] + 1}.", "error", retract=False)
@@ -690,7 +860,11 @@ class MainWindow(QMainWindow):
         p = self._proc
         rec = p["points"][-1]
         rec.update(result=result, steps_done=p["done"])
-        self._write_procedure_log(p, "running")
+        if p["benchmark"] is not None:
+            rec.setdefault("status", "force_limited" if p["at_limit"] else "completed")
+        if not self._write_procedure_log(p, "running") and p["benchmark"] is not None:
+            self._procedure_finish("Cannot update the benchmark run log.", "error")
+            return
         self._procedure_next_point()
 
     def _procedure_next(self, level, text):
@@ -707,7 +881,9 @@ class MainWindow(QMainWindow):
             else:
                 self._procedure_photo()
             return
-        if stage == "touch" and level == "error" and self._last_touch_status == "no_contact":
+        if stage == "touch" and level == "error" and self._last_touch_status in ("no_contact", "clearance"):
+            if p["benchmark"] is not None:
+                p["points"][-1]["status"] = "missed" if self._last_touch_status == "no_contact" else "unsafe"
             self._procedure_point_done(f"skipped: {text}")     # e.g. a part that did not print
             return
         if level == "error":
@@ -761,6 +937,8 @@ class MainWindow(QMainWindow):
             "contact_z": None if z0 is None else round(z0, 4),
             "bed_x": t.bed_x, "bed_y": t.bed_y, "part_top_z": t.top_z,
             "at_max_force": bool(p["at_limit"])}
+        if t.touch_id is not None:
+            p["pending"]["touch_id"] = t.touch_id
         token = self._timeout_token = self._timeout_token + 1
         QTimer.singleShot(self.PHOTO_ANSWER_MS, self, lambda: self._procedure_photo_timed_out(token))
 
@@ -782,7 +960,9 @@ class MainWindow(QMainWindow):
         p["photos"].append(dict(p.pop("pending", None) or {"file": p["photo_name"]}, path=str(path)))
         p["photo_name"] = None
         p["points"][-1]["photos"] += 1
-        self._write_procedure_log(p, "running")
+        if not self._write_procedure_log(p, "running") and p["benchmark"] is not None:
+            self._procedure_finish("Cannot update the benchmark run log.", "error")
+            return
         if p["at_limit"]:
             self._procedure_point_done(f"max force {p['stop_g']:g} g reached")
         elif p["done"] >= p["steps"]:
@@ -809,6 +989,14 @@ class MainWindow(QMainWindow):
         self._proc = None
         self.photo.lighting.end_capture("procedure")
         self._set_measure_buttons(self._measuring is None)
+        if p["benchmark"] is not None:
+            try:
+                sheet = write_grid_contact_sheet(p["folder"], p["benchmark"]["locations"], p["points"], p["photos"])
+            except (OSError, ValueError) as e:
+                p["benchmark"]["grid_contact_sheet_error"] = str(e)
+            else:
+                if sheet is not None:
+                    p["benchmark"]["grid_contact_sheet"] = sheet.name
         self._write_procedure_log(p, result)
         skipped = sum(1 for r in p["points"] if str(r.get("result", "")).startswith("skipped"))
         extra = f", {skipped} part(s) skipped" if skipped else ""
@@ -817,24 +1005,37 @@ class MainWindow(QMainWindow):
     def _write_procedure_log(self, p, result):
         try:
             p["folder"].mkdir(parents=True, exist_ok=True)
-            (p["folder"] / "procedure.json").write_text(json.dumps({
+            data = {
                 "start": p["start"].isoformat(timespec="seconds"),
                 "end": datetime.now().isoformat(timespec="seconds"),
                 "plate": str(self.model_path) if self.model_path else None,
                 "calibration": p["source"], "max_force_g": p["stop_g"], "step_mm": p["step_mm"],
                 "steps_per_part": p["steps"], "raw_photos": p["raw_photos"], "result": result,
                 "points": sorted(p["points"], key=lambda r: r["point"]),
-                "photos": p["photos"]}, indent=2), encoding="utf-8")
+                "photos": p["photos"]}
+            if p["benchmark"] is not None:
+                data["tactile_mnist"] = p["benchmark"]
+            pending = p["folder"] / "procedure.json.tmp"
+            pending.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            pending.replace(p["folder"] / "procedure.json")
         except OSError:
-            pass
+            return False
+        return True
 
     def _set_measure_buttons(self, on):
         on = on and self._proc is None
+        self.measure.benchmark.setEnabled(on)
+        if self._benchmark_plate:
+            for w in (self.measure.max_force, self.measure.n_steps, self.measure.step_mm, self.measure.hover_mm,
+                      self.measure.fast_speed, self.measure.slow_zone, self.measure.slow_speed):
+                w.setEnabled(on)
         for b in (self.measure.hover_btn, self.measure.touch_btn, self.measure.step_btn, self.measure.proc_btn):
             b.setEnabled(on)
         self._update_next_button(on)
 
     def _part_count(self):
+        if self._benchmark_plate:
+            return len(self._benchmark_plan.targets) if self._benchmark_plan is not None else 0
         manifest = calibration.manifest_for(self.model_path) if self.model_path else None
         return len(manifest.get("parts", [])) if manifest else 0
 
@@ -874,7 +1075,10 @@ class MainWindow(QMainWindow):
         if self._contact is None:
             return None
         force = self._live_force[-1] if self._live_force else self._contact["force_g"]
-        return {"object": self._contact["object"], "depth_mm": self._contact["depth_mm"], "force_g": force}
+        tag = {"object": self._contact["object"], "depth_mm": self._contact["depth_mm"], "force_g": force}
+        if self._hover_target is not None and self._hover_target.touch_id is not None:
+            tag["touch_id"] = self._hover_target.touch_id
+        return tag
 
     def _send_measure_goto(self, args):
         x, y, z, label = args
@@ -903,6 +1107,11 @@ class MainWindow(QMainWindow):
 
     def _measure_message(self, msg):
         kind = msg.get("type")
+        if self._benchmark_stopped and kind in ("touch_done", "goto_done") and self._measuring:
+            self._hovering = False
+            self._set_contact(None)
+            self._measure_done("Stopped with STOP. The sensor stays where it is.", "error")
+            return
         if kind == "touch_done":
             self._last_touch_status = msg.get("status")
         if kind == "hello" and self._proc is not None and self._proc.get("wait_hello"):
@@ -950,7 +1159,20 @@ class MainWindow(QMainWindow):
         elif kind == "touch_done" and self._measuring == "touch":
             self._hovering = False
             if msg.get("ok") and msg.get("z") is not None:
-                obj = getattr(self, "_hover_target", None)
+                obj = self._hover_target
+                actual_z = float(msg["z"])
+                if obj is not None and obj.contact_floor_z is not None:
+                    p = self._proc
+                    if p is not None:
+                        p["points"][-1].update(contact_z=actual_z if math.isfinite(actual_z) else None,
+                                                contact_force_g=float(msg.get("force_g") or 0.0))
+                    if not math.isfinite(actual_z) or actual_z < obj.contact_floor_z:
+                        self._set_contact(None)
+                        self._last_touch_status = "clearance"
+                        self._measure_done("Measured contact leaves insufficient clearance for the full stroke.", "error")
+                        if p is None:
+                            self.hover_above_point(self._point_index)
+                        return
                 self._set_contact({"object": obj.part_id if obj is not None else "object",
                                    "z0": float(msg["z"]), "depth_mm": 0.0,
                                    "force_g": float(msg.get("force_g") or 0.0)})
@@ -961,13 +1183,18 @@ class MainWindow(QMainWindow):
                                    f"force {msg.get('force_g') or 0:.1f} g.", "ok")
             else:
                 self._measure_done(msg.get("message", "") or "Failed.", "error")
+                if (self._benchmark_plate and self._proc is None and self._last_touch_status == "no_contact"
+                        and self._point_index is not None):
+                    self.hover_above_point(self._point_index)
         elif kind == "status" and msg.get("ok") and self._measuring:
             self.measure.set_status(str(msg.get("message", "")), "busy")     # e.g. waiting for a busy printer
         elif kind == "status" and not msg.get("ok") and self._measuring:
             self._measure_done(msg.get("message", ""), "error")
         elif kind == "bye":
             self._needs_home = True
+            self._hovering = False
             self._set_contact(None)
+            self._invalidate_benchmark_plan()
             if self._measuring:
                 self._measure_done("The printer connection was closed.", "error")
 
@@ -996,6 +1223,7 @@ class MainWindow(QMainWindow):
             self.left.link_label.setText(f"{msg['point']} received: "
                                          f"X{msg['x']:.2f} Y{msg['y']:.2f} Z{msg['z']:.2f}")
         elif kind == "status" and str(msg.get("message", "")).startswith(GUARD_STATUS):
+            self._invalidate_benchmark_plan()
             self.left.link_label.setText(msg["message"])          # the hidden calibrator dropped the bed
             self.measure.set_status(msg["message"], "error")
         if self.wizard is not None:
@@ -1187,9 +1415,16 @@ class MainWindow(QMainWindow):
             self.autocal.abort("Stopped with STOP. The sensor stays where it is.")
             if self.server.is_running():
                 self.server.halt()
+        halted_benchmark = self._benchmark_plate and bool(self._measuring) and self.server.is_running()
+        if halted_benchmark:
+            self._benchmark_stopped = True
+            self.server.halt()
         if self._proc is not None:
             self._procedure_finish("Stopped with STOP. The sensor stays where it is.", "error", retract=False)
-        if self._measuring and self.server.is_running():
+        if self._benchmark_plate:
+            self._hovering = False
+            self._set_contact(None)
+        if self._measuring and self.server.is_running() and not halted_benchmark:
             self.server.halt()                 # Measure: stop the creep or move now
             self.measure.set_status("STOP sent.", "error")
         if self.focusfield.thread is not None:
@@ -1203,6 +1438,8 @@ class MainWindow(QMainWindow):
             PrinterHardware().stop()           # nothing running here, but stop the printer anyway
 
     def set_running(self, on):
+        if on:
+            self._invalidate_benchmark_plan()
         self.run.set_running(on)
         self.table.set_editable(not on)
         self.view.set_editable(not on)

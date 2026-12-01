@@ -1,8 +1,8 @@
 """Measure: drive the sensor to the parts of the plate. First step: hover just above point 1."""
-from PySide6.QtWidgets import (QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton,
+from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton,
                                QSpinBox, QVBoxLayout)
 
-from .. import measure
+from .. import measure, tactile_mnist
 from ..measure import HOVER_TEXT
 from .style import action_button
 
@@ -101,15 +101,65 @@ class MeasureBox(QGroupBox):
         self.status = QLabel("Open a plate and calibrate; then the sensor can go to the parts.")
         self.status.setWordWrap(True)
         self.status.setStyleSheet("color: #64748b; font-weight: normal;")
+        self.benchmark = QGroupBox("Tactile MNIST")
+        controls = QFormLayout(self.benchmark)
+        self.protocol = QComboBox()
+        self.random_count = QSpinBox()
+        self.random_count.setRange(1, 100)
+        self.random_count.setValue(5)
+        self.random_seed = QSpinBox()
+        self.random_seed.setRange(0, 2**31 - 1)
+        self.grid_rows = QSpinBox()
+        self.grid_columns = QSpinBox()
+        for w in (self.grid_rows, self.grid_columns):
+            w.setRange(1, 20)
+            w.setValue(4)
+        self.bed_margin = spin(0.01, 20.0, 0.5, 2, 0.1, " mm", "Clearance to retain above the bed")
+        self.z_uncertainty = spin(0.01, 10.0, 0.3, 2, 0.1, " mm", "Bed calibration and print-height uncertainty")
+        self.xy_uncertainty = spin(0.01, 10.0, 0.3, 2, 0.1, " mm", "XY positioning uncertainty")
+        self.preview_btn = QPushButton("Preview touch plan…")
+        for label, w in (("Protocol", self.protocol), ("Random touch count", self.random_count),
+                         ("Random seed", self.random_seed), ("Grid rows", self.grid_rows),
+                         ("Grid columns", self.grid_columns), ("Bed clearance margin", self.bed_margin),
+                         ("Z uncertainty", self.z_uncertainty), ("XY uncertainty", self.xy_uncertainty)):
+            controls.addRow(label, w)
+        controls.addRow(self.preview_btn)
+        self.protocol.currentIndexChanged.connect(self._protocol_controls)
+        self.benchmark.hide()
         lay = QVBoxLayout(self)
         lay.addLayout(proc_row)
         lay.addLayout(approach)
+        lay.addWidget(self.benchmark)
         lay.addWidget(self.hover_btn)
         lay.addWidget(self.next_btn)
         lay.addWidget(self.touch_btn)
         lay.addWidget(self.step_btn)
         lay.addWidget(self.depth_label)
         lay.addWidget(self.status)
+
+    def set_benchmark_mode(self, mode):
+        self.benchmark.setVisible(mode in ("small", "grid"))
+        self.protocol.clear()
+        if mode == "small":
+            self.protocol.addItem("Centered", "centered")
+            self.protocol.addItem("Random offsets", "random")
+        elif mode == "grid":
+            self.protocol.addItem("Grid scan", "grid")
+        self._protocol_controls()
+
+    def _protocol_controls(self):
+        protocol = self.protocol.currentData()
+        for w in (self.random_count, self.random_seed):
+            w.setEnabled(protocol == "random")
+        for w in (self.grid_rows, self.grid_columns):
+            w.setEnabled(protocol == "grid")
+
+    def acquisition(self):
+        return tactile_mnist.Acquisition(
+            protocol=self.protocol.currentData(), count=self.random_count.value(), seed=self.random_seed.value(),
+            rows=self.grid_rows.value(), columns=self.grid_columns.value(), margin_mm=self.bed_margin.value(),
+            uncertainty_mm=self.z_uncertainty.value(), positioning_mm=self.xy_uncertainty.value(),
+            steps=self.n_steps.value(), step_mm=self.step_mm.value(), hover_mm=self.hover_mm.value())
 
     def set_hover_text(self, mm):
         """The buttons name the hover height that is set."""

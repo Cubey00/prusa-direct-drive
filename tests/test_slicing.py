@@ -217,3 +217,47 @@ def test_mini_testset_writes_two_small_parts_and_clears_others(tmp_path):
     assert len(MINI_PARTS) == 2
     with pytest.raises(ValueError, match="Unknown"):
         write_testset(tmp_path, ["bestaat_niet"])
+
+
+def test_mnist_import_preserves_ids_and_independent_z_scale(tmp_path):
+    from slicing import mnist3d, pipeline
+
+    mesh = trimesh.creation.box(extents=(0.008, 0.004, 0.002))
+    rows = [{"id": i, "label": i, "mesh.vertices": mesh.vertices, "mesh.faces": mesh.faces} for i in (0, 1, 2)]
+    small = pipeline.run(None, tmp_path / "small", do_slice=False, mnist_rows=rows,
+                         mnist_options=mnist3d.ImportOptions())
+    large = pipeline.run(None, tmp_path / "grid", do_slice=False, mnist_rows=rows,
+                         mnist_options=mnist3d.ImportOptions(mode="grid", xy_size=2, ids=(1, 2, 8)))
+    assert small["parts"] == 3 and not small["rejected"]
+    assert all(len(manifest["parts"]) == 1 for manifest in large["manifests"])
+    assert [row["sample_id"] for row in large["rejected"]] == [8]
+    small_part = next(part for manifest in small["manifests"] for part in manifest["parts"]
+                      if part["mnist3d"]["sample_id"] == 1)
+    large_part = large["manifests"][0]["parts"][0]
+    a, b = [part["mnist3d"] for part in (small_part, large_part)]
+    assert a["sample_id"] == b["sample_id"] == a["label"] == b["label"] == 1
+    assert a["scale_z"] == b["scale_z"]
+    assert a["size_mm"][2] == b["size_mm"][2] == pytest.approx(3)
+    assert np.linalg.norm(small_part["size"][:2]) == pytest.approx(11, abs=0.001)
+    assert max(large_part["size"][:2]) == pytest.approx(44)
+    assert large["manifests"][0]["tactile_mnist"]["revision"] == mnist3d.REVISION
+    assert "CC BY 2.0" in (tmp_path / "grid" / "ATTRIBUTION.txt").read_text()
+    assert (tmp_path / "grid" / b["mesh"]).is_file()
+    with pytest.raises(FileExistsError):
+        pipeline.run(None, tmp_path / "small", do_slice=False, mnist_rows=rows,
+                     mnist_options=mnist3d.ImportOptions())
+
+
+def test_mnist_rounded_mesh_gets_a_closed_flat_base_at_both_scales():
+    pytest.importorskip("manifold3d")
+    from slicing.mnist3d import ImportOptions, scaled_mesh
+
+    original = trimesh.creation.icosphere(subdivisions=2, radius=0.005)
+    payload = {"vertices": original.vertices, "faces": original.faces}
+    small, small_meta = scaled_mesh(payload, ImportOptions())
+    large, large_meta = scaled_mesh(payload, ImportOptions(mode="grid", xy_size=2))
+
+    assert small_meta["base_trim_source_z_mm"] == large_meta["base_trim_source_z_mm"] == pytest.approx(-2)
+    assert small.is_volume and large.is_volume
+    assert (small.face_normals[np.all(np.isclose(small.triangles[:, :, 2], 0), axis=1), 2] < -0.99).any()
+    assert small.vertices[:, 2] == pytest.approx(large.vertices[:, 2])
