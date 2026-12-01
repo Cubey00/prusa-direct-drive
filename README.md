@@ -472,4 +472,5 @@ the press, so the real force stays near each target even when the current scale 
 | [docs/focusfield.md](docs/focusfield.md) | Focus-Field MTF: setup, measurement, limits. |
 | [docs/focusfield-review.md](docs/focusfield-review.md) | Review notes of the Focus-Field implementation. |
 | [docs/macos-setup.md](docs/macos-setup.md) | Running on macOS (camera backend, printer). |
+| [Tactile MNIST implementation plan](docs/tactile-mnist-implementation-plan.md) | Upstream benchmark, digit mesh provenance, and proposed acquisition protocols. |
 | [printer_network/README.md](printer_network/README.md) | The network scripts and printer settings file. |
