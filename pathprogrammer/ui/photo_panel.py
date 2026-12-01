@@ -16,6 +16,7 @@ from PySide6.QtWidgets import (QAbstractSpinBox, QCheckBox, QDoubleSpinBox, QFil
 
 from .. import config
 from ..camera_feed import CameraFeed, default_camera, photo_name
+from .led_ring_controls import LedRingControls
 from .style import ACCENT, ACCENT_DARK, action_button
 
 PHOTOS_DIR = config.PROJECT_DIR / "photos"
@@ -118,6 +119,7 @@ class PhotoPanel(QGroupBox):
         for w in (self.exposure, self.gain):
             w.setKeyboardTracking(False)
             w.setButtonSymbols(QAbstractSpinBox.UpDownArrows)
+        self.lighting = LedRingControls(self.settings, self)
 
         lay = QVBoxLayout(self)
         lay.addWidget(self.view, 1)
@@ -130,6 +132,7 @@ class PhotoPanel(QGroupBox):
             srow.addWidget(w)
         srow.addStretch()
         lay.addLayout(srow)
+        lay.addWidget(self.lighting)
         row = QHBoxLayout()
         row.addWidget(self.photo_btn, 2)
         row.addWidget(self.folder_btn)
@@ -223,15 +226,20 @@ class PhotoPanel(QGroupBox):
                         f"{tag['depth_mm']:.3f}", f"{tag['force_g']:.1f}"])
 
     def release(self):
-        """Close the camera so a run can use it."""
+        """Close the camera for a run once any pending light update has finished."""
+        if not self.lighting.begin_capture("camera"):
+            return False
         self.feed.release()
         self.view.clear_image("Camera in use by the run")
+        return True
 
     def resume(self):
         self.feed.start()
+        self.lighting.end_capture("camera")
 
     def shutdown(self):
         self.feed.release()
+        self.lighting.shutdown()
 
     def _on_frame(self, a):
         self.view.set_image(to_qimage(a))

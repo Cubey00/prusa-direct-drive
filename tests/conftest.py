@@ -10,6 +10,8 @@ from focusfield.config import simulation_fixture
 
 # The Foto control live feed stays off unless a test explicitly enables it.
 os.environ.setdefault("PRINTERPROJECT_NO_CAMERA", "1")
+# Tests use a fake Trinkey and must never send commands to a connected ring.
+os.environ["PRINTERPROJECT_NO_LED_RING"] = "1"
 # Simulated printers must not write into the real serial log (gantry_controls.SERIAL_LOG).
 os.environ.setdefault("PRINTERPROJECT_NO_SERIAL_LOG", "1")
 # No on-screen windows: on macOS a Cocoa test process with hidden windows gets App Nap, which

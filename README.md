@@ -35,7 +35,7 @@ troubleshooting. Deeper background is in the [`docs/`](docs) folder (linked wher
 | Prusa **Core One** with the **team firmware** | Separate repository `Cubey00/prusa-direct-drive-firmware` (6.10.x). It contains the immediate M410 stop and the travel limits of the spacer blocks. Standard Prusa firmware does **not** work for moving, calibrating and touching. |
 | Spacer blocks on the rail ends | They stop the head early: the nozzle reaches X −2..201 and Y 42..221. The software keeps everything inside that. |
 | Tactile sensor on the head bracket | Mounted after printing, taken off before printing. |
-| IDS camera (USB 3) + 5 V LED lighting | The lighting is switched on by hand; the software does not control it. |
+| IDS camera (USB 3) + 5 V LED lighting | Photo control can drive a WS2812B ring through a Pixel Trinkey. See the [wiring and firmware setup](firmware/pixel_trinkey/README.md). Manual lighting also works. |
 | A Windows laptop (macOS also works, see [docs/macos-setup.md](docs/macos-setup.md)) | |
 | A **USB cable** printer → laptop | Moving, calibrating and touching go over USB. |
 | A **network cable** printer → laptop | Printing (PrusaLink) and the force data go over Ethernet. The TU wall sockets do **not** work. |
@@ -111,7 +111,7 @@ On the first tab:
 
 - **Left column**: **Print plates** (import, filament, plates), **Printer (PrusaLink)** (print,
   status), **Calibration** (sensor offset, **Start calibration**).
-- **Centre**: **Photo control** (live camera image, **Take photo**, exposure, gain), a small model
+- **Centre**: **Photo control** (live camera image, **Take photo**, exposure, gain, LED ring), a small model
   preview, and the folded **Model control** (rotate the model, add touch points by clicking).
 - **Right column** (scrolls): the folded points list, **Measure** (the measuring buttons and
   settings), the live force graph, and the run controls with the red **STOP**.
@@ -281,6 +281,12 @@ full **4056 × 3040** sensor and saves its **12-bit RGGB Bayer samples** in a si
 the Bayer mosaic, which can be debayered during analysis.
 The option applies to manual photos and to every photo in a measuring procedure when selected
 at its start. The live preview resumes after each capture. Leave the box unticked for RGB TIFFs.
+
+With the Pixel Trinkey connected, click the color swatch in **LED ring** to open the RGB sliders.
+Choose a **Brightness**, then click **Apply** to update all eight LEDs together. Use **0%** and
+**Apply** to turn the ring off.
+The app remembers your selections. Click **Apply** after starting the app or reconnecting the
+Trinkey. The lighting stays at its last applied setting during automated image capture.
 
 ### 5.6 Touch programs (Execute program)
 

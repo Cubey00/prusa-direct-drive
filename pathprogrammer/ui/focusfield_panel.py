@@ -29,6 +29,7 @@ from focusfield.reports import analyze_run
 from focusfield.setup import CenteringLimits, SetupController, simulation_xy_calibration
 from focusfield.xy_calibration import XYMappingController
 from .collapsible import CollapsibleBox
+from .led_ring_controls import PENDING_MESSAGE
 from .photo_panel import LiveView, to_qimage
 from .printer_box import link_from_settings
 from .optical_setup_dialogs import measured_wd_dialog, scout_recipe_dialog, xy_mapping_dialog
@@ -1191,8 +1192,8 @@ class FocusFieldPanel(QWidget):
             QMessageBox.warning(self, "Preview", str(exc))
 
     def _start_task(self, work, *, physical=False, borrow_camera=False, task_cancel=None):
-        if borrow_camera:
-            self.main.photo.release()
+        if borrow_camera and self.main.photo.release() is False:
+            raise RuntimeError(PENDING_MESSAGE)
         self._borrowed_camera = borrow_camera
         self._task_cancel = task_cancel or threading.Event()
         self.thread = QThread(self)
