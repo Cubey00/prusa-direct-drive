@@ -352,3 +352,25 @@ def test_a_noisy_signal_gives_up(rig):
     gauge = SpikyGauge(axis, [(2.4 - 0.05 * i, 25.0, 0.4) for i in range(6)])
     res = guarded_creep(gauge, fast_mm=2.5, max_travel=10.0, max_false_alarms=3)
     assert res.status == "error" and "too noisy" in res.message and res.false_alarms == 4
+
+
+def test_creep_stops_at_absolute_z_floor_even_from_lower_start(rig):
+    axis, gauge = rig
+    axis.move(3, 1)
+    axis.clock.sleep(3)
+    result = creep(gauge, fast_mm=1.5, max_travel=4, min_z=2.20001)
+    assert result.status == "no_contact"
+    assert axis.z_at(axis.clock.monotonic()) == pytest.approx(2.2001)
+    assert gauge.peak_true == 0
+
+
+def test_press_step_never_crosses_the_absolute_z_floor(rig):
+    axis, gauge = rig
+    axis.move(SURFACE, 1)
+    axis.clock.sleep(5)
+    result = touch_mod.press_step(gauge, step_mm=0.1, min_z=1.45)
+    assert result.status == "error" and "clearance limit" in result.message
+    assert axis.z_at(axis.clock.monotonic()) == pytest.approx(SURFACE)
+    result = touch_mod.press_step(gauge, step_mm=0.05, min_z=1.45)
+    assert result.status == "ok"
+    assert axis.z_at(axis.clock.monotonic()) == pytest.approx(1.45)

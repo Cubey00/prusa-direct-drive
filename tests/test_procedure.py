@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 
 from tests.test_calibration_wizard import FakeServer, msg, plate, win   # noqa: F401 (fixtures)
-from tests.test_measure import calibrate
+from tests.test_measure import benchmark_plate, calibrate  # noqa: F401 (fixture)
 
 
 @pytest.fixture
@@ -178,3 +178,83 @@ def test_procedure_uses_raw_photo_option_selected_at_start(run, qtbot):
     assert first.name.endswith("_raw.fits")
     assert json.loads((first.parent / "procedure.json").read_text())["raw_photos"] is True
     w._procedure_finish("Test complete", "ok", retract=False)
+
+
+def _open_benchmark(w, model):
+    calibrate(model)
+    assert w.open_model(model)
+    s = w.server
+    s.creep = lambda fast, mx, *speeds, min_z: s.creeps.append((fast, mx, min_z)) or True
+    s.step = lambda mm, g, *, min_z: s.steps.append((mm, g, min_z)) or True
+
+
+def test_benchmark_with_insufficient_planned_clearance_never_moves(run, benchmark_plate):
+    _open_benchmark(run, benchmark_plate(height=1.2))
+    run.measure.proc_btn.click()
+    assert not run.server.home_only and not run.server.gotos and not run.server.creeps
+    assert "Benchmark preflight failed" in run.measure.status.text()
+    assert "insufficient verified clearance" in run.measure.status.text()
+
+
+@pytest.mark.parametrize("contact_status", ["ok", "no_contact"])
+def test_benchmark_refuses_to_indent_after_low_contact_or_miss(run, benchmark_plate, qtbot, contact_status):
+    _open_benchmark(run, benchmark_plate())
+    start(run, steps=10)
+    wait(qtbot, lambda: len(run.server.gotos) == 1)
+    msg(run, "goto_done", label="point 1", ok=True, message="")
+    wait(qtbot, lambda: len(run.server.creeps) == 1)
+    assert run.server.creeps[-1] == pytest.approx((0, 4.5, 81.8))
+    msg(run, "touch_done", ok=contact_status == "ok", status=contact_status,
+        message="No contact within 4.5 mm" if contact_status == "no_contact" else "Touched", z=81.6, force_g=8)
+    wait(qtbot, lambda: len(run.server.gotos) == 2)
+    msg(run, "goto_done", label="point 1", ok=True, message="")
+    wait(qtbot, lambda: run._proc is None)
+    assert not run.server.steps and not run._shots
+    (log,) = run.photo.folder().glob("*/procedure.json")
+    (record,) = json.loads(log.read_text())["points"]
+    assert record["status"] == ("unsafe" if contact_status == "ok" else "missed")
+    expected = "insufficient clearance" if contact_status == "ok" else "No contact"
+    assert expected in record["result"]
+
+
+def test_benchmark_runs_two_touches_on_same_digit_with_unique_photos(run, benchmark_plate, qtbot):
+    _open_benchmark(run, benchmark_plate())
+    run.measure.protocol.setCurrentIndex(run.measure.protocol.findData("random"))
+    run.measure.random_count.setValue(2)
+    start(run, steps=1)
+    saved = []
+    for i in range(2):
+        label = f"point {i + 1}"
+        wait(qtbot, lambda: len(run.server.gotos) == i + 1)
+        msg(run, "goto_done", label=label, ok=True, message="")
+        wait(qtbot, lambda: len(run.server.creeps) == i + 1)
+        msg(run, "touch_done", ok=True, status="ok", message="Touched", z=82.95, force_g=6)
+        saved.append(save_photo(run, qtbot, 2 * i + 1))
+        wait(qtbot, lambda: len(run.server.steps) == i + 1)
+        assert run.server.steps[-1] == pytest.approx((0.1, 300.0, 82.85))
+        msg(run, "touch_done", ok=True, status="ok", message="Indented", z=82.85, force_g=20)
+        save_photo(run, qtbot, 2 * i + 2)
+    wait(qtbot, lambda: len(run.server.gotos) == 3)
+    msg(run, "goto_done", label="point 2", ok=True, message="")
+    wait(qtbot, lambda: run._proc is None)
+    assert saved[0].name != saved[1].name
+    records = json.loads((saved[0].parent / "procedure.json").read_text())
+    photo_ids = [photo["touch_id"] for photo in records["photos"]]
+    assert photo_ids[0] == photo_ids[1] and photo_ids[2] == photo_ids[3] and photo_ids[0] != photo_ids[2]
+    assert [photo["indentation_mm"] for photo in records["photos"]] == pytest.approx([0.0, 0.1, 0.0, 0.1])
+    assert all(photo["object"] == "mnist-08002" for photo in records["photos"])
+    assert records["tactile_mnist"]["locations"][0]["sample_id"] == 8002
+    assert (saved[0].parent / "measurements.csv").read_text().count("\n") == 5
+
+
+def test_benchmark_stop_ignores_late_contact_and_does_not_retract(run, benchmark_plate, qtbot):
+    _open_benchmark(run, benchmark_plate())
+    start(run, steps=1)
+    wait(qtbot, lambda: len(run.server.gotos) == 1)
+    msg(run, "goto_done", label="point 1", ok=True, message="")
+    wait(qtbot, lambda: len(run.server.creeps) == 1)
+    run.stop()
+    assert run.server.halts == 1
+    msg(run, "touch_done", ok=True, status="ok", message="Touched", z=81.6, force_g=8)
+    assert run._proc is None and not run.server.steps and not run._shots and len(run.server.gotos) == 1
+    assert run._contact is None and "Stopped with STOP" in run.measure.status.text()

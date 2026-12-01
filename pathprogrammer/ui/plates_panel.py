@@ -1,13 +1,19 @@
 """Print plates: import a dataset (or a built-in test set), lay it out on plates and slice them.
 The work runs in a QThread (slicing takes a while); the plates are shown from their manifests."""
+from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
+
+import machine_settings
 
 from PySide6.QtCore import QObject, QPointF, QRectF, QSettings, Qt, QThread, QUrl, Signal
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QGridLayout, QHBoxLayout, QGroupBox, QLabel, QListWidget, QListWidgetItem,
-                               QMessageBox, QPlainTextEdit, QPushButton, QToolTip, QWidget)
+from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
+                               QFormLayout, QGridLayout, QHBoxLayout, QGroupBox, QLabel, QLineEdit,
+                               QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton,
+                               QSpinBox, QToolTip, QWidget)
 
-from slicing import pipeline
+from slicing import mnist3d, pipeline
 from slicing import config as slicing_config
 from slicing.config import PROJECT_DIR
 from slicing.filaments import Bundle, FilamentError, printer_suffix
@@ -27,12 +33,13 @@ class PlateWorker(QObject):
     done = Signal(dict)
     failed = Signal(str)
 
-    def __init__(self, dataset, out_dir, make_testset=None, filament=None):
+    def __init__(self, dataset, out_dir, make_testset=None, filament=None, mnist_options=None):
         """make_testset: None for a user's dataset, else a function that writes the parts into it.
         filament: PrusaSlicer filament preset to slice with (None = the profile's own)."""
         super().__init__()
         self.dataset, self.out_dir, self.make_testset = Path(dataset), Path(out_dir), make_testset
         self.filament = filament
+        self.mnist_options = mnist_options
 
     def run(self):
         try:
@@ -40,9 +47,72 @@ class PlateWorker(QObject):
                 n = len(self.make_testset(self.dataset))
                 self.status.emit(f"Wrote {n} test parts to {self.dataset}")
             self.done.emit(pipeline.run(self.dataset, self.out_dir, on_status=self.status.emit,
-                                        filament=self.filament))
+                                        filament=self.filament, mnist_options=self.mnist_options))
         except Exception as e:
             self.failed.emit(f"{type(e).__name__}: {e}")
+
+
+class MnistImportDialog(QDialog):
+    def __init__(self, active_diameter, parent=None):
+        super().__init__(parent)
+        self.active_diameter = active_diameter
+        self.setWindowTitle("Import MNIST 3D digit meshes")
+        form = QFormLayout(self)
+        self.split = QComboBox()
+        self.split.addItems(mnist3d.SPLITS)
+        self.revision = QLineEdit(mnist3d.REVISION)
+        self.ids = QLineEdit()
+        self.ids.setPlaceholderText("All IDs, or a comma-separated list")
+        self.limit = QSpinBox()
+        self.limit.setRange(0, 100000)
+        self.limit.setSpecialValueText("Full split")
+        self.mode = QComboBox()
+        self.mode.addItem("Small, for centered and random touches", "small")
+        self.mode.addItem("Large, for grid scans", "grid")
+        self.fraction = QDoubleSpinBox()
+        self.fraction.setRange(0.01, 0.99)
+        self.fraction.setValue(0.5)
+        self.multiple = QDoubleSpinBox()
+        self.multiple.setRange(1.01, 10.0)
+        self.multiple.setValue(2.0)
+        self.height = QDoubleSpinBox()
+        self.height.setRange(0.1, slicing_config.MAX_HEIGHT)
+        self.height.setValue(3.0)
+        self.height.setSuffix(" mm")
+        form.addRow("Split", self.split)
+        form.addRow("Dataset revision", self.revision)
+        form.addRow("Sample IDs", self.ids)
+        form.addRow("Sample limit", self.limit)
+        form.addRow("Print scale", self.mode)
+        form.addRow("Small diameter fraction", self.fraction)
+        form.addRow("Grid sample longest side multiple", self.multiple)
+        form.addRow("Printed height above bed", self.height)
+        form.addRow("Active sensor diameter", QLabel(f"{active_diameter:g} mm"))
+        self.mode.currentIndexChanged.connect(self._update_scale)
+        self._update_scale()
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+
+    def _update_scale(self):
+        small = self.mode.currentData() == "small"
+        self.fraction.setEnabled(small)
+        self.multiple.setEnabled(not small)
+
+    def accept(self):
+        try:
+            ids = tuple(int(i.strip()) for i in self.ids.text().split(",")) if self.ids.text().strip() else ()
+            mode = self.mode.currentData()
+            self.options = mnist3d.ImportOptions(
+                split=self.split.currentText(), revision=self.revision.text().strip(), ids=ids,
+                limit=self.limit.value() or None, mode=mode, active_diameter=self.active_diameter,
+                xy_size=self.fraction.value() if mode == "small" else self.multiple.value(),
+                height=self.height.value())
+        except ValueError as e:
+            QMessageBox.warning(self, "MNIST 3D settings", str(e))
+            return
+        super().accept()
 
 
 class PlatePreview(QWidget):
@@ -159,6 +229,7 @@ class PlatesPanel(QGroupBox):
 
         self.dataset_btn = QPushButton("Dataset...")
         self.dataset_btn.setToolTip("Folder of .3mf and .stl parts: lay them out on plates and slice them")
+        self.mnist_btn = QPushButton("MNIST 3D…")
         self.testset_btn = QPushButton("Test set")
         self.testset_btn.setToolTip(f"Write the 30 simple test parts to {TESTSET_DIR.name}/, "
                                     "lay them out and slice them")
@@ -203,7 +274,7 @@ class PlatesPanel(QGroupBox):
         g.addLayout(frow, 0, 0, 1, 2)
         brow = QHBoxLayout()
         brow.addWidget(QLabel("Import:"))
-        for b in (self.dataset_btn, self.testset_btn, self.mini_btn):
+        for b in (self.dataset_btn, self.testset_btn, self.mini_btn, self.mnist_btn):
             brow.addWidget(b)
         g.addLayout(brow, 1, 0, 1, 2)
         g.addWidget(self.status, 2, 0, 1, 2)
@@ -215,6 +286,7 @@ class PlatesPanel(QGroupBox):
         self.status.setStyleSheet("font-weight: normal;")
 
         self.dataset_btn.clicked.connect(self.import_dataset_dialog)
+        self.mnist_btn.clicked.connect(self.import_mnist_dialog)
         self.testset_btn.clicked.connect(self.import_testset)
         self.mini_btn.clicked.connect(self.import_mini_testset)
         self.plate_list.currentRowChanged.connect(self._show_plate)
@@ -229,6 +301,21 @@ class PlatesPanel(QGroupBox):
             self.settings.setValue("dataset_folder", folder)
             self.import_dataset(folder)
 
+    def import_mnist_dialog(self):
+        try:
+            active = machine_settings.load().sensor.active_diameter
+        except machine_settings.SettingsError as e:
+            QMessageBox.warning(self, "MNIST 3D settings", str(e))
+            return
+        dialog = MnistImportDialog(active, self)
+        if dialog.exec():
+            self.import_mnist(dialog.options)
+
+    def import_mnist(self, options):
+        date = datetime.now().strftime("%Y%m%d-%H%M%S")
+        name = f"mnist3d-{options.split}-{options.mode}-{date}-{uuid4().hex[:8]}"
+        return self._start(Path("MNIST 3D"), PLATES_DIR / name, mnist_options=options)
+
     def import_dataset(self, folder):
         folder = Path(folder)
         return self._start(folder, PLATES_DIR / folder.name)
@@ -240,7 +327,7 @@ class PlatesPanel(QGroupBox):
         return self._start(MINI_TESTSET_DIR, PLATES_DIR / MINI_TESTSET_DIR.name,
                            make_testset=write_mini_testset)
 
-    def _start(self, dataset, out_dir, make_testset=None):
+    def _start(self, dataset, out_dir, make_testset=None, mnist_options=None):
         if self.thread is not None:
             return False
         self.log.clear()
@@ -251,7 +338,7 @@ class PlatesPanel(QGroupBox):
         self.status.setText(f"Importing {dataset.name} ...")
         self._set_busy(True)
         self.thread = QThread(self)
-        self.worker = PlateWorker(dataset, out_dir, make_testset, self.filament.currentData())
+        self.worker = PlateWorker(dataset, out_dir, make_testset, self.filament.currentData(), mnist_options)
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.status.connect(self.log.appendPlainText)
@@ -318,6 +405,7 @@ class PlatesPanel(QGroupBox):
 
     def _set_busy(self, busy):
         self.dataset_btn.setEnabled(not busy)
+        self.mnist_btn.setEnabled(not busy)
         self.testset_btn.setEnabled(not busy)
         self.mini_btn.setEnabled(not busy)
         self.filament.setEnabled(not busy)

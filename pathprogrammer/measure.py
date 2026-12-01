@@ -34,6 +34,10 @@ class HoverTarget:
     travel_z: float           # head Z to drive over the plate at
     z: float                  # head Z with the sensor HOVER_MM above the part
     source: str               # where the cone positions came from
+    touch_id: str | None = None
+    contact_floor_z: float | None = None
+    hover_mm: float | None = None
+    stroke_mm: float | None = None
 
 
 SINGLE_POINT = "F2"          # "Only cone 2": only this cone saved

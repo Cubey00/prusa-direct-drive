@@ -147,6 +147,28 @@ What the slicing adds on top of Prusa's profile (because of the spacer blocks an
   100 mm/s, gentle accelerations), **1 skirt loop** to prime the nozzle and a **2 mm brim**;
 - quicker start: only 5 bed probe points, and no wait for the bed frame to warm up.
 
+#### Tactile MNIST benchmark plates
+
+Install the optional importer packages in the app's Python environment with
+`python -m pip install datasets manifold3d`. In **Print plates**, click **MNIST 3D…**. The
+importer defaults to the pinned `printed_test` split. For a pilot, enter a sample limit or a
+comma-separated list of upstream sample IDs. Use **Small** for centered and random-offset
+runs, or **Large** for grid scans with one digit per plate. Keep the same IDs and printed
+height when comparing scales. The default active sensor diameter is 22 mm. Set
+`active_diameter` in `[sensor]` in `machine_settings.toml` to match the fitted sensor before
+importing plates.
+
+After printing, calibrate **All 3 cones** on the benchmark plate. In **Measure → Tactile
+MNIST**, choose the protocol and use **Preview touch plan…** to check the locations, bed
+clearance and, for a grid, coverage. Start acquisition with **Do whole measuring procedure**.
+`procedure.json` records the dataset revision, sample IDs, scales, positions and outcomes. Grid
+runs also write `grid-contact.png` with photos at zero indentation and markers for empty and
+missed cells. Use the same preview controls to verify the clearance settings for the hardware
+pilot.
+
+The upstream repository and mesh dataset license are recorded in the
+[Tactile MNIST implementation plan](docs/tactile-mnist-implementation-plan.md).
+
 ### 5.2 Print
 
 1. **Take the sensor off** the print head.

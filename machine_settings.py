@@ -91,6 +91,7 @@ class Sensor:
     housing_diameter: float
     polymer_protrusion: float
     hover_clearance: float
+    active_diameter: float = 22.0
 
     @property
     def offset(self):
@@ -286,6 +287,8 @@ def _check(s, where):
                         and 0 <= pos[2] <= s.printer.z_max):
             fail(f"[calibration] cone_{name} {list(pos)} is outside the printer's travel")
     se = s.sensor
+    if not math.isfinite(se.active_diameter) or se.active_diameter <= 0:
+        fail("[sensor] active_diameter must be positive and finite")
     reach = {"nozzle": (s.printer.travel_x, s.printer.travel_y),
              "sensor": ((s.printer.travel_x[0] + se.offset_x, s.printer.travel_x[1] + se.offset_x),
                         (s.printer.travel_y[0] + se.offset_y, s.printer.travel_y[1] + se.offset_y))}
@@ -367,7 +370,8 @@ def parse(data, where="settings"):
                          height=float),
         sensor=_build(Sensor, data, "sensor", where, mount=str, offset_x=float, offset_y=float,
                       offset_z=float, measured=bool, housing_diameter=float, polymer_protrusion=float,
-                      hover_clearance=float),
+                      hover_clearance=float,
+                      **({"active_diameter": float} if "active_diameter" in data.get("sensor", {}) else {})),
         camera=_build(Camera, data, "camera", where, mm_per_px=float, centre_px="pair", measured=bool),
         forces=_build(Forces, data, "forces", where, contact_g=float, max_force_g=float,
                       guard_trip_g=float, guard_release_g=float, jog_stop_g=float,

@@ -18,6 +18,7 @@ Then return to the start height. Every touch keeps a trace (time, phase, Z, forc
 Z convention (see gantry_controls): higher Z = lower bed, so touching means decreasing Z.
 Forces are in grams via StrainGauge.force_g (calibration.json scale).
 """
+import math
 import time
 from collections import deque
 from dataclasses import dataclass, asdict, field
@@ -332,7 +333,7 @@ CREEP_FAST_SPEED = 2.0    # mm/s for the part that is known to be free (above th
 def creep_to_contact(gauge, contact_g=5.0, max_force_g=450.0, max_travel=15.0, fast_mm=0.0,
                      speed=CREEP_SPEED, fast_speed=CREEP_FAST_SPEED, cancel=None, on_status=print,
                      rise_g=None, rise_s=1.0, abs_g=None, hold_s=0.0, verify_s=0.0,
-                     max_false_alarms=None):
+                     max_false_alarms=None, min_z=None):
     """Bed up very slowly until the load cell feels contact, then stop (M410) and STAY there:
     the sensor just touches the object. fast_mm: the first part of the way that is known to be
     free (e.g. 1.5 of the 3 mm hover gap) goes at fast_speed. Tares right before moving.
@@ -355,6 +356,15 @@ def creep_to_contact(gauge, contact_g=5.0, max_force_g=450.0, max_travel=15.0, f
             if not gauge.tare_fresh(TARE_SAMPLES):
                 raise PrinterError("No fresh load cell data for the tare")
             limit_z = res.start_z - max_travel
+            if min_z is not None:
+                # Round the fitted floor toward clearance at the G-code Z precision.
+                limit_z = max(limit_z, math.ceil(min_z * 10000) / 10000)
+                max_travel = res.start_z - limit_z
+                if max_travel <= REACH_TOL:
+                    raise PrinterError("Contact search refused: the head is already at the clearance limit.")
+                # The reported head may already be lower than the commanded hover. In that case
+                # the nominal fast segment is no longer known clear.
+                fast_mm = 0.0
             if max_false_alarms is None:
                 max_false_alarms = MAX_FALSE_ALARMS
             if rise_g:
@@ -408,7 +418,7 @@ def creep_to_contact(gauge, contact_g=5.0, max_force_g=450.0, max_travel=15.0, f
             return res
 
 
-def press_step(gauge, step_mm=0.1, stop_g=300.0, max_force_g=450.0, speed=CREEP_SPEED, cancel=None):
+def press_step(gauge, step_mm=0.1, stop_g=300.0, max_force_g=450.0, speed=CREEP_SPEED, cancel=None, *, min_z=None):
     """Measure: bed `step_mm` further up (the sensor presses deeper), M410 as soon as |force|
     reaches stop_g. Refused when the force is already at stop_g. The bed stays where it ends.
     Returns a TouchResult: status ok (whole step) / limit (stopped at stop_g) / overload /
@@ -421,12 +431,14 @@ def press_step(gauge, step_mm=0.1, stop_g=300.0, max_force_g=450.0, speed=CREEP_
             _send("G90")
             _send("M400", timeout=60)
             res.start_z = _z()
+            target = res.start_z - step_mm
+            if min_z is not None and float(f"{target:.4f}") < min_z - 1e-10:
+                raise PrinterError("Indentation refused: this step crosses the calibrated clearance limit.")
             f0 = abs(_force(gauge))
             if f0 >= stop_g:
                 res.status, res.end_z, res.final_g = "limit", res.start_z, f0
                 res.message = f"The force is already {f0:.0f} g (limit {stop_g:g} g): not going further."
                 return res
-            target = res.start_z - step_mm
             if _move_watch(gauge, res, res.start_z, target, speed, lambda f: f >= stop_g, max_force_g,
                            cancel, trace, "press") == "hit":
                 res.end_z = _stopped_z(gauge, trace)

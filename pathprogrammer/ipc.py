@@ -25,10 +25,10 @@ Message contract (dicts, all with "v": 1):
         small relative move (mm, feed in mm/min) for fine-tuning onto a cone
     {"v": 1, "type": "request_position", "point": "F1" | "F2" | "F3"}
     {"v": 1, "type": "quit"}                                    close the calibrator (it runs hidden)
-    {"v": 1, "type": "creep", "fast_mm": float, "max_mm": float, ["fast_speed": mm/s, "speed": mm/s]}
+    {"v": 1, "type": "creep", "fast_mm": float, "max_mm": float, ["fast_speed": mm/s, "speed": mm/s, "min_z": float]}
         bed up very slowly until the load cell feels contact, then stay (touch.creep_to_contact);
         the first fast_mm (known free) a bit faster. Answered with "touch_done".
-    {"v": 1, "type": "step", "mm": float, "stop_g": float}
+    {"v": 1, "type": "step", "mm": float, "stop_g": float, ["min_z": float]}
         bed mm further up (press deeper), M410 at stop_g (touch.press_step). Answered with
         "touch_done" (status ok / limit / overload / aborted / error).
     {"v": 1, "type": "halt"}                                    stop a creep / move now (M410)
@@ -70,17 +70,22 @@ def request_position_msg(point):
     return {"v": VERSION, "type": "request_position", "point": point}
 
 
-def creep_msg(fast_mm, max_mm, fast_speed=None, speed=None):
+def creep_msg(fast_mm, max_mm, fast_speed=None, speed=None, *, min_z=None):
     msg = {"v": VERSION, "type": "creep", "fast_mm": float(fast_mm), "max_mm": float(max_mm)}
     if fast_speed is not None:
         msg["fast_speed"] = float(fast_speed)
     if speed is not None:
         msg["speed"] = float(speed)
+    if min_z is not None:
+        msg["min_z"] = float(min_z)
     return msg
 
 
-def step_msg(mm, stop_g):
-    return {"v": VERSION, "type": "step", "mm": float(mm), "stop_g": float(stop_g)}
+def step_msg(mm, stop_g, *, min_z=None):
+    msg = {"v": VERSION, "type": "step", "mm": float(mm), "stop_g": float(stop_g)}
+    if min_z is not None:
+        msg["min_z"] = float(min_z)
+    return msg
 
 
 def halt_msg():
@@ -166,11 +171,11 @@ class CalibratorServer:
         args = [sys.executable, str(script), "--link", str(self.port)] + (["--hidden"] if hidden else [])
         self.proc = subprocess.Popen(args, cwd=os.path.dirname(str(script)), env=env)
 
-    def creep(self, fast_mm, max_mm, fast_speed=None, speed=None):
-        return self.send(creep_msg(fast_mm, max_mm, fast_speed, speed))
+    def creep(self, fast_mm, max_mm, fast_speed=None, speed=None, *, min_z=None):
+        return self.send(creep_msg(fast_mm, max_mm, fast_speed, speed, min_z=min_z))
 
-    def step(self, mm, stop_g):
-        return self.send(step_msg(mm, stop_g))
+    def step(self, mm, stop_g, *, min_z=None):
+        return self.send(step_msg(mm, stop_g, min_z=min_z))
 
     def halt(self):
         return self.send(halt_msg())

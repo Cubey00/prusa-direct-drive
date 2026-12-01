@@ -33,11 +33,12 @@ class Grid:
         return self.x0 + col * self.pitch, self.y0 + row * self.pitch
 
 
-def make_grid(area=cfg.USABLE_AREA, margin=(cfg.MARGIN_X, cfg.MARGIN_Y), pitch=cfg.CELL_PITCH):
+def make_grid(area=cfg.USABLE_AREA, margin=(cfg.MARGIN_X, cfg.MARGIN_Y), pitch=cfg.CELL_PITCH, *, footprint=None):
     """As many cells as fit inside the margins of the usable area, the raster centred in it.
-    A cell's whole width (pitch - MIN_GAP) stays inside the margins."""
+    A cell's whole width (pitch - MIN_GAP) stays inside the margins unless the layout
+    deliberately spaces smaller parts farther apart via `footprint`."""
     (ax0, ax1), (ay0, ay1) = area
-    free = pitch - cfg.MIN_GAP
+    free = pitch - cfg.MIN_GAP if footprint is None else footprint
     cols = int((ax1 - ax0 - 2 * margin[0] - free) // pitch) + 1
     rows = int((ay1 - ay0 - 2 * margin[1] - free) // pitch) + 1
     if free <= 0 or cols < 1 or rows < 1:
@@ -83,13 +84,14 @@ class Check:
     warnings: list = field(default_factory=list)
 
 
-def check_part(mesh, grid):
+def check_part(mesh, grid, footprint=None):
     """Fits a cell, not too tall, prints without support."""
     size = tuple(float(v) for v in mesh.bounds[1] - mesh.bounds[0])
     res = Check(True, size)
-    if max(size[0], size[1]) > grid.cell_free:
-        res.reasons.append(f"footprint {size[0]:.1f} x {size[1]:.1f} mm exceeds the "
-                           f"{grid.cell_free:g} mm cell")
+    width, length = footprint or (grid.cell_free, grid.cell_free)
+    if size[0] > width or size[1] > length:
+        available = f"{width:g} x {length:g}" if footprint else f"{grid.cell_free:g}"
+        res.reasons.append(f"footprint {size[0]:.1f} x {size[1]:.1f} mm exceeds the {available} mm cell")
     if size[2] > cfg.MAX_HEIGHT:
         res.reasons.append(f"height {size[2]:.1f} mm exceeds {cfg.MAX_HEIGHT:g} mm")
     area = overhang_area(mesh)

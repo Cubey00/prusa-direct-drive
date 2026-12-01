@@ -26,6 +26,9 @@ LOG_HEADER = ["file", "time", "object", "indentation_mm", "force_g"]
 def tagged_name(tag, when=None):
     """photo_<object>_d0.300mm_F123.4g_<time>.tif"""
     obj = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(tag.get("object") or "object")).strip("-") or "object"
+    touch = tag.get("touch_id")
+    if touch:
+        obj = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(touch)).strip("-")
     return (f"photo_{obj}_d{tag['depth_mm']:.3f}mm_F{tag['force_g']:.1f}g_"
             + photo_name(when).removeprefix("photo_"))
 EXPOSURE_MS_RANGE = (0.05, 2000.0)
