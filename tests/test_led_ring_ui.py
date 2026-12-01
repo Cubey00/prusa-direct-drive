@@ -3,10 +3,12 @@ import threading
 import pytest
 from PySide6.QtCore import QSettings
 from PySide6.QtGui import QColor
+from PySide6.QtWidgets import QDialog, QSlider, QSpinBox
 
 from pathprogrammer import led_ring
 from pathprogrammer.ui import led_ring_controls
 from pathprogrammer.ui.photo_panel import PhotoPanel
+from pathprogrammer.ui.rgb_color_dialog import RgbColorDialog
 
 
 class Trinkey:
@@ -43,7 +45,7 @@ class Connection:
 
     def read_until(self, *_args, **_kwargs):
         if self.command == b"HELLO\n":
-            return b"LED_RING 1 20\n"
+            return b"LED_RING 1 75\n"
         return b"OK\n" if self.trinkey.allow_ack.wait(2) else b""
 
     def close(self):
@@ -69,34 +71,55 @@ def photo_panel(qtbot, tmp_path, monkeypatch):
         assert all(link.closed for link in trinkey.connections)
 
 
+def test_rgb_picker_has_matching_tracks_and_channel_values(qtbot):
+    dialog = RgbColorDialog(QColor(10, 20, 30))
+    qtbot.addWidget(dialog)
+    sliders = {item.accessibleName(): item for item in dialog.findChildren(QSlider)}
+    numbers = {item.accessibleName(): item for item in dialog.findChildren(QSpinBox)}
+    for channel, tint in (("Red", "#ff0000"), ("Green", "#00ff00"), ("Blue", "#0000ff")):
+        assert f"stop:1 {tint}" in sliders[f"{channel} slider"].styleSheet()
+    sliders["Red slider"].setValue(224)
+    numbers["Green value"].setValue(64)
+    assert numbers["Red value"].value() == 224
+    assert sliders["Green slider"].value() == 64
+    assert dialog.selected_color().getRgb()[:3] == (224, 64, 30)
+    assert dialog.hex_value.text() == "#E0401E"
+
+
 def test_photo_control_sets_the_whole_ring_and_locks_edits_for_capture(qtbot, monkeypatch, photo_panel):
     photo, trinkey, settings = photo_panel
     lighting = photo.lighting
-    monkeypatch.setattr(led_ring_controls.QColorDialog, "getColor", lambda *_: QColor("#e04020"))
+
+    def select(dialog):
+        for slider, value in zip(dialog.findChildren(QSlider), (224, 64, 32)):
+            slider.setValue(value)
+        return QDialog.Accepted
+
+    monkeypatch.setattr(RgbColorDialog, "exec", select)
     lighting.color_btn.click()
+    lighting.brightness.setValue(100)
+    assert lighting.brightness.value() == 75
     lighting.brightness.setValue(50)
-    assert lighting.brightness.value() == 20
-    lighting.brightness.setValue(10)
     assert settings.value("led_ring/color") == "#e04020"
-    assert settings.value("led_ring/brightness", type=int) == 10
+    assert settings.value("led_ring/brightness", type=int) == 50
     assert not any(command.startswith(b"SET") for command in trinkey.commands)
 
     trinkey.allow_ack.clear()
     lighting.apply_btn.click()
-    qtbot.waitUntil(lambda: b"SET 224 64 32 10\n" in trinkey.commands)
+    qtbot.waitUntil(lambda: b"SET 224 64 32 50\n" in trinkey.commands)
     assert "Applying" in lighting.status.text()
     assert not lighting.apply_btn.isEnabled()
     assert not photo.release()  # A capture cannot start while the update is still pending.
 
     trinkey.allow_ack.set()
-    qtbot.waitUntil(lambda: "applied #E04020 at 10%" in lighting.status.text())
+    qtbot.waitUntil(lambda: "applied #E04020 at 50%" in lighting.status.text())
     assert photo.release()
     assert "locked" in lighting.status.text()
     assert not lighting.brightness.isEnabled()
     lighting.apply_btn.click()
     photo.resume()
     assert lighting.apply_btn.isEnabled()
-    assert [command for command in trinkey.commands if command.startswith(b"SET")] == [b"SET 224 64 32 10\n"]
+    assert [command for command in trinkey.commands if command.startswith(b"SET")] == [b"SET 224 64 32 50\n"]
 
 
 def test_trinkey_reconnect_requires_a_fresh_apply(qtbot, photo_panel):

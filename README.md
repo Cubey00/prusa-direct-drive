@@ -273,8 +273,9 @@ folder chosen with **Folder...**). **Exposure** (ms) and **Gain** are below the 
 After a first touch in Measure, a photo is named with object, indentation and force and logged in
 `measurements.csv`.
 
-With the Pixel Trinkey connected, click the color swatch in **LED ring**, choose a **Brightness**,
-and click **Apply** to update all eight LEDs together. Use **0%** and **Apply** to turn the ring off.
+With the Pixel Trinkey connected, click the color swatch in **LED ring** to open the RGB sliders.
+Choose a **Brightness**, then click **Apply** to update all eight LEDs together. Use **0%** and
+**Apply** to turn the ring off.
 The app remembers your selections. Click **Apply** after starting the app or reconnecting the
 Trinkey. The lighting stays at its last applied setting during automated image capture.
 
