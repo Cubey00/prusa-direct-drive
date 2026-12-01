@@ -21,6 +21,10 @@ mean over the channels:
 
 $$G(x,y)=\frac{1}{C}\sum_{c=1}^{C}F(x,y,c)$$
 
+![The two photos of one touch (a real run). Left: sensor in the air. Right: pressed on the cone tip: a star-shaped imprint appears in the gel.](images/autocal/01_before_after.png)
+
+*The two photos of one touch (a real run). Left: sensor in the air. Right: pressed on the cone tip: a star-shaped imprint appears in the gel.*
+
 ## 2. Downsampling (block average, factor $k=4$)
 
 Each $4\times4$ block of pixels becomes one pixel. This is 16 times less work, and the noise drops
@@ -29,6 +33,10 @@ by $\sqrt{16}=4$:
 $$g(i,j)=\frac{1}{k^2}\sum_{u=0}^{k-1}\sum_{v=0}^{k-1}G(ki+u,\;kj+v)$$
 
 A point $(i,j)$ in the small image lies at $X=k\,(i+\tfrac12)-\tfrac12$ in the full image.
+
+![A 64 × 64 crop and the same crop after the 4 × 4 block average: the same picture with 16 times fewer pixels and less noise.](images/autocal/02_downsample.png)
+
+*A 64 × 64 crop and the same crop after the 4 × 4 block average: the same picture with 16 times fewer pixels and less noise.*
 
 ## 3. The subtraction
 
@@ -39,6 +47,10 @@ $$D(i,j)=g_a(i,j)-g_b(i,j)$$
 Everything that is the same in both photos cancels: the texture of the gel, the lighting, dirt, the
 rim of the window. What is left is what the touch changed, plus noise.
 
+![After − before. Red got lighter, blue got darker, white did not change: the gel texture and lighting have cancelled, only the imprint is left.](images/autocal/03_subtraction.png)
+
+*After − before. Red got lighter, blue got darker, white did not change: the gel texture and lighting have cancelled, only the imprint is left.*
+
 ## 4. Smoothing (Gaussian filter)
 
 $$D_\sigma = D * K_\sigma,\qquad K_\sigma(u,v)=\frac{1}{2\pi\sigma^2}\,e^{-\frac{u^2+v^2}{2\sigma^2}}$$
@@ -47,6 +59,10 @@ where $*$ is convolution. Two versions are used:
 
 - $\sigma = 3$ px for the contrast check (step 6);
 - $\sigma = 1.5$ px before the fringe density (step 7): light, so the fine lines survive.
+
+![The difference before and after the Gaussian filter: the pixel noise is gone, the imprint stays.](images/autocal/04_smoothing.png)
+
+*The difference before and after the Gaussian filter: the pixel noise is gone, the imprint stays.*
 
 ## 5. Only inside the sensor window
 
@@ -57,9 +73,13 @@ $$M(i,j)=\begin{cases}1 & (i-c_x)^2+(j-c_y)^2\le(0.85\,r)^2\\ 0 & \text{otherwis
 Everything outside 85 % of the radius is ignored: the rim and the corners of the frame are never the
 imprint (bright corners were mistaken for one before this mask existed).
 
+![Left: the rim of the window changes too (yellow circle = 0.85 × radius). Right: only the inside is searched for the imprint.](images/autocal/05_mask.png)
+
+*Left: the rim of the window changes too (yellow circle = 0.85 × radius). Right: only the inside is searched for the imprint.*
+
 ## 6. Is there an imprint at all? (robust contrast)
 
-Take $d = |D_{3}| \cdot M$, the size of the difference inside the window. The sign does not matter:
+Take $d = |D_{3}|$, the size of the difference. The median and noise are taken over the **whole frame** (most of it does not change); the peak only inside the window. The sign does not matter:
 a touch can make the image lighter or darker. The noise is estimated with medians, not means, so
 the imprint itself does not inflate the estimate:
 
@@ -68,10 +88,20 @@ $$m=\operatorname{med}(d),\qquad \hat\sigma = 1.4826\cdot\operatorname{med}\big(
 The factor 1.4826 turns the MAD (median absolute deviation) into an estimate of the standard
 deviation for normally distributed noise. The contrast is
 
-$$S=\frac{\max d - m}{\hat\sigma}$$
+$$S=\frac{\max_{M=1} d - m}{\hat\sigma}$$
+
+where the maximum is taken only inside the window mask $M$ of step 5.
 
 If $S < 10$ there is **no imprint** and the calibration stops with an error. Pure noise reaches
-about 5; real imprints on the printer scored 65 to 180.
+about 5; real imprints on the printer scored about 50 to 170.
+
+> **Why the whole frame for the noise?** Most of the frame does not change, so its median and MAD
+> measure the noise. An earlier version took them over the masked image, where the zeros outside
+> the window made $\hat\sigma \approx 0$, so every photo passed the check.
+
+![Histogram of |difference| over the whole frame. Most pixels hardly change (median, blue); the peak inside the window (green) lies far beyond the needed 10 × noise (orange): there is an imprint.](images/autocal/06_contrast.png)
+
+*Histogram of |difference| over the whole frame. Most pixels hardly change (median, blue); the peak inside the window (green) lies far beyond the needed 10 × noise (orange): there is an imprint.*
 
 ## 7. Where is the pattern busiest? (Laplacian)
 
@@ -90,6 +120,10 @@ $$B=\big(|L| * K_{10}\big)\cdot M$$
 $B$ is large where there are many fine lines within about 10 px (about 40 px in the full image):
 at the contact point, not on the bright but smooth lobes of a star.
 
+![Left: the plain difference is brightest on the smooth lobes, away from the contact. Right: the |Laplacian| is bright where the fine fringe lines crowd together: at the contact.](images/autocal/07_laplacian.png)
+
+*Left: the plain difference is brightest on the smooth lobes, away from the contact. Right: the |Laplacian| is bright where the fine fringe lines crowd together: at the contact.*
+
 ## 8. The centre (centroid above half height)
 
 Only the top half of the density map counts:
@@ -106,6 +140,14 @@ images.
 > **Why not the brightest spot?** The first version took the centroid of the brightest blob. On a
 > star that is one lobe, millimetres beside the contact; it once sent the head 8 mm the wrong way.
 
+![Left: the density map B. Middle: only the part above half its maximum. Right: its centroid (green dot) on the difference image, with the aim point (red cross).](images/autocal/08_density_centroid.png)
+
+*Left: the density map B. Middle: only the part above half its maximum. Right: its centroid (green dot) on the difference image, with the aim point (red cross).*
+
+![Old method (orange square, brightest blob) against the new one (green dot, densest lines). On the star the old centre lands on a lobe; on a ring both agree.](images/autocal/08b_old_vs_new.png)
+
+*Old method (orange square, brightest blob) against the new one (green dot, densest lines). On the star the old centre lands on a lobe; on a ring both agree.*
+
 ## 9. Contrast stretching for the images
 
 For display only; the calculation above does not use it. The photos are stretched between their
@@ -115,6 +157,10 @@ $$v'=255\cdot\operatorname{clip}\!\left(\frac{v-p_{1}}{p_{99}-p_{1}},\,0,\,1\rig
 
 and the difference image between its minimum and maximum, $v' = 255\,(v-\min)/(\max-\min)$: black is
 no change, white the largest change.
+
+![The same difference image as is (almost black) and stretched for display, so the imprint can be seen.](images/autocal/09_stretch.png)
+
+*The same difference image as is (almost black) and stretched for display, so the imprint can be seen.*
 
 ## 10. The aim point: the centre of the sensor window
 
@@ -132,6 +178,10 @@ $$c_x=\operatorname{med}_\text{rows}\frac{x_\text{left}+x_\text{right}}{2},\qqua
 This point $\mathbf c^* = (c_x, c_y)$ is the **red cross** (unless `[camera] centre_px` is set in
 `machine_settings.toml`; if no window is found, the centre of the frame is used).
 
+![Left: the lit region found in the before photo. Right: the middles of the horizontal chords (orange) line up on the window centre (red cross); the white x is the frame centre, which is not the same point.](images/autocal/10_window_centre.png)
+
+*Left: the lit region found in the before photo. Right: the middles of the horizontal chords (orange) line up on the window centre (red cross); the white x is the frame centre, which is not the same point.*
+
 ## 11. From pixels to millimetres: the matrix $J$
 
 $J$ says how many pixels the imprint moves per millimetre the head moves. It is a $2\times2$ matrix,
@@ -143,6 +193,10 @@ On the first cone it is measured with three touches: at $\mathbf h_0$, at
 $\mathbf h_0 + (1, 0)$ mm and at $\mathbf h_0 + (0, 1)$ mm:
 
 $$J=\big(\,\mathbf c_x-\mathbf c_0\;\;\big|\;\;\mathbf c_y-\mathbf c_0\,\big)\quad(\text{per mm})$$
+
+![Real run: where the imprint moved when the head moved 1 mm in X (blue) and 1 mm in Y (green). These two arrows are the columns of J; the camera is turned about 90° relative to the head axes.](images/autocal/11_jacobian.png)
+
+*Real run: where the imprint moved when the head moved 1 mm in X (blue) and 1 mm in Y (green). These two arrows are the columns of J; the camera is turned about 90° relative to the head axes.*
 
 ## 12. The correction, damped
 
@@ -164,6 +218,10 @@ $$J \leftarrow J+\frac{(\Delta\mathbf c-J\,\Delta\mathbf h)\,\Delta\mathbf h^{\m
 A wrong first estimate therefore corrects itself. On the printer the first X scale came out at half
 its real value, and without this update the head swung ±1.5 mm around the cone.
 
+![Simulation starting with a J whose X scale is half the real one (as happened on the printer). Full steps swing around the cone; damping alone converges slowly; damping + Broyden reaches 0.3 mm in a few touches.](images/autocal/12_corrections.png)
+
+*Simulation starting with a J whose X scale is half the real one (as happened on the printer). Full steps swing around the cone; damping alone converges slowly; damping + Broyden reaches 0.3 mm in a few touches.*
+
 ## 14. Done, and what is saved
 
 When $\|\boldsymbol\delta\| < 0.3$ mm the touching stops (at most 8 touches per cone). What is saved
@@ -182,6 +240,10 @@ $$k=\frac{h_B-h_A}{b_B-b_A},\qquad h_C=h_A+k\,(b_C-b_A)$$
 
 $|k|$ is the scale, $\arg k$ the rotation of the plate, and $h_C$ the computed third cone. Measure
 uses the same transform to find every part on the plate.
+
+![Two measured cones (green) fix shift, rotation and scale (rotation exaggerated here); the third cone (blue) is computed from its bed position (grey).](images/autocal/15_plate_fit.png)
+
+*Two measured cones (green) fix shift, rotation and scale (rotation exaggerated here); the third cone (blue) is computed from its bed position (grey).*
 
 ---
 
@@ -204,3 +266,6 @@ uses the same transform to find every part on the plate.
 Every touch is recorded in `photos/autocal_<date_time>/`: the photos, the difference image and an
 overview `calibration cone N, try K.png` (before, after, difference, and the difference with the
 green dot = imprint centre and the red cross = aim point), plus `autocal.json` with all numbers.
+
+The figures in this document are made from real runs with
+[`tools/make_autocal_figures.py`](../tools/make_autocal_figures.py).

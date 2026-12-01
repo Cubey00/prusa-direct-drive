@@ -106,15 +106,19 @@ def contact_centre(before, after, factor=DOWNSAMPLE, blur=BLUR_PX, min_strength=
     if b.shape != a.shape:
         raise AutoCalError("The two photos have a different size")
     signed = ndimage.gaussian_filter(a - b, blur)
-    d = np.abs(signed)
+    full = np.abs(signed)
+    # noise level from the whole frame, as it is (most of it doesn't change); NOT from the window
+    # alone (a star changes nearly all of it) and not with the masked-out zeros counted (they made
+    # the noise ~0 and the check pass always)
+    med = float(np.median(full))
+    noise = float(np.median(np.abs(full - med))) * 1.4826 + 1e-6
+    d = full
     if disc is not None:
         yy, xx = np.mgrid[0:d.shape[0], 0:d.shape[1]]
         cx, cy, r = (disc.x + 0.5) / factor - 0.5, (disc.y + 0.5) / factor - 0.5, disc.r / factor
         inside = (xx - cx) ** 2 + (yy - cy) ** 2 <= (inner * r) ** 2
-        d = np.where(inside, d, 0.0)
-    med = float(np.median(d))
-    noise = float(np.median(np.abs(d - med))) * 1.4826 + 1e-6
-    peak = float(d.max())
+        d = np.where(inside, full, 0.0)
+    peak = float(d.max())                     # the imprint itself: inside the window
     strength = (peak - med) / noise
     if strength < min_strength:
         raise AutoCalError(f"No imprint of the cone in the photos (contrast {strength:.1f}, need "
