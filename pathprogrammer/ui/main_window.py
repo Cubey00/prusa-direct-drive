@@ -11,6 +11,7 @@ from PySide6.QtWidgets import (QFileDialog, QGridLayout, QLabel, QMainWindow, QM
                                QScrollArea, QSplitter, QTabWidget, QVBoxLayout, QWidget)
 
 from .collapsible import CollapsibleBox
+from .led_ring_controls import PENDING_MESSAGE
 from .photo_panel import PhotoPanel
 from .measure_box import MeasureBox
 from .. import measure
@@ -389,11 +390,16 @@ class MainWindow(QMainWindow):
                                                                                           "no_plate"):
             self._auto_status("Close the calibration window first.", "error")
             return
+        if not self.photo.lighting.begin_capture("calibration"):
+            self._auto_status(PENDING_MESSAGE, "error")
+            return
         for b in (self.left.auto_btn, self.left.calib_btn, self.measure.proc_btn, self.measure.hover_btn):
             b.setEnabled(False)
-        self.autocal.start(self.left.auto_cones())
-        if not self.autocal.active:
-            self._auto_finished(False)
+        try:
+            self.autocal.start(self.left.auto_cones())
+        finally:
+            if not self.autocal.active:
+                self._auto_finished(False)
 
     def _auto_status(self, text, level="info"):
         color = {"info": "#64748b", "ok": "#16a34a", "busy": "#2563eb", "error": "#c00000"}.get(level, "#64748b")
@@ -401,6 +407,7 @@ class MainWindow(QMainWindow):
         self.left.auto_status.setText(text)
 
     def _auto_finished(self, ok):
+        self.photo.lighting.end_capture("calibration")
         self.left.auto_btn.setEnabled(True)
         self.left.calib_btn.setEnabled(True)
         self._set_measure_buttons(self._measuring is None)
@@ -628,6 +635,9 @@ class MainWindow(QMainWindow):
             self.measure.set_status(f"Max force must stay below {settings.forces.max_force_g:g} g "
                                     "([forces] max_force_g).", "error")
             return
+        if not self.photo.lighting.begin_capture("procedure"):
+            self.measure.set_status(PENDING_MESSAGE, "error")
+            return
         start = datetime.now()
         self._proc = {"stage": "home", "start": start, "travel_z": t.travel_z, "source": t.source,
                       "folder": self.photo.folder() / start.strftime("%Y-%m-%d_%H-%M-%S"),
@@ -796,6 +806,7 @@ class MainWindow(QMainWindow):
                 self.measure.set_status(f"{result} Lifting the sensor back to {self._hover_text()} above the part...", "busy")
                 return
         self._proc = None
+        self.photo.lighting.end_capture("procedure")
         self._set_measure_buttons(self._measuring is None)
         self._write_procedure_log(p, result)
         skipped = sum(1 for r in p["points"] if str(r.get("result", "")).startswith("skipped"))
@@ -1104,8 +1115,9 @@ class MainWindow(QMainWindow):
             return
 
         use_camera = not simulate and n_images > 0
-        if use_camera:
-            self.photo.release()              # one owner at a time: the run opens the camera itself
+        if use_camera and self.photo.release() is False:
+            QMessageBox.warning(self, "Wait for LED ring", PENDING_MESSAGE)
+            return
         hw = SimHardware(on_status=print) if simulate else PrinterHardware(on_status=print, use_camera=use_camera)
         self.points.clear_states()
         self.run.progress.setRange(0, len(prog.points))
@@ -1211,6 +1223,9 @@ class MainWindow(QMainWindow):
         if self.wizard is not None and self.wizard.isVisible():
             return "Close the calibration window before starting a repeatability test."
         if not simulate:
+            if (self.repeatability.modes.currentWidget() is self.repeatability.optical
+                    and self.photo.lighting.applying):
+                return PENDING_MESSAGE
             status = self.printer.status
             if self.printer._busy or (status is not None and status.active):
                 return "Wait for the current print operation to finish."

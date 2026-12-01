@@ -199,8 +199,8 @@ by itself as soon as the printer is connected. The top left of the printer box t
    in the `photos/` folder. With **Folder...** you choose another folder. Below the image you set
    the **exposure** (how long the camera collects light per image) and the **gain**. While a first
    touch exists, the photo name contains the object, the indentation and the force, and a line is
-   added to `measurements.csv`. The LED lighting (5 V) is separate from the program: switch it on
-   yourself.
+   added to `measurements.csv`. For a [Pixel Trinkey LED ring](firmware/pixel_trinkey/README.md),
+   choose a color and brightness in **LED ring**, then click **Apply**. Use **0%** to switch it off.
 6. **Touching.** Open **Points in ascending order** and place points on the model. Then start with
    **Execute program**. The red **STOP** always works.
 
