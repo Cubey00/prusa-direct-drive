@@ -1,4 +1,5 @@
 """The existing camera API uses SCC on macOS and retains IDS peak elsewhere."""
+from dataclasses import replace
 import importlib.util
 from pathlib import Path
 import runpy
@@ -12,8 +13,8 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 needs_camera_package = pytest.mark.skipif(
-    sys.platform != "darwin" or importlib.util.find_spec("scientific_camera") is None,
-    reason="SCC camera compatibility runs on macOS with requirements-macos.txt")
+    importlib.util.find_spec("scientific_camera") is None,
+    reason="SCC compatibility tests require the camera package from requirements-macos.txt")
 
 
 def test_macos_route_does_not_import_vendor_sdk(monkeypatch):
@@ -82,7 +83,7 @@ def test_other_platforms_retain_vendor_camera_contract(platform, monkeypatch):
 
 @needs_camera_package
 def test_macos_camera_public_methods_and_owned_rgb_frames(monkeypatch):
-    from ids_camera import IDS_Camera
+    from macos_camera import IDS_Camera
     monkeypatch.setenv("PRUSA_CAMERA_BACKEND", "simulated")
     camera = IDS_Camera()
     try:
@@ -111,7 +112,8 @@ def test_macos_camera_public_methods_and_owned_rgb_frames(monkeypatch):
 
 
 @needs_camera_package
-@pytest.mark.parametrize("pixel_format", ["Mono8", "Mono16", "BayerRG8", "BayerRG10p", "BayerRG12p"])
+@pytest.mark.parametrize("pixel_format", ["Mono8", "Mono16", "BayerRG8", "BayerRG10p", "BayerRG12p",
+                                          "BayerRG12g24IDS"])
 def test_verified_formats_keep_legacy_rgb8_array_shape(pixel_format):
     from macos_camera import IDS_Camera
     camera = IDS_Camera(backend="simulated")
@@ -160,6 +162,7 @@ def test_explicit_selection_and_bad_indices(monkeypatch):
 
 @needs_camera_package
 @pytest.mark.parametrize("formats, expected", [(("BayerRG8",), "BayerRG8"),
+                                              (("BayerRG10g40IDS", "BayerRG12g24IDS"), "BayerRG12g24IDS"),
                                               (("BayerRG10g40IDS",), None)])
 def test_unverified_native_format_is_not_guessed(formats, expected, monkeypatch):
     import scientific_camera
@@ -207,7 +210,120 @@ def test_camera_ownership_is_released_after_close():
     reopened.close()
 
 
+def _simulate_ids_sensor(camera, monkeypatch):
+    """Give the SCC simulator camera-specific ROI limits and starting preview settings."""
+    session = camera._camera
+    device = session.device
+    limits = device.capabilities()
+    writable = (*limits.writable_features, "BinningHorizontal", "BinningVertical",
+                "DecimationHorizontal", "ReverseX")
+    camera._stop_stream()
+    session.info = replace(session.info, model="IDS U3-38L1XLS-C Rev.1.2")
+    device.configuration = replace(device.configuration, width=80, height=48,
+                                   offset_x=8, offset_y=10, binning_horizontal=2,
+                                   binning_vertical=2, decimation_horizontal=2,
+                                   reverse_x=True, exposure_us=5000.0, gain=2.0)
+    original_configure = device.configure
+
+    def capabilities():
+        c = device.configuration
+        return replace(limits, writable_features=writable,
+                       width=replace(limits.width, maximum=4056 // c.binning_horizontal
+                                     // c.decimation_horizontal - c.offset_x),
+                       height=replace(limits.height, maximum=3040 // c.binning_vertical - c.offset_y))
+
+    def configure(request):
+        c = device.configuration
+        bin_x = request.binning_horizontal or c.binning_horizontal
+        bin_y = request.binning_vertical or c.binning_vertical
+        decimation = request.decimation_horizontal or c.decimation_horizontal
+        if c.width > 4056 // bin_x // decimation or c.height > 3040 // bin_y:
+            raise RuntimeError("The current ROI is too large for the requested sampling")
+        return original_configure(request)
+
+    monkeypatch.setattr(device, "capabilities", capabilities)
+    monkeypatch.setattr(device, "configure", configure)
+    camera._stream = session.start_stream()
+    return session.configuration
+
+
 @needs_camera_package
+def test_macos_photo_panel_saves_full_resolution_fits_and_resumes_preview(qtbot, monkeypatch, tmp_path):
+    from astropy.io import fits
+    from PySide6.QtCore import QSettings
+    from macos_camera import IDS_Camera
+    from pathprogrammer.camera_feed import DISABLE_ENV
+    from pathprogrammer.ui.photo_panel import PhotoPanel
+
+    settings = QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat)
+    settings.setValue("photo_folder", str(tmp_path / "photos"))
+    settings.setValue("camera/exposure_ms", 5.0)
+    settings.setValue("camera/gain", 2.0)
+    monkeypatch.delenv(DISABLE_ENV, raising=False)
+    with monkeypatch.context() as routing:
+        routing.setattr(sys, "platform", "darwin")
+        camera_class = runpy.run_path(str(ROOT / "ids_camera.py"))["IDS_Camera"]
+    assert camera_class is IDS_Camera
+    camera = camera_class(backend="simulated")
+    try:
+        original = _simulate_ids_sensor(camera, monkeypatch)
+        panel = PhotoPanel(settings, open_camera=lambda: camera)
+        qtbot.addWidget(panel)
+        try:
+            qtbot.waitUntil(panel.photo_btn.isEnabled, timeout=5000)
+            assert panel.raw_photos.isEnabled()
+            panel.raw_photos.setChecked(True)
+            with qtbot.waitSignal(panel.photoSaved, timeout=10000) as saved:
+                panel.photo_btn.click()
+            path, error = saved.args
+            assert error is None and path.name.endswith("_raw.fits")
+            with fits.open(path, checksum=True) as hdus:
+                raw = hdus[0]
+                assert raw.verify_checksum() == 1
+                assert raw.data.shape == (3040, 4056) and raw.data.dtype == np.uint16
+                assert raw.header["PIXFMT"] == "BayerRG12g24IDS"
+                assert raw.header["BAYERPAT"] == "RGGB" and raw.header["BITDEPTH"] == 12
+                assert raw.header["EXPTIME"] == 0.005 and raw.header["CAMGAIN"] == 2
+                frame_id = raw.header["FRAMEID"]
+                assert np.all(raw.data[:, ::2] == frame_id % 4096)
+                assert np.all(raw.data[:, 1::2] == (frame_id + 1) % 4096)
+            assert camera._camera.configuration == original
+            with qtbot.waitSignal(panel.frameReady, timeout=5000) as preview:
+                pass
+            assert preview.args[0].shape == (48, 80, 3)
+        finally:
+            panel.shutdown()
+    finally:
+        camera.close()
+
+
+@needs_camera_package
+def test_macos_full_resolution_timeout_restores_preview(monkeypatch):
+    from macos_camera import IDS_Camera
+    from scientific_camera.errors import CaptureTimeoutError
+
+    camera = IDS_Camera(backend="simulated")
+    try:
+        original = _simulate_ids_sensor(camera, monkeypatch)
+
+        def capture_raw():
+            raw = camera._camera.configuration
+            assert (raw.width, raw.height, raw.offset_x, raw.offset_y) == (4056, 3040, 0, 0)
+            assert raw.binning_horizontal == raw.binning_vertical == raw.decimation_horizontal == 1
+            assert raw.reverse_x is False
+            raise CaptureTimeoutError("Timed out waiting for a raw frame")
+
+        monkeypatch.setattr(camera, "capture_raw", capture_raw)
+        with pytest.raises(CaptureTimeoutError, match="raw frame"):
+            camera.capture_raw_full_resolution()
+        assert camera._camera.configuration == original
+        assert camera.snap().shape == (48, 80, 3)
+    finally:
+        camera.close()
+
+
+@needs_camera_package
+@pytest.mark.skipif(sys.platform != "darwin", reason="Tests the native macOS legacy script routes")
 def test_imaging_and_benchmark_use_portable_mac_output(monkeypatch, tmp_path):
     import time
     import tifffile

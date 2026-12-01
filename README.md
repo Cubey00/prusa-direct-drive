@@ -255,7 +255,8 @@ All settings are remembered per laptop.
 
 Each run gets **one folder**: `photos/<date_start time>/` (e.g. `photos/2026-11-25_15-24-13/`) with:
 
-- the photos, named `photo_<object>_d<indentation>mm_F<force>g_<date>_<time>.tif`;
+- the photos, named `photo_<object>_d<indentation>mm_F<force>g_<date>_<time>.tif` (or ending
+  in `_raw.fits` when raw capture is selected);
 - `measurements.csv`: file, time, object, indentation (mm), force (g) per photo;
 - `procedure.json`: the settings, the result per part, and per photo the file, time, point,
   object, step, indentation, force, head X/Y/Z, contact Z and the part's bed position. It is
@@ -274,13 +275,15 @@ After a first touch in Measure, a photo is named with object, indentation and fo
 `measurements.csv`.
 
 Tick **Save full-resolution raw (FITS)** in Photo control before taking a photo or starting **Do whole
-measuring procedure**. With the IDS U3-38L1XLS-C and IDS peak (Windows/Linux), this captures the
-full **4056 × 3040** sensor and saves its **12-bit RGGB Bayer samples** in a single-channel uint16
+measuring procedure**. For the IDS U3-38L1XLS-C, this captures the full **4056 × 3040** sensor
+and saves its **12-bit RGGB Bayer samples** in a single-channel uint16
 `*_raw.fits` image. Each sensor value is preserved in the range 0–4095. The FITS header includes
 `BAYERPAT=RGGB`, `BITDEPTH=12`, exposure time in seconds and camera gain. A FITS viewer shows
 the Bayer mosaic, which can be debayered during analysis.
 The option applies to manual photos and to every photo in a measuring procedure when selected
 at its start. The live preview resumes after each capture. Leave the box unticked for RGB TIFFs.
+Windows and Linux use IDS peak. On macOS, install the pinned Scientific Camera Capture build
+and Aravis using the [macOS setup guide](docs/macos-setup.md).
 
 With the Pixel Trinkey connected, click the color swatch in **LED ring** to open the RGB sliders.
 Choose a **Brightness**, then click **Apply** to update all eight LEDs together. Use **0%** and

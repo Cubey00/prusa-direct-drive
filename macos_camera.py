@@ -9,6 +9,15 @@ import threading
 import numpy as np
 
 
+IDS_GROUPED_BAYER12 = "BayerRG12g24IDS"
+BAYER12_WIRE_FORMATS = (IDS_GROUPED_BAYER12, "BayerRG12p")
+RAW_FORMATS = {"Mono8", "Mono16", "BayerRG8", "BayerRG10p", *BAYER12_WIRE_FORMATS}
+FULL_SENSOR_SAMPLING = dict(binning_horizontal=1, binning_vertical=1,
+                            decimation_horizontal=1, decimation_vertical=1,
+                            reverse_x=False, reverse_y=False)
+SCC_UPDATE_GUIDANCE = "Update Scientific Camera Capture as described in docs/macos-setup.md."
+
+
 class IDS_Camera:
     def __init__(self, camera_index=0, *, camera_id=None, backend=None, pixel_format=None):
         self._lock = threading.RLock()
@@ -52,8 +61,10 @@ class IDS_Camera:
                 raise RuntimeError(f"Camera {camera_id} is busy: {exc}") from exc
             self._camera = manager.open(camera_id)
             if pixel_format is not None:
-                if pixel_format not in {"Mono8", "Mono16", "BayerRG8", "BayerRG10p", "BayerRG12p"}:
-                    raise ValueError("macOS raw capture requires a verified SCC standard format (vendor packing unsupported)")
+                if pixel_format not in RAW_FORMATS:
+                    raise ValueError("macOS raw capture requires a verified SCC pixel format")
+                if not lookup(pixel_format).decodable:
+                    raise RuntimeError(SCC_UPDATE_GUIDANCE)
                 if pixel_format not in self._camera.capabilities().pixel_formats:
                     raise RuntimeError(f"Camera does not offer {pixel_format}")
                 self._camera.configure(CameraConfiguration(pixel_format=pixel_format))
@@ -61,12 +72,13 @@ class IDS_Camera:
             pixel_format = self._camera.configuration.pixel_format
             if not lookup(pixel_format).decodable:
                 formats = self._camera.capabilities().pixel_formats
-                supported = next((name for name in ("BayerRG8", "BayerRG12p", "BayerRG10p", "Mono8", "Mono16")
-                                  if name in formats), None)
+                preview_formats = ("BayerRG8", "BayerRG12p", "BayerRG10p", "Mono8", "Mono16", IDS_GROUPED_BAYER12)
+                supported = next((name for name in preview_formats if name in formats and lookup(name).decodable), None)
                 if supported is None:
                     raise RuntimeError(
                         f"No verified RGB converter for {pixel_format}. "
-                        "Select a standard Mono/Bayer RG format supported by Scientific Camera Capture."
+                        + (SCC_UPDATE_GUIDANCE if IDS_GROUPED_BAYER12 in formats else
+                           "Select a Mono/Bayer RG format supported by Scientific Camera Capture.")
                     )
                 self._camera.configure(CameraConfiguration(pixel_format=supported))
             self._stream = self._camera.start_stream()
@@ -121,7 +133,10 @@ class IDS_Camera:
     def capture_info(self, pixel_format=None):
         from focusfield.acquisition import capture_metadata
         config = self._camera.configuration
-        info = capture_metadata(pixel_format or config.pixel_format, self._camera.info.serial or self._camera.info.id,
+        sample_format = pixel_format or config.pixel_format
+        if sample_format == IDS_GROUPED_BAYER12:
+            sample_format = "BayerRG12"
+        info = capture_metadata(sample_format, self._camera.info.serial or self._camera.info.id,
                                 config.exposure_us, config.gain, native_pixel_format=config.pixel_format,
                                 backend=f"scc_{self._camera.info.backend}",
                                 simulated=self._camera.info.backend == "simulated")
@@ -166,8 +181,10 @@ class IDS_Camera:
             frame = self._stream.next_frame(timeout=5)
             if frame.metadata.status != "complete":
                 raise RuntimeError("Incomplete SCC frame")
-            if frame.metadata.pixel_format not in {"Mono8", "Mono16", "BayerRG8", "BayerRG10p", "BayerRG12p"}:
+            if frame.metadata.pixel_format not in RAW_FORMATS:
                 raise RuntimeError("Unsupported SCC raw pixel format")
+            if frame.metadata.pixel_format != self._camera.configuration.pixel_format:
+                raise RuntimeError("SCC frame pixel format differs from the camera setting")
             samples = np.array(decode(frame), copy=True, order="C")
             from focusfield.camera_info import validate_raw_geometry
             inventory = self.diagnostics()
@@ -178,6 +195,100 @@ class IDS_Camera:
                         scc_host_received_monotonic_ns=frame.metadata.host_received_monotonic_ns)
             info["camera_inventory"] = inventory
             return Capture(samples, info).validate()
+
+    def _stop_stream(self):
+        if self._stream is not None:
+            self._stream.stop()
+            self._stream = None
+
+    def _set_capture_config(self, **values):
+        """Set fields on an idle SCC session and verify its camera readback."""
+        from scientific_camera import CameraConfiguration
+
+        current = self._camera.configuration
+        values = {name: value for name, value in values.items()
+                  if value is not None and getattr(current, name) != value}
+        if values:
+            actual = self._camera.configure(CameraConfiguration(**values))
+            for name, value in values.items():
+                if getattr(actual, name) != value:
+                    raise RuntimeError(f"SCC camera did not set {name} to {value}")
+
+    def _roi_sizes(self, bound):
+        caps = self._camera.capabilities()
+        if caps.width is None or caps.height is None:
+            raise RuntimeError("SCC camera did not report its ROI limits")
+        return {name: int(getattr(getattr(caps, name), bound)) for name in ("width", "height")}
+
+    def _restore_capture_config(self, original):
+        current = self._camera.configuration
+        if current == original:
+            return
+        sampling = {name: getattr(original, name) for name in FULL_SENSOR_SAMPLING
+                    if getattr(original, name) is not None}
+        self._set_capture_config(offset_x=0, offset_y=0)
+        if any(getattr(current, name) != value for name, value in sampling.items()):
+            # Shrink the full image before restoring a smaller binned sensor footprint.
+            self._set_capture_config(**self._roi_sizes("minimum"))
+        self._set_capture_config(pixel_format=original.pixel_format)
+        self._set_capture_config(**sampling)
+        self._set_capture_config(width=original.width, height=original.height)
+        self._set_capture_config(offset_x=original.offset_x, offset_y=original.offset_y)
+        self._set_capture_config(exposure_us=original.exposure_us, gain=original.gain,
+                                 frame_rate=original.frame_rate)
+
+    def capture_raw_full_resolution(self):
+        """Capture at the full unbinned sensor size and resume the previous preview."""
+        from scientific_camera.pixels.registry import lookup
+
+        with self._lock:
+            self._ensure_open()
+            original = self._camera.configuration
+            if not lookup(IDS_GROUPED_BAYER12).decodable or not hasattr(original, "binning_horizontal"):
+                raise RuntimeError(SCC_UPDATE_GUIDANCE)
+            if original.offset_x is None or original.offset_y is None:
+                raise RuntimeError("SCC camera did not report its ROI offsets")
+            sampling = {name: value for name, value in FULL_SENSOR_SAMPLING.items()
+                        if getattr(original, name) is not None}
+            restored = False
+            try:
+                self._stop_stream()
+                try:
+                    available = self._camera.capabilities().pixel_formats
+                    target = next((name for name in BAYER12_WIRE_FORMATS if name in available), None)
+                    if target is None:
+                        raise RuntimeError("This camera does not offer a supported 12-bit Bayer format")
+
+                    self._set_capture_config(offset_x=0, offset_y=0)
+                    if any(getattr(original, name) != value for name, value in sampling.items()):
+                        self._set_capture_config(**self._roi_sizes("minimum"))
+                    self._set_capture_config(**sampling)
+                    self._set_capture_config(pixel_format=target)
+                    size = self._roi_sizes("maximum")
+                    width, height = size["width"], size["height"]
+                    if ("U3-38L1XLS-C" in (self._camera.info.model or "")
+                            and (width, height) != (4056, 3040)):
+                        raise RuntimeError(f"Expected full sensor size 4056 × 3040, got {width} × {height}")
+                    self._set_capture_config(**size)
+                    self._stream = self._camera.start_stream()
+                    capture = self.capture_raw()
+                    if capture.pixels.shape != (height, width):
+                        raise RuntimeError("SCC raw frame dimensions differ from full sensor size")
+                    return capture
+                finally:
+                    self._stop_stream()
+                    self._restore_capture_config(original)
+                    self._stream = self._camera.start_stream()
+                    self._last_frame_info = {}
+                    restored = True
+            except Exception:
+                if not restored:
+                    # The feed can reopen the camera if its stream could not be restored.
+                    try:
+                        self.close()
+                    except Exception:
+                        pass
+                raise
 
     def restart_acquisition(self):
         with self._lock:

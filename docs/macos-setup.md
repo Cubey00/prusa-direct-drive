@@ -44,8 +44,16 @@ dialog; install the complete macOS requirements, which include development's
 require validation with the installed PrusaSlicer and printer.
 
 The macOS requirements pin Scientific Camera Capture 0.1.0 to commit
-`38e691be39bf13bd3578f8a1afcbf6ead090fe96`, including its NumPy/TIFF export extra.
-For an actual camera, follow its [native macOS setup guide](https://github.com/stefberends/scientific-camera-capture/blob/38e691be39bf13bd3578f8a1afcbf6ead090fe96/docs/macos-setup.md)
+`bf13a9220cbbee61526ee53062c8c6150870740e`, including its NumPy/TIFF export extra.
+If you installed an earlier revision, pip can keep it because the package version
+is still 0.1.0. After installing the requirements above, reinstall only the pinned
+camera package:
+
+```sh
+python -m pip install --no-deps --force-reinstall 'scientific-camera-capture @ git+https://github.com/stefberends/scientific-camera-capture.git@bf13a9220cbbee61526ee53062c8c6150870740e'
+```
+
+For an actual camera, follow its [native macOS setup guide](https://github.com/stefberends/scientific-camera-capture/blob/bf13a9220cbbee61526ee53062c8c6150870740e/docs/macos-setup.md)
 to install compatible Aravis/PyGObject libraries. These native libraries are not
 installed automatically. Do not mix arm64 and Intel Python/native dependencies.
 
@@ -77,14 +85,21 @@ python -c 'from ids_camera import IDS_Camera; c=IDS_Camera(); print(c.snap().sha
 
 `snap()` waits for the next complete frame; `flush()` therefore needs no separate
 stale-buffer drain. Exposure/gain changes pause and restart acquisition through SCC.
-Verified Mono8/Mono16 and Bayer RG8/RG10p/RG12p formats produce the existing RGB8
+Mono8/Mono16, BayerRG8/BayerRG10p/BayerRG12p and BayerRG12g24IDS produce the existing RGB8
 array contract, using SCC's decoder and RGGB interpolation. Higher bit depths are
 shifted to 8 bits; monochrome is repeated into RGB channels. This is linear image
 conversion, not a claim of matching the proprietary SDK's colour calibration.
-If the default native pixel format lacks a verified decoder, an advertised standard
-format is selected. If none is available, capture fails explicitly rather than
-guessing vendor packing. IDS grouped Bayer formats need independent fixtures before
-their conversion can be enabled in the camera package.
+If the default pixel format lacks a decoder, the app selects an advertised format
+supported by Scientific Camera Capture. For a camera starting in `BayerRG10g40IDS`,
+this can be `BayerRG12g24IDS`.
+
+In **Photo control**, enable **Save full-resolution raw (FITS)** before taking a photo
+or starting a whole measuring procedure. The IDS U3-38L1XLS-C capture requests
+**4056 × 3040** pixels at zero ROI offset with binning, decimation and reversal off
+where available. It saves the camera's 12-bit RGGB Bayer samples and transport format
+in the FITS file. The app restores the previous preview configuration after capture.
+The software path was tested using simulated frames. Physical capture over Aravis
+on macOS remains unverified.
 
 On macOS only, `imaging.py` uses a working-directory `photos/` default, and the legacy
 camera benchmark uses `fototest/`. `PRUSA_PHOTO_DIR` overrides those defaults; the
@@ -250,8 +265,9 @@ QT_QPA_PLATFORM=offscreen python -m pytest -q
 ```
 
 The added tests cover macOS routing, the existing camera methods, RGB frame ownership,
-supported pixel layouts, TIFF saving, benchmark capture and startup of the unchanged
-GUIs. Mocked vendor tests verify that Windows/Linux continue to use IDS peak. The
+supported pixel layouts, full-resolution FITS capture, preview restoration, TIFF saving,
+benchmark capture and GUI startup. Mocked vendor tests verify that Windows/Linux
+continue to use IDS peak. The
 original tests retain their existing behavior, including skips when a private
 `model.3mf` is absent. macOS CI checks Intel and Apple Silicon; hosted software tests
 are not physical device acceptance.

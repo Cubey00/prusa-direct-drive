@@ -206,7 +206,7 @@ class CameraFeed:
                         try:
                             capture_raw = getattr(cam, "capture_raw_full_resolution", None)
                             if capture_raw is None:
-                                raise RuntimeError("Full-resolution raw requires the IDS peak camera backend")
+                                raise RuntimeError("This camera backend does not support full-resolution raw capture")
                             capture = capture_raw()
                         except Exception as e:
                             self.on_saved(path, str(e) or type(e).__name__)

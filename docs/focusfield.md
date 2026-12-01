@@ -511,7 +511,7 @@ camera identity, exposure/gain, timestamp, frame counter and processing provenan
 | Backend | Native raw path | Scope |
 | --- | --- | --- |
 | Windows/Linux IDS peak | Unpacked Mono8/10/12/16, BayerRG8/10/12 | Format selected before payload buffers are allocated; no IPL RGB conversion in raw capture. Requires installed IDS peak SDK and actual format support. |
-| macOS SCC/Aravis | Mono8/16, BayerRG8, standard BayerRG10p/12p | Uses the pinned SCC decoder; vendor grouped formats such as BayerRG12g24IDS are rejected. Camera must advertise the requested format. |
+| macOS SCC/Aravis | Mono8/16, BayerRG8, standard BayerRG10p/12p | Focus-Field recipes use the pinned SCC decoder. The camera must advertise the requested format. |
 | Simulator | Recipe formats, generated samples | Control/analysis validation only; no physical measurement claim. |
 
 Transport streams restart after each settle interval to discard queued and in-flight
@@ -551,8 +551,9 @@ This records native TIFFs before/after restart plus sequence checks, dimensions,
 depth/CFA, intensity range and format/readback metadata. IDS inventory enumerates available
 GenICam formats and reads ROI, binning/decimation, reversal, black level, gamma/sharpening,
 gain and auto-exposure controls. Missing controls remain `null`/unknown, never assumed off.
-Vendor-grouped packing is listed in inventory but **not decoded**. Unpacked >8-bit IDS
-formats use `get_numpy_2D_16()`: the vendor's `get_numpy_2D()` is an 8-bit view, as confirmed
+Select one of the recipe formats above for this command. Photo control's full-resolution
+FITS option also supports `BayerRG12g24IDS`. Unpacked >8-bit IDS formats use
+`get_numpy_2D_16()`, the 16-bit view confirmed
 by inspection of the [IDS peak IPL bindings](https://pypi.org/project/ids-peak-ipl/) 1.18.0.
 Raw Bayer requires even ROI offsets and no axis reversal; binning/subsampling is rejected.
 This is a candidate decoder support matrix, not verification on the U3-38L1XLS-C.

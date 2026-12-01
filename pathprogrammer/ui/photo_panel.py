@@ -5,7 +5,6 @@ the photo taken now (Measure): the file name then says so, and a line goes into 
 the photo folder (file, time, object, indentation, force)."""
 import csv
 import re
-import sys
 from datetime import datetime
 from pathlib import Path
 
@@ -92,9 +91,7 @@ class PhotoPanel(QGroupBox):
         action_button(self.photo_btn, ACCENT, ACCENT_DARK)
         self.photo_btn.setEnabled(False)
         self.raw_photos = QCheckBox("Save full-resolution raw (FITS)")
-        self.raw_photos.setEnabled(sys.platform != "darwin")
-        self.raw_photos.setToolTip(
-            "Save the full sensor's 12-bit Bayer samples as FITS. Requires the IDS peak backend.")
+        self.raw_photos.setToolTip("Save the full sensor's 12-bit Bayer samples as FITS.")
         self.folder_btn = QPushButton("Folder...")
         self.folder_btn.setToolTip("Folder the photos are saved in")
         self.open_btn = QPushButton("Open folder")
