@@ -35,7 +35,7 @@ troubleshooting. Deeper background is in the [`docs/`](docs) folder (linked wher
 | Prusa **Core One** with the **team firmware** | Separate repository `Cubey00/prusa-direct-drive-firmware` (6.10.x). It contains the immediate M410 stop and the travel limits of the spacer blocks. Standard Prusa firmware does **not** work for moving, calibrating and touching. |
 | Spacer blocks on the rail ends | They stop the head early: the nozzle reaches X −2..201 and Y 42..221. The software keeps everything inside that. |
 | Tactile sensor on the head bracket | Mounted after printing, taken off before printing. |
-| IDS camera (USB 3) + 5 V LED lighting | Switch the lighting on by hand for app workflows. For a Pixel Trinkey and WS2812B ring, see the [standalone lighting bench test](firmware/pixel_trinkey/README.md). |
+| IDS camera (USB 3) + 5 V LED lighting | Photo control can drive a WS2812B ring through a Pixel Trinkey. See the [wiring and firmware setup](firmware/pixel_trinkey/README.md). Manual lighting also works. |
 | A Windows laptop (macOS also works, see [docs/macos-setup.md](docs/macos-setup.md)) | |
 | A **USB cable** printer → laptop | Moving, calibrating and touching go over USB. |
 | A **network cable** printer → laptop | Printing (PrusaLink) and the force data go over Ethernet. The TU wall sockets do **not** work. |
@@ -111,7 +111,7 @@ On the first tab:
 
 - **Left column**: **Print plates** (import, filament, plates), **Printer (PrusaLink)** (print,
   status), **Calibration** (sensor offset, **Start calibration**).
-- **Centre**: **Photo control** (live camera image, **Take photo**, exposure, gain), a small model
+- **Centre**: **Photo control** (live camera image, **Take photo**, exposure, gain, LED ring), a small model
   preview, and the folded **Model control** (rotate the model, add touch points by clicking).
 - **Right column** (scrolls): the folded points list, **Measure** (the measuring buttons and
   settings), the live force graph, and the run controls with the red **STOP**.
@@ -272,6 +272,11 @@ known-free part of the approach only a real push (100 g) stops it.
 folder chosen with **Folder...**). **Exposure** (ms) and **Gain** are below the image and remembered.
 After a first touch in Measure, a photo is named with object, indentation and force and logged in
 `measurements.csv`.
+
+With the Pixel Trinkey connected, click the color swatch in **LED ring**, choose a **Brightness**,
+and click **Apply** to update all eight LEDs together. Use **0%** and **Apply** to turn the ring off.
+The app remembers your selections. Click **Apply** after starting the app or reconnecting the
+Trinkey. The lighting stays at its last applied setting during automated image capture.
 
 ### 5.6 Touch programs (Execute program)
 

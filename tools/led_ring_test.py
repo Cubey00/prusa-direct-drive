@@ -2,44 +2,11 @@
 
 import argparse
 import sys
+from pathlib import Path
 
-import serial
-from serial.tools import list_ports
-
-TRINKEY_USB_ID = (0x239A, 0x8156)
-
-
-def find_port(requested):
-    matches = [
-        port.device for port in list_ports.comports()
-        if (port.vid, port.pid) == TRINKEY_USB_ID
-        and (requested is None or port.device.casefold() == requested.casefold())
-    ]
-    if not matches:
-        if requested is not None:
-            raise RuntimeError(f"No CircuitPython Pixel Trinkey found on {requested}.")
-        raise RuntimeError("No CircuitPython Pixel Trinkey found. Check the USB connection and firmware.")
-    if len(matches) > 1:
-        raise RuntimeError(f"Multiple Pixel Trinkey ports found. Use --port with one of {', '.join(matches)}.")
-    return matches[0]
-
-
-def request(connection, command):
-    connection.write((command + "\n").encode("ascii"))
-    response = connection.read_until(b"\n", size=64)
-    if not response.endswith(b"\n"):
-        raise RuntimeError(f"No complete reply to {command}. Check the Trinkey firmware and reset the board.")
-    return response.rstrip(b"\r\n").decode("ascii", errors="replace")
-
-
-def identify(connection):
-    response = request(connection, "HELLO")
-    fields = response.split()
-    if len(fields) == 3 and fields[:2] == ["LED_RING", "1"] and fields[2].isdigit():
-        limit = int(fields[2])
-        if 0 <= limit <= 100:
-            return limit
-    raise RuntimeError(f"Expected LED ring firmware protocol 1, got {response!r}.")
+if __package__ in (None, ""):  # Keep direct invocation by file path working.
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+from pathprogrammer import led_ring
 
 
 def main(argv=None):
@@ -68,18 +35,14 @@ def main(argv=None):
         brightness = 0
 
     try:
-        port = find_port(args.port)
-        with serial.Serial(port, baudrate=115200, timeout=1, write_timeout=1) as connection:
-            limit = identify(connection)
+        port = led_ring.find_port(args.port)
+        with led_ring.open_port(port) as connection:
+            limit = led_ring.identify(connection)
             if args.action == "identify":
                 print(f"{port}: LED ring protocol 1, maximum brightness {limit}%.")
                 return 0
-            if brightness > limit:
-                raise RuntimeError(f"The firmware limits brightness to {limit}%.")
-            response = request(connection, "SET {} {} {} {}".format(*color, brightness))
-            if response != "OK":
-                raise RuntimeError(f"The Trinkey did not acknowledge the update: {response}")
-    except (OSError, RuntimeError) as error:
+            led_ring.set_color(connection, color, brightness, limit)
+    except (OSError, led_ring.LedRingError) as error:
         print(f"LED ring: {error}", file=sys.stderr)
         return 1
 

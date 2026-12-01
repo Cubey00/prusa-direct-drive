@@ -36,6 +36,8 @@ before applying any color. If several Trinkeys are connected, list the ports
 with `python -m serial.tools.list_ports -v` and select the intended device
 with a command such as `python tools/led_ring_test.py --port COM5 identify`.
 On macOS, use the Trinkey's `/dev/cu.usbmodem…` name.
+Close Touch Path Programmer before using the bench tool. **Photo control**
+holds the USB data port while the app is open.
 
 The firmware reports a provisional 20% limit and rejects higher requests.
 Measure current on the intended USB port or hub before raising the limit in

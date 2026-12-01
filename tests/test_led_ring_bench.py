@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from pathprogrammer import led_ring
 from tools import led_ring_test
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -51,15 +52,15 @@ def usb_port(device, vid, pid):
 def bench(monkeypatch):
     pixels = Pixels()
     link = HostConnection(lambda command: FIRMWARE["handle_command"](command, pixels))
-    trinkey = usb_port("COM5", *led_ring_test.TRINKEY_USB_ID)
+    trinkey = usb_port("COM5", *led_ring.TRINKEY_USB_ID)
     printer = usb_port("COM3", 0x2C99, 1)
-    monkeypatch.setattr(led_ring_test.list_ports, "comports", lambda: [printer, trinkey])
+    monkeypatch.setattr(led_ring.list_ports, "comports", lambda: [printer, trinkey])
 
     def open_port(port, **_kwargs):
         assert port == trinkey.device
         return link
 
-    monkeypatch.setattr(led_ring_test.serial, "Serial", open_port)
+    monkeypatch.setattr(led_ring.serial, "Serial", open_port)
     return pixels, link
 
 
