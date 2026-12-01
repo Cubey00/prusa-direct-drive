@@ -10,7 +10,7 @@ MAX_COMMAND_BYTES = 32
 def handle_command(command, pixels):
     fields = command.split()
     if fields == [b"HELLO"]:
-        return "LED_RING 1 {}\n".format(MAX_BRIGHTNESS_PERCENT).encode()
+        return b"LED_RING 1 %d\n" % MAX_BRIGHTNESS_PERCENT
     if len(fields) != 5 or fields[0] != b"SET":
         return b"ERR expected HELLO or SET R G B brightness\n"
 
@@ -22,7 +22,7 @@ def handle_command(command, pixels):
     if max(red, green, blue) > 255:
         return b"ERR RGB channels must be 0 to 255\n"
     if brightness > MAX_BRIGHTNESS_PERCENT:
-        return "ERR brightness must be 0 to {}\n".format(MAX_BRIGHTNESS_PERCENT).encode()
+        return b"ERR brightness must be 0 to %d\n" % MAX_BRIGHTNESS_PERCENT
 
     pixels.brightness = brightness / 100
     pixels.fill((red, green, blue))
