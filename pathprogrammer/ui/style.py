@@ -1,5 +1,9 @@
 """Look of the path programmer: one stylesheet, plus the colours of the main action buttons."""
 
+from html import escape
+
+from PySide6.QtWidgets import QDialog, QDialogButtonBox, QPushButton, QTextBrowser, QVBoxLayout
+
 ACCENT = "#2563eb"          # blue: calibration
 ACCENT_DARK = "#1d4ed8"
 GO = "#16a34a"              # green: print
@@ -17,6 +21,33 @@ def action_button(button, color, dark):
         f"QPushButton:hover {{ background: {dark}; }}"
         f"QPushButton:pressed {{ background: {dark}; padding-top: 9px; }}"
         "QPushButton:disabled { background: #cbd5e1; color: #f8fafc; }")
+
+
+def input_guide_button(parent, title, fields):
+    """Use each field's explanation for hover help, screen readers and a keyboard-accessible guide."""
+    for _, widget, explanation in fields:
+        widget.setToolTip(explanation)
+        widget.setAccessibleDescription(explanation)
+
+    def show_guide():
+        dialog = QDialog(parent)
+        dialog.setWindowTitle(title)
+        body = QTextBrowser()
+        body.setHtml("".join(f"<p><b>{escape(name)}</b><br>{escape(explanation)}</p>"
+                             for name, _, explanation in fields))
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
+        buttons.rejected.connect(dialog.reject)
+        layout = QVBoxLayout(dialog)
+        layout.addWidget(body)
+        layout.addWidget(buttons)
+        dialog.resize(510, 480)
+        dialog.exec()
+        dialog.deleteLater()
+
+    button = QPushButton("Input guide…", parent)
+    button.setAutoDefault(False)
+    button.clicked.connect(show_guide)
+    return button
 
 
 APP_STYLESHEET = """

@@ -9,6 +9,19 @@ from pathprogrammer.ui.plates_panel import PlatesPanel
 from slicing import pipeline
 
 
+def test_mnist_import_shows_size_for_the_selected_scale(qtbot):
+    dialog = plates_panel.MnistImportDialog(active_diameter=24)
+    qtbot.addWidget(dialog)
+
+    assert "12 mm diameter" in dialog.scale_note.text()
+    dialog.fraction.setValue(0.25)
+    assert "6 mm diameter" in dialog.scale_note.text()
+    dialog.mode.setCurrentIndex(dialog.mode.findData("grid"))
+    assert "48 mm in XY" in dialog.scale_note.text()
+    dialog.multiple.setValue(1.5)
+    assert "36 mm in XY" in dialog.scale_note.text()
+
+
 @pytest.fixture
 def panel(qtbot, tmp_path, monkeypatch):
     monkeypatch.setattr(plates_panel, "TESTSET_DIR", tmp_path / "testset")
