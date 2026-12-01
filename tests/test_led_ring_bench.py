@@ -67,12 +67,12 @@ def bench(monkeypatch):
 def test_identify_set_and_off_use_the_same_protocol_on_both_sides(bench, capsys):
     pixels, link = bench
     assert led_ring_test.main(["identify"]) == 0
-    assert "maximum brightness 20%" in capsys.readouterr().out
-    assert led_ring_test.main(["--port", "com5", "set", "255", "180", "100", "20"]) == 0
+    assert "maximum brightness 75%" in capsys.readouterr().out
+    assert led_ring_test.main(["--port", "com5", "set", "255", "180", "100", "75"]) == 0
     assert led_ring_test.main(["off"]) == 0
-    assert link.sent == [b"HELLO\n", b"HELLO\n", b"SET 255 180 100 20\n",
+    assert link.sent == [b"HELLO\n", b"HELLO\n", b"SET 255 180 100 75\n",
                          b"HELLO\n", b"SET 0 0 0 0\n"]
-    assert pixels.frames == [(0.2, ((255, 180, 100),) * 8), (0.0, ((0, 0, 0),) * 8)]
+    assert pixels.frames == [(0.75, ((255, 180, 100),) * 8), (0.0, ((0, 0, 0),) * 8)]
 
 
 def test_firmware_starts_the_external_ring_off(monkeypatch):
@@ -100,7 +100,7 @@ def test_firmware_starts_the_external_ring_off(monkeypatch):
 @pytest.mark.parametrize("command", [
     b"SET 256 0 0 10",
     b"SET -1 0 0 10",
-    b"SET 0 0 0 21",
+    b"SET 0 0 0 76",
     b"SET 0 0 0",
     b"SET 0 0 2.5 10",
     b"SET 0 0 0 10 EXTRA",
@@ -144,16 +144,16 @@ def test_firmware_assembles_partial_lines_and_recovers_after_an_oversized_line()
     pixels = Pixels()
     with pytest.raises(EndOfInput):
         FIRMWARE["serve"](port, pixels)
-    assert replies == [b"LED_RING 1 20\n", b"ERR command too long\n", b"OK\n"]
+    assert replies == [b"LED_RING 1 75\n", b"ERR command too long\n", b"OK\n"]
     assert pixels.frames == [(0.05, ((0, 0, 255),) * 8)]
 
 
 def test_host_respects_the_reported_limit(bench, capsys):
     pixels, link = bench
-    assert led_ring_test.main(["set", "255", "255", "255", "21"]) == 1
+    assert led_ring_test.main(["set", "255", "255", "255", "76"]) == 1
     assert link.sent == [b"HELLO\n"]
     assert pixels.frames == []
-    assert "limits brightness to 20%" in capsys.readouterr().err
+    assert "limits brightness to 75%" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("reply", [b"", b"LED_RING 1 20", b"LED_RING 2 20\n", b"ok\n"])

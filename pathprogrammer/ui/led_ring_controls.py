@@ -4,10 +4,11 @@ import os
 
 from PySide6.QtCore import QObject, QThread, QTimer, Qt, Signal, Slot
 from PySide6.QtGui import QColor, QIcon, QPixmap
-from PySide6.QtWidgets import (QColorDialog, QHBoxLayout, QLabel, QPushButton, QSpinBox,
+from PySide6.QtWidgets import (QDialog, QHBoxLayout, QLabel, QPushButton, QSpinBox,
                                QVBoxLayout, QWidget)
 
 from .. import led_ring
+from .rgb_color_dialog import RgbColorDialog
 
 POLL_MS = 3000
 DISABLE_ENV = "PRINTERPROJECT_NO_LED_RING"
@@ -167,11 +168,12 @@ class LedRingControls(QWidget):
         self.color_btn.setText(self.color.name().upper())
 
     def _choose_color(self):
-        selected = QColorDialog.getColor(self.color, self, "LED ring color")
-        if selected.isValid():
-            self.color = selected
-            self.settings.setValue("led_ring/color", selected.name())
+        dialog = RgbColorDialog(self.color, self)
+        if dialog.exec() == QDialog.Accepted:
+            self.color = dialog.selected_color()
+            self.settings.setValue("led_ring/color", self.color.name())
             self._show_color()
+        dialog.deleteLater()
 
     def _save_brightness(self, value):
         self.settings.setValue("led_ring/brightness", value)

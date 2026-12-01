@@ -39,7 +39,10 @@ On macOS, use the Trinkey's `/dev/cu.usbmodem…` name.
 Close Touch Path Programmer before using the bench tool. **Photo control**
 holds the USB data port while the app is open.
 
-The firmware reports a provisional 20% limit and rejects higher requests.
-Measure current on the intended USB port or hub before raising the limit in
-`code.py`. Unplug and reconnect the Trinkey to check that it starts off
-again. Repeat the test with the printer connected to verify port selection.
+The firmware reports a 75% limit for this eight-LED ring on a USB port or
+powered hub with at least 500 mA available. At 75% white, budget about 360 mA
+for the ring, plus power for the Trinkey. [NeoPixel power guide](https://learn.adafruit.com/adafruit-neopixel-uberguide/powering-neopixels)
+To update an installation that still reports 20%, close the app and copy the new
+`code.py` to `CIRCUITPY`, then rerun `identify` to check the reported limit.
+Unplug and reconnect the Trinkey to check that it starts off again. Repeat
+the test with the printer connected to verify port selection.

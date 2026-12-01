@@ -3,7 +3,7 @@
 import time
 
 PIXEL_COUNT = 8
-MAX_BRIGHTNESS_PERCENT = 20  # Initial bench limit, pending a current measurement.
+MAX_BRIGHTNESS_PERCENT = 75  # Eight pixels at 75% white budget about 360 mA on a 500 mA USB port.
 MAX_COMMAND_BYTES = 32
 
 
