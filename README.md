@@ -151,16 +151,31 @@ What the slicing adds on top of Prusa's profile (because of the spacer blocks an
 
 Install the optional importer packages in the app's Python environment with
 `python -m pip install datasets manifold3d`. In **Print plates**, click **MNIST 3D…**. The
-importer defaults to the pinned `printed_test` split. For a pilot, enter a sample limit or a
-comma-separated list of upstream sample IDs. Use **Small** for centered and random-offset
-runs, or **Large** for grid scans with one digit per plate. Keep the same IDs and printed
-height when comparing scales. The default active sensor diameter is 22 mm. Set
-`active_diameter` in `[sensor]` in `machine_settings.toml` to match the fitted sensor before
-importing plates.
+importer defaults to the pinned `printed_test` split of 100 previously printed digits. Use
+**Input guide…** for details on each option. For a pilot, enter a sample limit to take the first
+entries in the split, or enter comma-separated upstream IDs such as `712, 2202` and leave the
+limit at **Full split**. Reuse the dataset revision and IDs to prepare the same digits again.
+
+**Small** plates support both centered and random-offset runs. A small diameter fraction of
+0.5 with a 22 mm active sensor fits the whole digit inside an 11 mm circle. **Large** plates
+hold one digit for a grid scan. A multiple of 2 gives the digit a longest XY side of 44 mm with
+that sensor. The import dialog shows the size for the current inputs. Keep the same printed
+height when comparing scales. Set `active_diameter` in `[sensor]` in `machine_settings.toml`
+to match the fitted sensor before importing plates.
 
 After printing, calibrate **All 3 cones** on the benchmark plate. In **Measure → Tactile
-MNIST**, choose the protocol and use **Preview touch plan…** to check the locations, bed
-clearance and, for a grid, coverage. Start acquisition with **Do whole measuring procedure**.
+MNIST**, choose the protocol and open **Input guide…** for details on measurement settings.
+Centered takes one touch per digit. Random offsets take the requested number per digit and
+reuse the same plan with the same seed, plate and settings. Grid rows run along bed Y and
+columns run along X. **Preview touch plan…** shows the locations, clearance and grid coverage.
+
+The requested stroke is **Down per step** multiplied by **Steps**. The first-contact bed
+clearance reserves at least 1 mm for stroke, plus **Bed clearance margin** and **Z uncertainty**.
+For example, ten 0.1 mm steps with a 0.5 mm margin and 0.3 mm Z uncertainty require at least
+1.8 mm at first contact. The planner also checks the housing and nearby parts. **XY uncertainty**
+allows for lateral positioning error. The benchmark uses **Slow speed** for the entire contact
+search. Start acquisition with **Do whole measuring procedure**.
+
 `procedure.json` records the dataset revision, sample IDs, scales, positions and outcomes. Grid
 runs also write `grid-contact.png` with photos at zero indentation and markers for empty and
 missed cells. Use the same preview controls to verify the clearance settings for the hardware

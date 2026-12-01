@@ -4,7 +4,7 @@ from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox
 
 from .. import measure, tactile_mnist
 from ..measure import HOVER_TEXT
-from .style import action_button
+from .style import action_button, input_guide_button
 
 INDIGO, INDIGO_DARK = "#4f46e5", "#4338ca"
 GREEN, GREEN_DARK = "#16a34a", "#15803d"
@@ -27,7 +27,8 @@ class MeasureBox(QGroupBox):
         self.max_force.setSuffix(" g")
         self.max_force.setValue(300.0)
         self.max_force.setMinimumHeight(self.max_force.sizeHint().height())
-        self.max_force.setToolTip("Maximum load cell force: a step stops here and the procedure ends")
+        self.max_force.setToolTip("The load-cell force limit in grams. Reaching it ends this touch early. "
+                                  "The procedure continues to the next location.")
         self.step_mm = QDoubleSpinBox()
         self.step_mm.setRange(0.01, 1.0)
         self.step_mm.setDecimals(2)
@@ -35,12 +36,12 @@ class MeasureBox(QGroupBox):
         self.step_mm.setSuffix(" mm")
         self.step_mm.setValue(0.1)
         self.step_mm.setMinimumHeight(self.step_mm.sizeHint().height())
-        self.step_mm.setToolTip("How far the sensor presses deeper per step")
+        self.step_mm.setToolTip("How far the sensor presses deeper per step. Multiply by Steps for the requested stroke.")
         self.n_steps = QSpinBox()
         self.n_steps.setRange(1, 200)
         self.n_steps.setValue(10)
         self.n_steps.setMinimumHeight(self.n_steps.sizeHint().height())
-        self.n_steps.setToolTip("Number of steps after the first touch (one photo per step)")
+        self.n_steps.setToolTip("Number of indentation steps after the first-contact photo. Each completed step adds a photo.")
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
         form.addRow("Max force", self.max_force)
@@ -62,16 +63,17 @@ class MeasureBox(QGroupBox):
             w.setMinimumHeight(w.sizeHint().height())      # never squashed flat
             return w
         self.hover_mm = spin(1.0, 20.0, measure.HOVER_MM, 1, 0.5, " mm",
-                             "How far above the top of a part the sensor stops before touching it. Less "
-                             "is faster; leave room in case the part is a little higher than expected.")
+                             "How far above the expected contact surface the sensor stops before searching for "
+                             "contact. A higher hover allows more room and takes longer to approach.")
         self.fast_speed = spin(0.2, 5.0, measure.FAST_SPEED, 1, 0.5, " mm/s",
-                               "Speed of the first part of the approach, where nothing can be in the way "
-                               "(it only stops at 100 g there)")
+                               "Speed of the initial approach for ordinary plates. Tactile MNIST uses Slow speed "
+                               "for the entire contact search.")
         self.slow_zone = spin(0.5, 10.0, measure.CREEP_SAFE_MM, 1, 0.5, " mm",
-                              "The last part of the approach, gone slowly with the sensitive contact "
-                              "detection (the part may lie this much higher than expected)")
+                              "Distance reserved for sensitive contact detection on ordinary plates. The entire "
+                              "Tactile MNIST contact search uses sensitive detection.")
         self.slow_speed = spin(0.02, 0.5, measure.SLOW_SPEED, 2, 0.05, " mm/s",
-                               "Speed of that last part: slower stops sooner after the contact")
+                               "Contact-search speed in millimeters per second. It applies to the whole search "
+                               "in Tactile MNIST. Lower speeds give the load cell more time to detect contact.")
         approach = QFormLayout()
         approach.setContentsMargins(0, 0, 0, 0)
         approach.addRow("Hover height", self.hover_mm)
@@ -114,17 +116,46 @@ class MeasureBox(QGroupBox):
         for w in (self.grid_rows, self.grid_columns):
             w.setRange(1, 20)
             w.setValue(4)
-        self.bed_margin = spin(0.01, 20.0, 0.5, 2, 0.1, " mm", "Clearance to retain above the bed")
-        self.z_uncertainty = spin(0.01, 10.0, 0.3, 2, 0.1, " mm", "Bed calibration and print-height uncertainty")
-        self.xy_uncertainty = spin(0.01, 10.0, 0.3, 2, 0.1, " mm", "XY positioning uncertainty")
+        self.bed_margin = spin(0.01, 20.0, 0.5, 2, 0.1, " mm", "Extra space to keep above the bed after the "
+                               "full stroke. The first-contact check reserves at least 1 mm for stroke plus this "
+                               "margin and Z uncertainty.")
+        self.z_uncertainty = spin(0.01, 10.0, 0.3, 2, 0.1, " mm", "Allowance for errors in the bed calibration "
+                                  "and printed height. A larger allowance can make low contact locations fail preflight.")
+        self.xy_uncertainty = spin(0.01, 10.0, 0.3, 2, 0.1, " mm", "Allowance for lateral positioning error. "
+                                   "Larger values narrow random offsets and make overlap and collision checks more conservative.")
         self.preview_btn = QPushButton("Preview touch plan…")
-        for label, w in (("Protocol", self.protocol), ("Random touch count", self.random_count),
-                         ("Random seed", self.random_seed), ("Grid rows", self.grid_rows),
-                         ("Grid columns", self.grid_columns), ("Bed clearance margin", self.bed_margin),
-                         ("Z uncertainty", self.z_uncertainty), ("XY uncertainty", self.xy_uncertainty)):
-            controls.addRow(label, w)
+        fields = (
+            ("Protocol", self.protocol, "Centered takes one touch at each small digit's center. With Random offsets, "
+             "the sensor takes several touches around each small digit. Grid scan places touches in a regular pattern across "
+             "one large digit and keeps cells without digit overlap marked as empty."),
+            ("Random touch count", self.random_count, "Requested number of valid touch locations per digit. "
+             "Preflight reports if it cannot find that many."),
+            ("Random seed", self.random_seed, "Reuse the seed, plate and settings to reproduce the same offset "
+             "plan. Change the seed for a different set of offsets."),
+            ("Grid rows", self.grid_rows, "Number of rows from the front to the back of the bed, along Y. "
+             "More rows reduce the distance between row centers."),
+            ("Grid columns", self.grid_columns, "Number of columns from left to right, along X. "
+             "More columns reduce the distance between column centers."),
+            ("Bed clearance margin", self.bed_margin, self.bed_margin.toolTip()),
+            ("Z uncertainty", self.z_uncertainty, self.z_uncertainty.toolTip()),
+            ("XY uncertainty", self.xy_uncertainty, self.xy_uncertainty.toolTip()),
+        )
+        for label, widget, explanation in fields:
+            controls.addRow(label, widget)
+            controls.labelForField(widget).setToolTip(explanation)
+        self.stroke_note = QLabel(wordWrap=True)
+        controls.addRow(self.stroke_note)
+        procedure_fields = tuple((label, w, w.toolTip()) for label, w in (
+            ("Max force", self.max_force), ("Down per step", self.step_mm), ("Steps", self.n_steps),
+            ("Hover height", self.hover_mm), ("Fast approach", self.fast_speed),
+            ("Slow last part", self.slow_zone), ("Slow speed", self.slow_speed),
+        ))
+        controls.addRow(input_guide_button(self, "Tactile MNIST measurement inputs", fields + procedure_fields))
         controls.addRow(self.preview_btn)
         self.protocol.currentIndexChanged.connect(self._protocol_controls)
+        for w in (self.step_mm, self.n_steps, self.bed_margin, self.z_uncertainty):
+            w.valueChanged.connect(self._update_stroke_note)
+        self._update_stroke_note()
         self.benchmark.hide()
         lay = QVBoxLayout(self)
         lay.addLayout(proc_row)
@@ -153,6 +184,12 @@ class MeasureBox(QGroupBox):
             w.setEnabled(protocol == "random")
         for w in (self.grid_rows, self.grid_columns):
             w.setEnabled(protocol == "grid")
+
+    def _update_stroke_note(self):
+        acq = self.acquisition()
+        clearance = acq.required_mm + acq.uncertainty_mm
+        self.stroke_note.setText(f"Requested stroke is {acq.stroke_mm:g} mm. Minimum bed clearance at first "
+                                 f"contact is {clearance:g} mm, including Z uncertainty.")
 
     def acquisition(self):
         return tactile_mnist.Acquisition(

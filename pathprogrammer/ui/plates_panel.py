@@ -22,6 +22,7 @@ from slicing.slicer import SlicerError, open_in_viewer
 from slicing.testset import MINI_PARTS, write_mini_testset, write_testset
 
 from .collapsible import CollapsibleBox
+from .style import input_guide_button
 
 TESTSET_DIR = PROJECT_DIR / "testset"
 MINI_TESTSET_DIR = PROJECT_DIR / "testset_mini"
@@ -61,6 +62,7 @@ class MnistImportDialog(QDialog):
         self.split = QComboBox()
         self.split.addItems(mnist3d.SPLITS)
         self.revision = QLineEdit(mnist3d.REVISION)
+        self.revision.setMinimumWidth(self.revision.fontMetrics().horizontalAdvance(mnist3d.REVISION) + 24)
         self.ids = QLineEdit()
         self.ids.setPlaceholderText("All IDs, or a comma-separated list")
         self.limit = QSpinBox()
@@ -79,16 +81,40 @@ class MnistImportDialog(QDialog):
         self.height.setRange(0.1, slicing_config.MAX_HEIGHT)
         self.height.setValue(3.0)
         self.height.setSuffix(" mm")
-        form.addRow("Split", self.split)
-        form.addRow("Dataset revision", self.revision)
-        form.addRow("Sample IDs", self.ids)
-        form.addRow("Sample limit", self.limit)
-        form.addRow("Print scale", self.mode)
-        form.addRow("Small diameter fraction", self.fraction)
-        form.addRow("Grid sample longest side multiple", self.multiple)
-        form.addRow("Printed height above bed", self.height)
-        form.addRow("Active sensor diameter", QLabel(f"{active_diameter:g} mm"))
+        diameter = QLabel(f"{active_diameter:g} mm")
+        fields = (
+            ("Split", self.split, "Choose an upstream collection. The default printed_test contains 100 digits "
+             "that were printed for the original tactile dataset. printed_train contains the other previously "
+             "printed digits. train, test and holdout are the upstream mesh splits."),
+            ("Dataset revision", self.revision, "A 40-character Hugging Face dataset commit. Keep the supplied "
+             "revision for repeat runs, or enter another commit to pin the import to that version."),
+            ("Sample IDs", self.ids, "Enter comma-separated upstream IDs, such as 712, 2202 from printed_test. "
+             "Keep Sample limit at Full split when selecting IDs."),
+            ("Sample limit", self.limit, "Leave Sample IDs blank to use this option. Full split processes every "
+             "row. A positive limit processes the first entries in upstream order, including any rejected meshes."),
+            ("Print scale", self.mode, "Small plates support centered and random-offset touches on the same "
+             "digits. Large plates hold one digit each for grid scanning. Keep the same IDs and printed height "
+             "when comparing the two scales."),
+            ("Small diameter fraction", self.fraction, "The whole digit fits inside a circle centered on the sample. "
+             "Its diameter is the active sensor diameter multiplied by this fraction. The digit also needs to fit "
+             "the 15 × 15 mm print footprint at the default plate pitch."),
+            ("Grid sample longest side multiple", self.multiple, "The digit's longest XY side is the active "
+             "sensor diameter multiplied by this value. The other XY side scales proportionally. The digit "
+             "must still fit the printer's usable area."),
+            ("Printed height above bed", self.height, "The tallest point of the digit in millimeters above the bed. "
+             "Height scales independently of width. Preview the touch plan to check the available indentation."),
+            ("Active sensor diameter", diameter, "The width of the circular sensing area. This value comes from "
+             "[sensor] active_diameter in machine_settings.toml. Reimport plates after changing it."),
+        )
+        for label, widget, explanation in fields:
+            form.addRow(label, widget)
+            form.labelForField(widget).setToolTip(explanation)
+        self.scale_note = QLabel(wordWrap=True)
+        form.addRow(self.scale_note)
+        form.addRow(input_guide_button(self, "MNIST 3D import inputs", fields))
         self.mode.currentIndexChanged.connect(self._update_scale)
+        self.fraction.valueChanged.connect(self._update_scale)
+        self.multiple.valueChanged.connect(self._update_scale)
         self._update_scale()
         buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
         buttons.accepted.connect(self.accept)
@@ -99,6 +125,12 @@ class MnistImportDialog(QDialog):
         small = self.mode.currentData() == "small"
         self.fraction.setEnabled(small)
         self.multiple.setEnabled(not small)
+        if small:
+            diameter = self.active_diameter * self.fraction.value()
+            self.scale_note.setText(f"The digit fits inside a {diameter:g} mm diameter circle.")
+        else:
+            longest = self.active_diameter * self.multiple.value()
+            self.scale_note.setText(f"The longest side of the digit is {longest:g} mm in XY.")
 
     def accept(self):
         try:
