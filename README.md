@@ -35,7 +35,7 @@ troubleshooting. Deeper background is in the [`docs/`](docs) folder (linked wher
 | Prusa **Core One** with the **team firmware** | Separate repository `Cubey00/prusa-direct-drive-firmware` (6.10.x). It contains the immediate M410 stop and the travel limits of the spacer blocks. Standard Prusa firmware does **not** work for moving, calibrating and touching. |
 | Spacer blocks on the rail ends | They stop the head early: the nozzle reaches X −2..201 and Y 42..221. The software keeps everything inside that. |
 | Tactile sensor on the head bracket | Mounted after printing, taken off before printing. |
-| IDS camera (USB 3) + 5 V LED lighting | The lighting is switched on by hand; the software does not control it. |
+| IDS camera (USB 3) + 5 V LED lighting | Switch the lighting on by hand for app workflows. For a Pixel Trinkey and WS2812B ring, see the [standalone lighting bench test](firmware/pixel_trinkey/README.md). |
 | A Windows laptop (macOS also works, see [docs/macos-setup.md](docs/macos-setup.md)) | |
 | A **USB cable** printer → laptop | Moving, calibrating and touching go over USB. |
 | A **network cable** printer → laptop | Printing (PrusaLink) and the force data go over Ethernet. The TU wall sockets do **not** work. |
