@@ -480,3 +480,21 @@ def test_xy_mapping_and_safety_checks_are_not_folded_away(window):
     panel.simulate.setChecked(False)
     assert not panel.check_group.isHidden() and not panel.xy_controls.isHidden()
     assert all(panel.check_group.isAncestorOf(box) for box in panel.checks.values())
+
+
+def test_safety_checks_come_first_and_sections_are_numbered_as_shown(window):
+    panel = window.focusfield
+    layout = panel.setup.layout()
+    order = [layout.indexOf(w) for w in (panel.simulate.parentWidget(), panel.check_group,
+                                          panel.plan_group, panel.chart_group)]
+    assert order == sorted(order) and -1 not in order
+    titles = lambda: [g.title() for g in (panel.check_group, panel.plan_group, panel.chart_group,
+                                          panel.chart_check_group, panel.review_group) if not g.isHidden()]
+    assert [t.split(".")[0] for t in titles()] == ["1", "2", "3", "4"]   # simulation: no checks
+    assert titles()[0] == "1. Set the measurement distance"
+    panel.simulate.setChecked(False)
+    assert titles()[0] == "1. Physical fixture and safety checks"
+    assert titles()[-1].startswith("5. Review the scan")
+    panel.dry_run.setChecked(True)
+    assert [t.split(" ·")[0] for t in titles()] == [
+        "1. Physical fixture and safety checks", "2. Set the measurement distance", "3. Review the scan"]

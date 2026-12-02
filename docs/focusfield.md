@@ -21,18 +21,23 @@ python -m pathprogrammer
 ```
 
 Select **Focus-Field MTF**. The page opens in **Measurement** with **Use simulation**
-enabled. Turn off simulation when you're ready to use the real camera and printer.
+enabled at the top, under **Camera and printer**. Turn off simulation when you're ready to
+use the real camera and printer. The steps are numbered in the order you do them and only
+the ones that apply are shown: on real hardware **Physical fixture and safety checks**
+comes first, before the distance; in simulation it is hidden and the distance is step 1;
+a motion-only dry run hides the chart steps.
 
-1. Set the working distance, sweep half-span and step. The app fits whole steps on both
+1. On real hardware, work through **Physical fixture and safety checks**: record the measured WD reference and tick each check that holds.
+2. Set the working distance, sweep half-span and step. The app fits whole steps on both
    sides of the working distance, within the requested span. For independent endpoints,
    use **Advanced scan settings → Use manual scan bounds**. The page warns if the
    selected grid misses the working distance.
-2. For real hardware, generate both targets for the visible field or select the
+3. For real hardware, generate both targets for the visible field or select the
    layout that matches your existing print. Simulation can use the bundled layout.
-3. Use **Check chart** to capture a frame and check that the chart field and all four
+4. Use **Check chart** to capture a frame and check that the chart field and all four
    markers fit. The same step shows the loaded lens calibration or suggests the
    checkerboard test and provides instructions.
-4. Review the range, positions, frame count and disk space. **Run scan** starts a
+5. Review the range, positions, frame count and disk space. **Run scan** starts a
    simulated scan. **Review scan…** on real hardware asks for approval after the
    physical fixture and safety checks. A completed analysis is available under
    **Results**. **STOP** stays available while the worker is active. On real hardware the

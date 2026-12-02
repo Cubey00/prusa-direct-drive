@@ -371,8 +371,9 @@ the printer). Each run gets its own folder in the **Runs folder** (`runs/` by de
 
 Measures how sharp the camera image is across the field while the bed moves the target through
 focus (apparent best-focus surface and system SFR/MTF). It works fully in **simulation** first.
-For real hardware: generate and print the chart, check it with **Check chart**, tick the physical
-safety checks, then **Run scan**; results are under **Results**. The same analysis runs without the
+For real hardware the steps are numbered top to bottom: the physical fixture and safety checks
+first, then the measurement distance, generate and print the chart, check it with **Check chart**,
+then **Run scan**; results are under **Results**. The same analysis runs without the
 GUI: `python -m focusfield simulate --quick`, `python -m focusfield analyze <run folder>`.
 Chart: `python generate_focus_chart.py --output focus_field_chart.svg --field-width 60 --field-height 45`.
 Read [docs/focusfield.md](docs/focusfield.md) before using it on hardware.
