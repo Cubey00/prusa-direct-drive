@@ -112,6 +112,11 @@ class Camera:
     mm_per_px: float
     centre_px: tuple
     measured: bool
+    # Set by the automatic calibration: image px per mm of head move [[du/dx, du/dy], [dv/dx, dv/dy]]
+    # (autocal.orientation turns it into rotation / mirroring / scale), () = not measured yet.
+    px_per_mm_head: tuple = ()
+    orientation_measured_at: str = ""     # when that automatic calibration ran
+    orientation_source: str = ""          # its folder (autocal.json and photos)
 
 
 @dataclass(frozen=True)
@@ -282,6 +287,12 @@ def _get(data, section, key, kind, where):
                 or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in value)):
             raise SettingsError(f"{where}: [{section}] {key} must be [] or [x, y, z], got {value!r}")
         return tuple(float(v) for v in value)
+    if kind == "matrix_or_empty":
+        if (not isinstance(value, list) or len(value) not in (0, 2)
+                or any(not isinstance(r, list) or len(r) != 2 for r in value)
+                or any(isinstance(v, bool) or not isinstance(v, (int, float)) for r in value for v in r)):
+            raise SettingsError(f"{where}: [{section}] {key} must be [] or [[a, b], [c, d]], got {value!r}")
+        return tuple((float(r[0]), float(r[1])) for r in value)
     if kind == "pair":
         if (not isinstance(value, list) or len(value) != 2
                 or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in value)):
@@ -397,6 +408,10 @@ def _check(s, where):
         fail("[camera] mm_per_px cannot be negative")
     if s.camera.measured and s.camera.mm_per_px == 0:
         fail("[camera] measured = true needs mm_per_px")
+    jm = s.camera.px_per_mm_head
+    if jm and not (all(math.isfinite(v) for r in jm for v in r)
+                   and abs(jm[0][0] * jm[1][1] - jm[0][1] * jm[1][0]) > 1e-6):
+        fail("[camera] px_per_mm_head must be finite and not singular (or [] when not measured)")
     op = s.focusfield
     numeric = (op.safe_z_min_mm, op.safe_z_max_mm, op.reference_z_mm, op.reference_wd_mm,
                op.minimum_wd_mm, op.wd_uncertainty_mm, op.position_tolerance_mm, op.z_speed_mm_s)
@@ -441,7 +456,11 @@ def parse(data, where="settings"):
                       offset_z=float, measured=bool, housing_diameter=float, polymer_protrusion=float,
                       hover_clearance=float,
                       **({"active_diameter": float} if "active_diameter" in data.get("sensor", {}) else {})),
-        camera=_build(Camera, data, "camera", where, mm_per_px=float, centre_px="pair", measured=bool),
+        camera=_build(Camera, data, "camera", where, mm_per_px=float, centre_px="pair", measured=bool,
+                      **{k: kind for k, kind in (("px_per_mm_head", "matrix_or_empty"),
+                                                 ("orientation_measured_at", str),
+                                                 ("orientation_source", str))
+                         if k in data.get("camera", {})}),
         forces=_build(Forces, data, "forces", where, contact_g=float, max_force_g=float,
                       guard_trip_g=float, guard_release_g=float, jog_stop_g=float,
                       guard_drop_mm=float, contact_rise_g=float, contact_rise_s=float,
@@ -483,7 +502,11 @@ def save_values(section, values, path=None, dry_run=False):
                 import json
                 text = json.dumps(value, ensure_ascii=False)
             elif isinstance(value, (list, tuple)):
-                text = "[" + ", ".join(f"{float(v):.3f}" for v in value) + "]"
+                def fmt(v):
+                    if isinstance(v, (list, tuple)):
+                        return "[" + ", ".join(fmt(x) for x in v) + "]"
+                    return f"{float(v):.3f}"
+                text = fmt(value)
             else:
                 text = repr(float(value))
             lines[i] = f"{m.group(1)}{m.group(2)}{m.group(3)}{text}{m.group(5) or ''}{m.group(7) or ''}"

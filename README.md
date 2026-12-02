@@ -324,6 +324,11 @@ sensor window), one overview per touch (`calibration cone N, try K.png`: before,
 difference and the points, with a legend) and `autocal.json` go into
 `photos/autocal_<date_time>/`. STOP stops it at once.
 
+The measured camera orientation is also saved in `machine_settings.toml` (`[camera]
+px_per_mm_head`, with when and in which folder it was measured), and every later measuring
+procedure copies it into its `procedure.json` (see 5.4). The manual calibration does not measure
+it: run the automatic calibration again after turning or refitting the camera.
+
 ### 5.4 Measure
 
 The **Measure** box (right column):
@@ -359,6 +364,11 @@ Each run gets **one folder**: `photos/<date_start time>/` (e.g. `photos/2026-11-
 - `procedure.json`: the settings, the result per part, and per photo the file, time, point,
   object, step, indentation, force, head X/Y/Z, contact Z and the part's bed position. It is
   rewritten after every photo, so it is complete even when a run stops halfway.
+  `camera_orientation` says how the photos lie on the bed, from the last automatic calibration:
+  `rotation_deg` (counter-clockwise on screen; 0 = bed +X to the right and +Y up, seen from
+  above), `mirrored`, the directions of bed +X and +Y in the image, mm per pixel (overall and per
+  bed axis), the 2×2 matrices it comes from, and `measured_at` / `source`. `"measured": false`
+  means no automatic calibration has measured it yet.
 
 **How the touch is detected**: the load cell drifts, so contact is a quick **rise** of the force
 (10 g above its level of 1–2 s earlier) that **lasts 0.2 s**; after stopping, the force is checked
@@ -450,7 +460,7 @@ starts; a wrong value gives a clear error with section and key. Change values he
 | `[sensor]` | Nozzle → sensor offset (measured by the calibration), hover clearance, size. |
 | `[forces]` | Contact detection, force limits (a touch aborts above 1100 g), force guard (trip 1200 g, drop ≤ 30 mm). |
 | `[calibration]` | Tolerances and the saved cone positions (`cone_F1..F3`). |
-| `[camera]`, `[focusfield]` | Camera scale and Focus-Field defaults. |
+| `[camera]`, `[focusfield]` | Camera scale and orientation (written by the automatic calibration) and Focus-Field defaults. |
 
 A calibration writes the new cone position and offset into this file. Commit it if your team
 should use it too; a `git pull` can bring in someone else's calibration.

@@ -102,6 +102,22 @@ def test_whole_procedure_measures_every_part_into_one_folder(run, qtbot):
     assert data["photos"][0]["object"] != data["photos"][3]["object"]
     assert data["photos"][2]["head_z"] == pytest.approx(93.0)
     assert (folder / "measurements.csv").read_text().count("\n") == 7            # header + 6 photos
+    assert data["camera_orientation"]["measured"] is False      # no Automatic calibration yet
+
+
+def test_procedure_records_the_camera_orientation(run, qtbot):
+    import machine_settings
+    machine_settings.save_values("camera", {"px_per_mm_head": [[-50.0, 0.0], [0.0, 50.0]],
+                                            "orientation_measured_at": "2026-12-02T09:00:00",
+                                            "orientation_source": "autocal_2026-12-02_09-00-00"})
+    w = run
+    start(w, steps=1)
+    reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
+    folder = save_photo(w, qtbot, 1).parent
+    o = json.loads((folder / "procedure.json").read_text())["camera_orientation"]
+    assert o["measured"] is True and o["source"] == "autocal_2026-12-02_09-00-00"
+    assert o["rotation_deg"] == pytest.approx(0.0) and o["mirrored"] is False
+    assert o["px_per_mm_head_move"] == [[-50.0, 0.0], [0.0, 50.0]]
 
 
 def test_max_force_ends_that_part_and_goes_on(run, qtbot):

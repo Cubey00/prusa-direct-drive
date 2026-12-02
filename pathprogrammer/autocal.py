@@ -176,6 +176,39 @@ def mm_per_px(j):
     return float(1.0 / np.sqrt(abs(np.linalg.det(j))))
 
 
+def orientation(j):
+    """How the camera image lies on the bed, from J (image px per mm of HEAD move), as a dict for
+    the run records. Something fixed on the bed moves the other way in the image when the head
+    moves, so bed -> image is -J. Angles are on screen (image x to the right, y down),
+    counter-clockwise from the image's x axis, in degrees. Unturned and seen from above, bed +X
+    points right (0°) and bed +Y (to the back) up (90°): rotation 0, not mirrored. Mirrored means
+    the image shows the bed as seen from below (det of -J > 0)."""
+    j = np.asarray(j, dtype=float)
+    a = -j
+
+    def angle(col):
+        return float(np.degrees(np.arctan2(-a[1, col], a[0, col])))
+    mirrored = bool(np.linalg.det(a) > 0)
+    ax, ay = angle(0), angle(1)
+    ay_as_x = np.radians(ay + (90.0 if mirrored else -90.0))      # where +X would be, from +Y
+    rot = np.degrees(np.arctan2(np.sin(np.radians(ax)) + np.sin(ay_as_x),
+                                np.cos(np.radians(ax)) + np.cos(ay_as_x)))
+    return {
+        "px_per_mm_head_move": np.round(j, 4).tolist(),
+        "bed_to_image_px_per_mm": np.round(a, 4).tolist(),
+        "mm_per_px": round(mm_per_px(j), 6),
+        "mm_per_px_bed_x": round(float(1.0 / np.hypot(*a[:, 0])), 6),
+        "mm_per_px_bed_y": round(float(1.0 / np.hypot(*a[:, 1])), 6),
+        "bed_x_direction_deg": round(ax, 2),
+        "bed_y_direction_deg": round(ay, 2),
+        "rotation_deg": round(float(rot), 2),
+        "mirrored": mirrored,
+        "convention": ("image x right, y down; angles counter-clockwise on screen from image x; "
+                       "rotation 0 and not mirrored = bed seen from above with +X right and +Y up; "
+                       "bed_to_image_px_per_mm = image px per mm of a bed point relative to the sensor"),
+    }
+
+
 def third_from_two(bed_a, head_a, bed_b, head_b, bed_c):
     """Head X/Y over cone c from two measured cones: the similarity (shift, rotation, scale) that
     takes bed a, b to head a, b, applied to bed c."""

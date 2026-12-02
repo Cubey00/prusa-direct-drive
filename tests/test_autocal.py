@@ -33,6 +33,31 @@ def frame(rng, at=None, residual=None, dark=False):
 
 # ---------------- the pure parts ----------------
 
+def _turned(deg, mirrored=False, scale=50.0):
+    """J (px per mm of HEAD move) of a camera that sees the bed from above (or below), turned deg
+    counter-clockwise on screen. Image y points down, so seen from above bed +Y is image -y."""
+    t = np.radians(deg)
+    rot = np.array([[np.cos(t), np.sin(t)], [-np.sin(t), np.cos(t)]])     # ccw on screen (y down)
+    view = np.array([[1.0, 0.0], [0.0, 1.0 if mirrored else -1.0]])        # bed -> unturned image
+    return -scale * rot @ view                                            # head move = -bed move
+
+
+@pytest.mark.parametrize("deg", [0.0, 12.5, 90.0, -135.0, 180.0])
+@pytest.mark.parametrize("mirrored", [False, True])
+def test_camera_orientation_from_j(deg, mirrored):
+    o = autocal.orientation(_turned(deg, mirrored))
+    assert o["mirrored"] is mirrored
+    assert (o["rotation_deg"] - deg + 180) % 360 - 180 == pytest.approx(0.0, abs=0.01)
+    assert (o["bed_x_direction_deg"] - deg + 180) % 360 - 180 == pytest.approx(0.0, abs=0.01)
+    assert o["mm_per_px"] == pytest.approx(0.02) and o["mm_per_px_bed_y"] == pytest.approx(0.02)
+
+
+def test_unturned_camera_seen_from_above():
+    o = autocal.orientation(_turned(0.0))
+    assert (o["bed_x_direction_deg"], o["bed_y_direction_deg"]) == pytest.approx((0.0, 90.0))
+    assert np.array(o["bed_to_image_px_per_mm"]) == pytest.approx(np.array([[50.0, 0.0], [0.0, -50.0]]))
+
+
 def test_imprint_centre_is_found():
     rng = np.random.default_rng(0)
     c = autocal.contact_centre(frame(rng), frame(rng, (512.0, 233.0)))
@@ -181,6 +206,11 @@ def test_two_cones_are_centred_and_saved(sim, qtbot):
     folder = w.autocal.folder
     log = json.loads((folder / "autocal.json").read_text())
     assert np.array(log["camera_px_per_mm"]) == pytest.approx(J_TRUE, rel=0.25)
+    # the camera orientation is kept with the settings, for the records of later Measure runs
+    assert np.array(s.camera.px_per_mm_head) == pytest.approx(J_TRUE, rel=0.25)
+    assert s.camera.orientation_source == str(folder) and s.camera.orientation_measured_at == log["start"]
+    assert log["camera_orientation"]["mirrored"] == autocal.orientation(J_TRUE)["mirrored"]
+    assert "Camera orientation saved" in w.left.auto_status.text()
     assert log["target_px"] == pytest.approx(list(DISC[:2]), abs=3)          # aimed at the window centre
     assert list(folder.glob("*_difference.png")) and w.left.auto_btn.isEnabled()
     assert (folder / "calibration cone 1, try 1.png").exists() and (folder / "calibration cone 2, try 1.png").exists()
