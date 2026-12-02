@@ -1,5 +1,7 @@
 """Prepare printable MNIST 3D meshes from a pinned, optional upstream dataset."""
 from dataclasses import dataclass
+from importlib import invalidate_caches
+from importlib.util import find_spec
 import math
 from pathlib import Path
 import re
@@ -14,6 +16,7 @@ DATASET_URL = f"https://huggingface.co/datasets/{DATASET}"
 BENCHMARK_URL = "https://github.com/TimSchneider42/tactile-mnist"
 REVISION = "1efb1e3735223b8cc0587b7445f5986340681b73"
 SPLITS = ("printed_test", "printed_train", "test", "train", "holdout")
+IMPORT_PACKAGES = ("datasets", "manifold3d")
 BASE_TRIM_FRACTION = 0.30
 ATTRIBUTION = ("MNIST 3D meshes by Tim Schneider and the Tactile MNIST contributors, licensed under "
                "CC BY 2.0. Changes: converted meters to millimeters, flattened rounded undersides for "
@@ -46,11 +49,20 @@ class ImportOptions:
             raise ValueError("Choose either a positive sample limit or a list of IDs.")
 
 
+def missing_import_packages():
+    """Check optional packages without importing them into the app."""
+    invalidate_caches()
+    return tuple(package for package in IMPORT_PACKAGES if find_spec(package) is None)
+
+
 def upstream_rows(options):
     try:
         from datasets import load_dataset
-    except ImportError as e:
-        raise ValueError("Online MNIST 3D import requires the optional 'datasets' package.") from e
+    except ModuleNotFoundError as e:
+        if e.name != "datasets":
+            raise
+        raise RuntimeError("Install MNIST 3D support with python -m pip install datasets manifold3d "
+                           "in the Python environment running the app.") from e
     return load_dataset(DATASET, split=options.split, revision=options.revision, streaming=True)
 
 

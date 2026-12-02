@@ -1,8 +1,7 @@
 """Look of the path programmer: one stylesheet, plus the colours of the main action buttons."""
 
-from html import escape
-
-from PySide6.QtWidgets import QDialog, QDialogButtonBox, QPushButton, QTextBrowser, QVBoxLayout
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QToolButton, QWidgetAction
 
 ACCENT = "#2563eb"          # blue: calibration
 ACCENT_DARK = "#1d4ed8"
@@ -23,31 +22,42 @@ def action_button(button, color, dark):
         "QPushButton:disabled { background: #cbd5e1; color: #f8fafc; }")
 
 
-def input_guide_button(parent, title, fields):
-    """Use each field's explanation for hover help, screen readers and a keyboard-accessible guide."""
-    for _, widget, explanation in fields:
-        widget.setToolTip(explanation)
-        widget.setAccessibleDescription(explanation)
+def add_input_help_row(form, name, widget, explanation):
+    """Put a field's own help pop-up next to its input."""
+    label = QLabel(name)
+    label.setBuddy(widget)
+    label.setToolTip(explanation)
+    widget.setToolTip(explanation)
+    widget.setAccessibleDescription(explanation)
 
-    def show_guide():
-        dialog = QDialog(parent)
-        dialog.setWindowTitle(title)
-        body = QTextBrowser()
-        body.setHtml("".join(f"<p><b>{escape(name)}</b><br>{escape(explanation)}</p>"
-                             for name, _, explanation in fields))
-        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close)
-        buttons.rejected.connect(dialog.reject)
-        layout = QVBoxLayout(dialog)
-        layout.addWidget(body)
-        layout.addWidget(buttons)
-        dialog.resize(510, 480)
-        dialog.exec()
-        dialog.deleteLater()
+    info = QToolButton()
+    info.setText("i")
+    info.setAccessibleName(f"About {name}")
+    info.setToolTip(info.accessibleName())
+    info.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+    info.setFixedSize(22, 22)
+    info.setStyleSheet(
+        "QToolButton { color: #1e40af; background: #eff6ff; border: 1px solid #93c5fd;"
+        " border-radius: 11px; font-weight: bold; padding: 0; }"
+        "QToolButton:hover, QToolButton:focus { background: #dbeafe; border-color: #2563eb; }"
+        "QToolButton:disabled { color: #64748b; background: #f1f5f9; border-color: #cbd5e1; }"
+        "QToolButton::menu-indicator { image: none; }")
+    menu = QMenu(info)
+    menu.setAccessibleName(info.accessibleName())
+    message = QLabel(explanation, wordWrap=True)
+    message.setTextFormat(Qt.TextFormat.PlainText)
+    message.setMargin(10)
+    message.setFixedWidth(290)
+    action = QWidgetAction(menu)
+    action.setDefaultWidget(message)
+    menu.addAction(action)
+    info.setMenu(menu)
+    info.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
 
-    button = QPushButton("Input guide…", parent)
-    button.setAutoDefault(False)
-    button.clicked.connect(show_guide)
-    return button
+    field = QHBoxLayout()
+    field.addWidget(widget, 1)
+    field.addWidget(info)
+    form.addRow(label, field)
 
 
 APP_STYLESHEET = """

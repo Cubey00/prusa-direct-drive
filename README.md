@@ -149,10 +149,12 @@ What the slicing adds on top of Prusa's profile (because of the spacer blocks an
 
 #### Tactile MNIST benchmark plates
 
-Install the optional importer packages in the app's Python environment with
-`python -m pip install datasets manifold3d`. In **Print plates**, click **MNIST 3D…**. The
-importer defaults to the pinned `printed_test` split of 100 previously printed digits. Use
-**Input guide…** for details on each option. For a pilot, enter a sample limit to take the first
+In **Print plates**, click **MNIST 3D…**. When the optional packages are missing, the app offers
+to install them in its Python environment and continue with the selected inputs. To set up the
+importer manually, run `python -m pip install datasets manifold3d` in that same environment.
+
+The importer defaults to the pinned `printed_test` split of 100 previously printed digits. Select
+the **i** beside an input for its explanation. For a pilot, enter a sample limit to take the first
 entries in the split, or enter comma-separated upstream IDs such as `712, 2202` and leave the
 limit at **Full split**. Reuse the dataset revision and IDs to prepare the same digits again.
 
@@ -164,7 +166,7 @@ height when comparing scales. Set `active_diameter` in `[sensor]` in `machine_se
 to match the fitted sensor before importing plates.
 
 After printing, calibrate **All 3 cones** on the benchmark plate. In **Measure → Tactile
-MNIST**, choose the protocol and open **Input guide…** for details on measurement settings.
+MNIST**, choose the protocol. Select the **i** beside a setting for its explanation.
 Centered takes one touch per digit. Random offsets take the requested number per digit and
 reuse the same plan with the same seed, plate and settings. Grid rows run along bed Y and
 columns run along X. **Preview touch plan…** shows the locations, clearance and grid coverage.

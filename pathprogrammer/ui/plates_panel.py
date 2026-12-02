@@ -2,6 +2,8 @@
 The work runs in a QThread (slicing takes a while); the plates are shown from their manifests."""
 from datetime import datetime
 from pathlib import Path
+import subprocess
+import sys
 from uuid import uuid4
 
 import machine_settings
@@ -22,28 +24,57 @@ from slicing.slicer import SlicerError, open_in_viewer
 from slicing.testset import MINI_PARTS, write_mini_testset, write_testset
 
 from .collapsible import CollapsibleBox
-from .style import input_guide_button
+from .style import add_input_help_row
 
 TESTSET_DIR = PROJECT_DIR / "testset"
 MINI_TESTSET_DIR = PROJECT_DIR / "testset_mini"
 PLATES_DIR = PROJECT_DIR / "plates"
 
 
+def _install_mnist_support(packages, report):
+    """Install the missing packages with the interpreter used by this app."""
+    python = Path(sys.executable)
+    if python.name.lower() == "pythonw.exe" and python.with_name("python.exe").is_file():
+        python = python.with_name("python.exe")
+    problem = ("Could not install MNIST 3D support. See the import log for details. In the app's Python "
+               "environment, run python -m pip install datasets manifold3d and reopen the app.")
+    report(f"Installing {', '.join(packages)} with {python}…")
+    try:
+        result = subprocess.run([str(python), "-m", "pip", "install", "--no-input", *packages],
+                                capture_output=True, text=True, errors="replace", timeout=300,
+                                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+    except (OSError, subprocess.TimeoutExpired) as e:
+        report(str(e))
+        return problem
+    if result.returncode:
+        for output in (result.stdout, result.stderr):
+            if output:
+                report(output.rstrip())
+        return problem
+    if mnist3d.missing_import_packages():
+        return "MNIST 3D support was installed. Restart the app before importing again."
+
+
 class PlateWorker(QObject):
     status = Signal(str)
     done = Signal(dict)
     failed = Signal(str)
+    setup_failed = Signal(str)
 
-    def __init__(self, dataset, out_dir, make_testset=None, filament=None, mnist_options=None):
+    def __init__(self, dataset, out_dir, make_testset=None, filament=None, mnist_options=None, *, mnist_setup=()):
         """make_testset: None for a user's dataset, else a function that writes the parts into it.
         filament: PrusaSlicer filament preset to slice with (None = the profile's own)."""
         super().__init__()
         self.dataset, self.out_dir, self.make_testset = Path(dataset), Path(out_dir), make_testset
         self.filament = filament
         self.mnist_options = mnist_options
+        self.mnist_setup = mnist_setup
 
     def run(self):
         try:
+            if self.mnist_setup and (problem := _install_mnist_support(self.mnist_setup, self.status.emit)):
+                self.setup_failed.emit(problem)
+                return
             if self.make_testset is not None:
                 n = len(self.make_testset(self.dataset))
                 self.status.emit(f"Wrote {n} test parts to {self.dataset}")
@@ -107,11 +138,9 @@ class MnistImportDialog(QDialog):
              "[sensor] active_diameter in machine_settings.toml. Reimport plates after changing it."),
         )
         for label, widget, explanation in fields:
-            form.addRow(label, widget)
-            form.labelForField(widget).setToolTip(explanation)
+            add_input_help_row(form, label, widget, explanation)
         self.scale_note = QLabel(wordWrap=True)
         form.addRow(self.scale_note)
-        form.addRow(input_guide_button(self, "MNIST 3D import inputs", fields))
         self.mode.currentIndexChanged.connect(self._update_scale)
         self.fraction.valueChanged.connect(self._update_scale)
         self.multiple.valueChanged.connect(self._update_scale)
@@ -344,9 +373,20 @@ class PlatesPanel(QGroupBox):
             self.import_mnist(dialog.options)
 
     def import_mnist(self, options):
+        if self.is_busy():
+            return False
+        missing = mnist3d.missing_import_packages()
+        if missing and QMessageBox.question(
+            self, "Set up MNIST 3D",
+            f"This import needs {', '.join(missing)}. Install the missing support into the app's Python "
+            "environment and continue importing?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.Cancel,
+            QMessageBox.StandardButton.Cancel,
+        ) != QMessageBox.StandardButton.Yes:
+            return False
         date = datetime.now().strftime("%Y%m%d-%H%M%S")
         name = f"mnist3d-{options.split}-{options.mode}-{date}-{uuid4().hex[:8]}"
-        return self._start(Path("MNIST 3D"), PLATES_DIR / name, mnist_options=options)
+        return self._start(Path("MNIST 3D"), PLATES_DIR / name, mnist_options=options, mnist_setup=missing)
 
     def import_dataset(self, folder):
         folder = Path(folder)
@@ -359,7 +399,7 @@ class PlatesPanel(QGroupBox):
         return self._start(MINI_TESTSET_DIR, PLATES_DIR / MINI_TESTSET_DIR.name,
                            make_testset=write_mini_testset)
 
-    def _start(self, dataset, out_dir, make_testset=None, mnist_options=None):
+    def _start(self, dataset, out_dir, make_testset=None, mnist_options=None, *, mnist_setup=()):
         if self.thread is not None:
             return False
         self.log.clear()
@@ -367,15 +407,17 @@ class PlatesPanel(QGroupBox):
         self.preview.set_manifest(None)
         self.result = None
         self.view3d_btn.setEnabled(False)
-        self.status.setText(f"Importing {dataset.name} ...")
+        self.status.setText("Setting up and importing MNIST 3D…" if mnist_setup else f"Importing {dataset.name} ...")
         self._set_busy(True)
         self.thread = QThread(self)
-        self.worker = PlateWorker(dataset, out_dir, make_testset, self.filament.currentData(), mnist_options)
+        self.worker = PlateWorker(dataset, out_dir, make_testset, self.filament.currentData(), mnist_options,
+                                  mnist_setup=mnist_setup)
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.status.connect(self.log.appendPlainText)
         self.worker.done.connect(self._on_done)
         self.worker.failed.connect(self._on_failed)
+        self.worker.setup_failed.connect(self._on_mnist_setup_failed)
         self.thread.start()
         return True
 
@@ -428,12 +470,16 @@ class PlatesPanel(QGroupBox):
             self.plate_list.setCurrentRow(min(max(row, 0), self.plate_list.count() - 1))
         self.open_btn.setEnabled(True)
 
-    def _on_failed(self, message):
+    def _on_mnist_setup_failed(self, message):
+        self.log_box.set_expanded(True)
+        self._on_failed(message, "MNIST 3D setup", "MNIST 3D setup did not finish.")
+
+    def _on_failed(self, message, title="Import", status="Import failed."):
         self._finish_thread()
         self.status.setStyleSheet("color: #c00000; font-weight: normal;")
-        self.status.setText("Import failed.")
+        self.status.setText(status)
         self.log.appendPlainText(message)
-        QMessageBox.warning(self, "Import", message)
+        QMessageBox.warning(self, title, message)
 
     def _set_busy(self, busy):
         self.dataset_btn.setEnabled(not busy)
