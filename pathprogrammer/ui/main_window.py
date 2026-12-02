@@ -44,6 +44,8 @@ from .run_settings import RunSettingsBox
 from .focusfield_panel import FocusFieldPanel
 from .repeatability_panel import RepeatabilityPanel
 
+PREVIEW_HEIGHT = 130       # px: the model preview under the camera image stays small
+
 
 class MainWindow(QMainWindow):
     calibratorMessage = Signal(dict)      # crosses from the IPC thread to the UI thread
@@ -100,7 +102,7 @@ class MainWindow(QMainWindow):
         centre = QWidget()
         cl = QVBoxLayout(centre)
         cl.setContentsMargins(4, 4, 4, 4)
-        cl.addWidget(self.photo, 3)
+        cl.addWidget(self.photo, 1)          # the camera image gets all the height left over
         view_box = QWidget()
         vl = QVBoxLayout(view_box)
         vl.setContentsMargins(0, 0, 0, 0)
@@ -108,8 +110,9 @@ class MainWindow(QMainWindow):
         title.setStyleSheet("font-weight: 600; color: #334155;")
         vl.addWidget(title)
         vl.addWidget(self.view, 1)
-        self.view.setMinimumHeight(160)
-        cl.addWidget(view_box, 2)
+        self.view.setMinimumHeight(PREVIEW_HEIGHT)
+        self.view.setMaximumHeight(PREVIEW_HEIGHT)   # small: only to see which plate/face is open
+        cl.addWidget(view_box, 0)
         model_ctl = QWidget()
         mcl = QVBoxLayout(model_ctl)
         mcl.setContentsMargins(6, 0, 6, 6)
