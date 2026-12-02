@@ -41,10 +41,14 @@ def test_pickup_from_in_front_of_the_line_goes_back_first():
         dock.pickup_plan(D, (D.pickup[0] + 20, 0.0, 112.0))
 
 
-def test_park_ends_right_of_the_holder():
+def test_park_goes_along_the_door_first_and_ends_right_of_the_holder():
     m = moves(dock.park_plan(D, (60.0, 120.0, 80.0)))
-    assert m[-1].x == D.park[0] and not D.in_keepout(m[-1].x)
+    assert m[0].x == D.park[0] and m[0].y is None              # X first, parallel to the door
+    assert m[1].y == D.park[1] and m[1].x is None              # only then Y
+    assert not D.in_keepout(m[0].x)
     assert all(s.z is None for s in m)
+    m = moves(dock.park_plan(D, (D.pickup[0], D.pickup[1], 80.0)))   # still at the pickup spot
+    assert m[0].y == D.lineup_y and m[0].x is None and m[1].x == D.park[0]
 
 
 def test_state_file_and_homing_guard(monkeypatch):

@@ -117,6 +117,7 @@ class PrinterBox(QGroupBox):
     actionFailed = Signal(str)
     bedHoldDone = Signal(str)
     bedHoldFailed = Signal(str)
+    printUploaded = Signal(bool, str)  # after print_plate: upload ok?, message ('Print and measure')
 
     def __init__(self, plate_source, settings=None, parent=None):
         """plate_source() -> (gcode Path or None, label) of the plate selected in the Print plates box."""
@@ -132,10 +133,19 @@ class PrinterBox(QGroupBox):
         self.hardware_busy = False
         self.finished_at = None           # time() when this app saw a print finish (sensor pickup)
         self.before_print = None          # before_print(start) e.g. parks the head; start() uploads
+        self._uploading = False
+        self.sequence_active = False      # 'Print and measure' under way (set by the main window)
 
         self.settings_btn = QPushButton("Printer settings...")
         self.print_btn = QPushButton("Print this plate")
         action_button(self.print_btn, GO, GO_DARK)
+        self.print_measure_btn = QPushButton("Print and measure")
+        action_button(self.print_measure_btn, GO, GO_DARK)
+        self.print_measure_btn.setToolTip("Print this plate, then pick up the sensor head (no homing), go to "
+                                          "the first part and run the whole measuring procedure as set in "
+                                          "Measure; a phone notification (ntfy) when it is done")
+        self.notify_btn = QPushButton("Notifications...")
+        self.notify_btn.setToolTip("ntfy topic for the phone notification of 'Print and measure'")
         self.keep_bed = QCheckBox("Keep bed warm after printing")
         self.keep_bed.setChecked(self.settings.value("printer/keep_bed", False, type=bool))
         self.keep_bed.setToolTip("For plates started here, restore the print's bed target once over USB. "
@@ -153,7 +163,8 @@ class PrinterBox(QGroupBox):
         self.stop_btn = QPushButton("Stop print")
 
         g = QGridLayout(self)
-        g.addWidget(self.print_btn, 0, 0, 1, 2)
+        g.addWidget(self.print_btn, 0, 0)
+        g.addWidget(self.print_measure_btn, 0, 1)
         g.addWidget(self.link_dot, 1, 0)
         g.addWidget(self.settings_btn, 1, 1)
         g.addWidget(self.state_label, 2, 0, 1, 2)
@@ -161,9 +172,11 @@ class PrinterBox(QGroupBox):
         g.addWidget(self.detail_label, 4, 0, 1, 2)
         g.addWidget(self.pause_btn, 5, 0)
         g.addWidget(self.stop_btn, 5, 1)
-        g.addWidget(self.keep_bed, 6, 0, 1, 2)
+        g.addWidget(self.keep_bed, 6, 0)
+        g.addWidget(self.notify_btn, 6, 1)
 
         self.settings_btn.clicked.connect(self.open_settings)
+        self.notify_btn.clicked.connect(self.open_notifications)
         self.print_btn.clicked.connect(self.print_plate)
         self.pause_btn.clicked.connect(self.toggle_pause)
         self.stop_btn.clicked.connect(self.stop_print)
@@ -207,8 +220,12 @@ class PrinterBox(QGroupBox):
         gcode, _ = self.plate_source()
         self.settings_btn.setEnabled(not self._busy)
         self.keep_bed.setEnabled(not self._busy)
-        self.print_btn.setEnabled(bool(gcode) and st is not None and st.can_start and not busy)
+        can_print = bool(gcode) and st is not None and st.can_start and not busy
+        self.print_btn.setEnabled(can_print and not self.sequence_active)
         self.print_btn.setToolTip("" if gcode else "Select a sliced plate in the Print plates box")
+        # while 'Print and measure' runs this button cancels it, so it stays usable
+        self.print_measure_btn.setEnabled(self.sequence_active or can_print)
+        self.print_measure_btn.setText("Cancel print and measure" if self.sequence_active else "Print and measure")
         has_job = st is not None and st.job_id is not None and st.state in ("PRINTING", "PAUSED")
         self.pause_btn.setEnabled(has_job and not busy)
         self.pause_btn.setText("Resume" if st is not None and st.state == "PAUSED" else "Pause")
@@ -397,9 +414,11 @@ class PrinterBox(QGroupBox):
         return True
 
     def print_plate(self):
+        """Asks, then (after before_print) uploads and starts the selected plate. Returns False when
+        nothing will happen (no plate, or the user said no); else printUploaded follows."""
         gcode, label = self.plate_source()
         if not gcode:
-            return
+            return False
         gcode = Path(gcode)
         import dock
         on_head = dock.sensor_on_head()
@@ -409,12 +428,13 @@ class PrinterBox(QGroupBox):
                "- The tactile sensor hangs in its holder, NOT on the head"
                + (" (the app thinks it is still on the head: hang it back by hand first)" if on_head else "")
                + ".\n"
-               f"- The head is right of the holder (X > {k1:g}). The printer homes Y towards the door "
-               "first, at whatever X the head is, and in front of the holder it would hit it. If the "
-               "app knows where the head is, it parks it there itself first.\n\n"
+               f"- The head is right of the holder (X > {k1:g}). The printer's homing always moves Y "
+               "towards the door first, at whatever X the head is, and in front of the holder it "
+               "would hit it. If the app knows where the head is, it first moves it right along the "
+               "door itself, then back, and only then starts the print.\n\n"
                "Stay at the printer during the start.")
         if QMessageBox.question(self, "Print this plate", msg) != QMessageBox.Yes:
-            return
+            return False
         if on_head:
             dock.set_sensor_on_head(False, "confirmed in the holder before printing")
         remote_name = f"{gcode.parent.name}_{gcode.name}"
@@ -423,12 +443,16 @@ class PrinterBox(QGroupBox):
             started = self._action(lambda link: f"Uploaded {link.upload(gcode, remote_name)}; the printer starts "
                                                  "it now.", f"Uploading {gcode.name} ...")
             if started:
+                self._uploading = True
                 self._bed_hold_note = ""
                 self._bed_hold = BedHold(safe_name(remote_name)) if self.keep_bed.isChecked() else None
+            else:
+                self.printUploaded.emit(False, "The upload did not start.")
         if self.before_print is not None:
             self.before_print(start)
         else:
             start()
+        return True
 
     def toggle_pause(self):
         st = self.status
@@ -452,6 +476,9 @@ class PrinterBox(QGroupBox):
 
     def _on_action_done(self, message):
         self._busy = False
+        if self._uploading:
+            self._uploading = False
+            self.printUploaded.emit(True, message)
         self.state_label.setStyleSheet("")
         self.state_label.setText(message)
         self.refresh()
@@ -460,9 +487,16 @@ class PrinterBox(QGroupBox):
     def _on_action_failed(self, message):
         self._busy = False
         self._bed_hold = None
+        if self._uploading:
+            self._uploading = False
+            self.printUploaded.emit(False, message)
         self.refresh()
         QMessageBox.warning(self, "Printer", message)
         self.poll()
+
+    def open_notifications(self):
+        from .notify_dialog import NotifyDialog
+        NotifyDialog(self.settings, self).exec()
 
     def open_settings(self):
         if PrinterDialog(self.settings, self).exec() == QDialog.Accepted:

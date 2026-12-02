@@ -1,0 +1,152 @@
+"""'Print and measure': print -> wait for FINISHED -> sensor pickup (no homing) -> whole measuring
+procedure -> phone notification (ntfy). Plus notify.py itself."""
+import json
+import time
+from types import SimpleNamespace
+
+import pytest
+
+import notify
+from pathprogrammer.ui import main_window
+from tests.test_calibration_wizard import FakeServer, msg, plate, win   # noqa: F401 (fixtures)
+from tests.test_procedure import do_steps, reach_and_touch, run, save_photo, wait   # noqa: F401
+from tests.test_measure import calibrate  # noqa: F401
+
+
+@pytest.fixture
+def seq(run, plate, monkeypatch):
+    """The procedure window, with a selected sliced plate, a fake upload and a recording notifier."""
+    w = run
+    gcode = plate.with_suffix(".bgcode")
+    gcode.write_bytes(b"gcode")
+    w._selected_plate = lambda: (gcode, "out plate 1")
+    w.printer.plate_source = w._selected_plate
+    w.SEQ_SETTLE_MS = 0
+    s = w.server
+    s.pickups = []
+    s.dock_pickup = lambda: s.pickups.append(True) or True
+    w._prints = []
+
+    def print_plate():
+        w._prints.append(gcode)
+        w.printer.printUploaded.emit(True, "Uploaded")
+        return True
+    monkeypatch.setattr(w.printer, "print_plate", print_plate)
+    w._sent = []
+    monkeypatch.setattr(w.notifier, "configured", lambda: True)
+    monkeypatch.setattr(w.notifier, "send", lambda text, title, priority=3, tags=(): w._sent.append((title, text)) or True)
+
+    def no_question(*a, **k):
+        raise AssertionError(f"no question expected: {a[1:3]}")
+    monkeypatch.setattr(main_window.QMessageBox, "question", no_question)
+    return w
+
+
+def printer_says(w, state, finished=False, progress=None):
+    if finished:
+        w.printer.finished_at = time.time() + 1
+    w._seq_status(SimpleNamespace(state=state, progress=progress))
+
+
+def test_prints_picks_up_measures_everything_and_notifies(seq, qtbot):
+    w = seq
+    w.measure.n_steps.setValue(1)
+    w.print_and_measure()
+    assert w._prints and w._seq["stage"] == "printing"
+    assert w.printer.sequence_active and w.printer.print_measure_btn.text() == "Cancel print and measure"
+    printer_says(w, "PRINTING", progress=40)
+    assert "printing (40 %)" in w.measure.status.text() and not w.server.pickups
+    printer_says(w, "FINISHED", finished=True)
+    wait(qtbot, lambda: w.server.pickups)                       # the sensor pickup, without questions
+    assert not w.server.home_only
+    msg(w, "goto_done", label="sensor pickup", ok=True, message="Sensor picked up.")
+    wait(qtbot, lambda: w.server.home_only)                     # the procedure starts by itself
+    msg(w, "goto_done", label="home", ok=True, message="X and Y homed (sensor on: kept).")
+    reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
+    first = save_photo(w, qtbot, 1)
+    do_steps(w, qtbot, 1, first_photo=1)
+    reach_and_touch(w, qtbot, "point 2", n_gotos=2, n_creeps=2, z0=92.7, force=6.0)
+    save_photo(w, qtbot, 3)
+    do_steps(w, qtbot, 1, first_photo=3, z0=92.7, steps_before=1)
+    wait(qtbot, lambda: len(w.server.gotos) == 3)
+    msg(w, "goto_done", label="point 2", ok=True, message="")
+    wait(qtbot, lambda: w._seq is None)
+    assert [t for t, _ in w._sent] == ["Print and measure done"]
+    assert "out plate 1" in w._sent[0][1] and "4 photos" in w._sent[0][1]
+    assert json.loads((first.parent / "procedure.json").read_text())["points"][1]["photos"] == 2
+    assert not w.printer.sequence_active and w.printer.print_measure_btn.text() == "Print and measure"
+
+
+def test_an_old_finished_state_does_not_start_the_pickup(seq, qtbot):
+    w = seq
+    w.printer.finished_at = time.time() - 600                   # the previous print
+    w.print_and_measure()
+    printer_says(w, "FINISHED")                                 # still shown just after the upload
+    qtbot.wait(50)
+    assert w._seq["stage"] == "printing" and not w.server.pickups
+
+
+def test_a_stopped_print_ends_it_with_a_notification(seq, qtbot):
+    w = seq
+    w.print_and_measure()
+    printer_says(w, "PRINTING", progress=10)
+    printer_says(w, "STOPPED")
+    assert w._seq is None and not w.server.pickups
+    assert w._sent and w._sent[0][0] == "Print and measure stopped" and "STOPPED" in w._sent[0][1]
+
+
+def test_a_failed_pickup_ends_it_with_a_notification(seq, qtbot):
+    w = seq
+    w.print_and_measure()
+    printer_says(w, "FINISHED", finished=True)
+    wait(qtbot, lambda: w.server.pickups)
+    msg(w, "goto_done", label="sensor pickup", ok=False, message="Could not read the head position.")
+    wait(qtbot, lambda: w._seq is None)
+    assert w._sent[0][0] == "Print and measure stopped" and "head position" in w._sent[0][1]
+    assert not w.server.home_only
+
+
+def test_nothing_is_printed_when_it_could_not_measure(seq):
+    w = seq
+    w.photo.feed.connected = False
+    warned = []
+    main_window.QMessageBox.warning = staticmethod(lambda *a: warned.append(a[2]))
+    try:
+        w.print_and_measure()
+    finally:
+        del main_window.QMessageBox.warning
+    assert "camera" in warned[0] and not w._prints and w._seq is None
+
+
+def test_notify_publishes_json_and_reports_problems():
+    sent = []
+
+    class Reply:
+        status = 200
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    def opener(req, timeout):
+        sent.append((req.full_url, json.loads(req.data), timeout))
+        return Reply()
+    notify.send("https://ntfy.sh/", "bep-printer-abcdefgh", "Klaar: 4 foto's", title="Done",
+                priority=4, tags=("white_check_mark",), opener=opener)
+    url, body, _ = sent[0]
+    assert url == "https://ntfy.sh"
+    assert body == {"topic": "bep-printer-abcdefgh", "message": "Klaar: 4 foto's", "title": "Done",
+                    "priority": 4, "tags": ["white_check_mark"]}
+    with pytest.raises(notify.NotifyError, match="topic"):
+        notify.send("https://ntfy.sh", "short", "x", opener=opener)
+    with pytest.raises(notify.NotifyError, match="web address"):
+        notify.check("ntfy.sh", "bep-printer-abcdefgh")
+
+    def offline(req, timeout):
+        raise OSError("no route")
+    errors = []
+    notify.send_async(None, "bep-printer-abcdefgh", "x", opener=offline, done=errors.append).join(5)
+    assert errors and "internet" in errors[0]
+    assert notify.TOPIC_RE.fullmatch(notify.new_topic())

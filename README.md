@@ -157,6 +157,9 @@ The importer defaults to the pinned `printed_test` split of 100 previously print
 the **i** beside an input for its explanation. For a pilot, enter a sample limit to take the first
 entries in the split, or enter comma-separated upstream IDs such as `712, 2202` and leave the
 limit at **Full split**. Reuse the dataset revision and IDs to prepare the same digits again.
+The first import downloads the dataset, so it needs internet. Started from the shortcut, the
+app has no console: download progress and other library output go to
+`%TEMP%\touch-path-programmer.log`, which is the place to look when an import fails.
 
 **Small** plates support both centered and random-offset runs. A small diameter fraction of
 0.5 with a 22 mm active sensor fits the whole digit inside an 11 mm circle. **Large** plates
@@ -192,9 +195,13 @@ The upstream repository and mesh dataset license are recorded in the
 2. Select the plate and click the green **Print this plate**. The question asks you to confirm
    that the sensor is in its holder and that the head is right of the holder: the printer homes Y
    **towards the door first**, at whatever X the head is, and in front of the holder it would
-   drive into it. When the app knows where the head is (the printer connection is open and the
-   head is homed or was picked up), it first parks the head right of the holder by itself
-   (`[dock] park`). Then the G-code goes over the network and starts; the box shows state,
+   drive into it (the firmware always homes Y before X; even `G28 X` homes Y first, so the order
+   cannot be changed in the G-code). When the app knows where the head is (the printer connection
+   is open and the head is homed or was picked up), it first moves the head **along the door to
+   the right** of the holder (`[dock] park` X), only then back (`[dock] park` Y), and only then
+   starts the print: its homing then goes Y towards the door at a safe X, then X, then Z. It
+   assumes the head is never far left in front of the holder (the printer never goes there).
+   Then the G-code goes over the network and starts; the box shows state,
    progress, time left and temperatures, with pause / resume / stop.
 3. Stay with the printer until the first layer is down (purge line first, then the skirt).
 
@@ -218,6 +225,32 @@ still knows its position from the print. If the app did not see the print finish
 hour, it asks first whether nobody moved the head. The sensor goes back into the holder **by
 hand**; the next print question (or HOME AXES) asks you to confirm that. Values: `[dock]` in
 `machine_settings.toml`.
+
+#### Print and measure (everything in one go)
+
+**Print and measure** (Printer box, next to Print this plate) does the three buttons in a row by
+itself: **Print this plate**, then, as soon as that print is finished, **Pick up sensor head**
+(no homing), and then **Do whole measuring procedure** with the settings in the Measure box (max
+force, down per step, steps; or the Tactile MNIST protocol). When it is done, or when a step
+fails, your phone gets a notification. Before printing it checks that the measuring can work:
+the plate to be printed is the open plate, the camera is connected, the cones are calibrated and
+at least one part is in reach; otherwise nothing is printed. While it runs the button reads
+**Cancel print and measure**: that stops the automatic steps (a running print goes on; STOP in
+Measure stops the sensor). Keep the app open and the laptop awake for the whole run.
+
+Phone notifications use [ntfy](https://ntfy.sh) (free, no account). Set it up once per laptop:
+
+1. Install the **ntfy** app on your phone (App Store / Google Play) and allow notifications.
+2. In this app: Printer box > **Notifications...** > **New topic**, then **Copy**. The topic is a
+   long random name; anyone who knows it can read the messages, so treat it as a password. It is
+   saved on this laptop only.
+3. On the phone: in ntfy tap **+** (Subscribe to topic), paste exactly the same topic, keep the
+   server `ntfy.sh`, Subscribe. Everyone in the team who wants the messages subscribes to it too.
+4. Back in the app: **Send test message**. It must arrive on the phone within seconds; then
+   **Save**. The laptop needs internet for this (Wi-Fi; the printer cable has none).
+5. Select and open the plate, set the Measure settings, and click **Print and measure**. You get
+   "Print and measure done" with the photo count and folder, or "Print and measure stopped" with
+   the reason.
 
 For warm calibration and measuring, tick **Keep bed warm after printing** before starting the plate.
 Keep the app open and connect the same printer over USB as well as PrusaLink. After a successful
@@ -424,7 +457,7 @@ should use it too; a `git pull` can bring in someone else's calibration.
 
 ### Per laptop (not in git)
 
-Remembered automatically: the PrusaLink login, filament choice, calibration mode, Measure settings,
+Remembered automatically: the PrusaLink login, the ntfy topic, filament choice, calibration mode, Measure settings,
 camera exposure/gain, photo / runs folders, and which boxes are folded open.
 
 ### Load cell scale

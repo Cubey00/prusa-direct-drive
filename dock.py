@@ -91,15 +91,19 @@ def pickup_plan(dock, here):
 
 
 def park_plan(dock, here):
-    """Head to [dock] park (right of the holder) so the next print's homing (Y first, towards the
-    door) cannot hit the holder. Straight back first if it is in front of the line-up row."""
+    """Head to [dock] park (right of the holder) before a print. The firmware's G28 always homes Y
+    towards the door first, at whatever X the head is (HOME_Y_BEFORE_X + CODEPENDENT_XY_HOMING:
+    even `G28 X` homes Y first), so the order is made here instead: first along the door (X) to
+    the right of the holder, only then Y; the print's G28 then homes Y towards the door at that X,
+    then X, then Z. Straight back first only if the head is in front of the line-up row (e.g.
+    still at the pickup spot)."""
     x, y, _ = here
     plan = []
     if y < dock.lineup_y:
         plan.append(Move(y=dock.lineup_y, speed=dock.slow_speed, why="straight back, behind the holder"))
     kx, ky = dock.park
-    plan += [Move(y=max(ky, dock.lineup_y), speed=dock.fast_speed, why="to the park row"),
-             Move(x=kx, speed=dock.fast_speed, why="right of the holder")]
+    plan += [Move(x=kx, speed=dock.fast_speed, why="along the door, right of the holder"),
+             Move(y=max(ky, dock.lineup_y), speed=dock.fast_speed, why="to the park row")]
     return plan
 
 
