@@ -110,6 +110,7 @@ class FocusFieldPanel(QWidget):
         self.last_preview = None
         self._chart_check_state = None
         self.xy_calibration = None
+        self.last_camera_serial = None  # from the last real frame; fills the WD dialog
         self.checkerboard = None
         self.panel_positions = {}
         self._sim_stage = None
@@ -757,10 +758,21 @@ class FocusFieldPanel(QWidget):
         return (ZStage(fixture, settings.printer.z_max, xy, settings.printer.travel),
                 None if motion_only else CameraAdapter(recipe))
 
+    @staticmethod
+    def _read_printer_z():
+        """Current printer Z for the WD dialog. Reads only; refuses while the printer is in use."""
+        import gantry_controls as gc
+        return gc.read_position_snapshot()[2]
+
+    def _known_camera_serial(self):
+        lens = self.recipe.lens_calibration
+        return self.last_camera_serial or (lens.camera_serial if lens else None)
+
     def record_wd_reference(self):
         try:
             settings = load_settings()
-            record = measured_wd_dialog(self, settings.focusfield)
+            record = measured_wd_dialog(self, settings.focusfield, camera_serial=self._known_camera_serial(),
+                                        read_z=self._read_printer_z)
             if record is None:
                 return
             path, _ = QFileDialog.getSaveFileName(self, "Save immutable measured WD reference", "wd_reference.json", "JSON (*.json)")
@@ -1226,6 +1238,8 @@ class FocusFieldPanel(QWidget):
             self.progress.show()
         elif kind == "frame":
             record, array = args
+            if record.get("camera_serial") and record["camera_serial"] != "SIMULATED":
+                self.last_camera_serial = str(record["camera_serial"])
             if array.dtype != np.uint8:
                 array = np.ascontiguousarray(array / (2**record["bit_depth"]-1) * 255, dtype=np.uint8)
             self.preview.set_image(to_qimage(np.ascontiguousarray(array)))

@@ -28,7 +28,8 @@ class WDReference:
     calibration_id: str
 
     def validate(self):
-        for key in ("fixture_id", "camera_serial", "lens_reference_plane", "patterned_surface_notes",
+        # patterned_surface_notes is optional: not every chart needs a note.
+        for key in ("fixture_id", "camera_serial", "lens_reference_plane",
                     "method", "operator", "measured_at", "calibration_id"):
             if not str(getattr(self, key)).strip() or getattr(self, key) == "unconfigured":
                 raise ValueError(f"WD reference requires {key}")
@@ -71,6 +72,13 @@ def save_reference(record, output, settings_path):
     path = Path(output).resolve()
     if path.exists():
         raise ValueError("Choose a new WD reference filename; calibration records are immutable")
+    from machine_settings import load
+    fixture = load(settings_path).focusfield
+    for z in (record.reference_z_mm, record.check_z_mm):
+        # Check before writing: a record the settings then refuse would burn its filename.
+        if not fixture.safe_z_min_mm <= z <= fixture.safe_z_max_mm:
+            raise ValueError(f"Z {z:g} mm is outside the safe Z range {fixture.safe_z_min_mm:g}–"
+                             f"{fixture.safe_z_max_mm:g} mm in [focusfield]; set that range first")
     atomic_json(path, asdict(record))
     # A new reference never enables motion or attests a safe mechanical envelope.
     return save_values("focusfield", dict(enabled=False, fixture_id=record.fixture_id,

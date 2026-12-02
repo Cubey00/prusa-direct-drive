@@ -1,50 +1,257 @@
-"""Operator-entered optical setup records; these dialogs never access hardware."""
-from PySide6.QtWidgets import (QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
-                               QLabel, QLineEdit, QMessageBox)
+"""Operator-entered optical setup records; these dialogs never move hardware."""
+import getpass
+import json
+from pathlib import Path
+
+from PySide6.QtCore import Qt
+from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
+                               QFormLayout, QGridLayout, QGroupBox, QLabel, QLineEdit, QMessageBox, QPushButton,
+                               QVBoxLayout)
 
 from focusfield.calibration import WDReference, XYClearance
 from focusfield.setup import ScoutRecipe, suggest_scout
 
 
-def measured_wd_dialog(parent, fixture):
-    dialog = QDialog(parent)
-    dialog.setWindowTitle("Record independently measured working distance — no motion")
-    form = QFormLayout(dialog)
-    notice = QLabel("Manually read printer Z and independently measure from the defined lens plane to the patterned "
-                    "surface at TWO supervised positions. This dialog never moves hardware and never enables motion.")
-    notice.setWordWrap(True)
-    form.addRow(notice)
-    fields = {}
-    text = {"fixture_id": fixture.fixture_id, "camera_serial": fixture.camera_serial,
-            "lens_reference_plane": "", "patterned_surface_notes": "", "method": "", "operator": ""}
-    for key, value in text.items():
-        fields[key] = QLineEdit(value)
-        form.addRow(key.replace("_", " ").capitalize(), fields[key])
-    values = dict(reference_z_mm=fixture.reference_z_mm, reference_wd_mm=fixture.reference_wd_mm,
-                  check_z_mm=fixture.reference_z_mm, check_wd_mm=fixture.reference_wd_mm,
-                  uncertainty_mm=fixture.wd_uncertainty_mm)
-    for key, value in values.items():
-        widget = QDoubleSpinBox()
-        widget.setRange(0, 1000)
-        widget.setDecimals(4)
-        widget.setValue(value)
-        fields[key] = widget
-        form.addRow(key.replace("_", " ").capitalize(), widget)
-    buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
-    form.addRow(buttons)
-    result = []
-    def save():
+METHODS = ("Caliper depth gauge", "Gauge blocks", "Feeler gauge stack", "Steel ruler")
+LENS_PLANES = ("Front face of the lens barrel", "Front face of the lens holder")
+DEFAULT_UNCERTAINTY_MM = 0.05  # a caliper depth rod read with care
+
+
+def _previous_record(fixture):
+    """The last saved WD reference, to offer its descriptions again. Any problem: none."""
+    try:
+        path = Path(fixture.wd_reference_record)
+        return json.loads(path.read_text(encoding="utf-8")) if fixture.wd_reference_record and path.is_file() else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _operator_default(previous):
+    if previous.get("operator"):
+        return previous["operator"]
+    try:
+        return getpass.getuser()
+    except Exception:
+        return ""
+
+
+def _hint(text):
+    label = QLabel(text)
+    label.setWordWrap(True)
+    label.setStyleSheet("color: palette(placeholder-text); font-size: 11px;")
+    return label
+
+
+def _choice(options, current):
+    box = QComboBox()
+    box.setEditable(True)
+    box.addItems(options)
+    box.setCurrentText(current)
+    return box
+
+
+class WDReferenceDialog(QDialog):
+    """Two hand-measured (printer Z, working distance) pairs plus what they were measured with.
+
+    Identity fields fill themselves (fixture, camera serial from the last frame, operator, the
+    previous record's descriptions); the live check below the measurements says what is still
+    wrong before Save is allowed. `read_z` (optional) returns the printer's current Z; it only
+    reads, it never moves anything."""
+
+    def __init__(self, parent, fixture, *, camera_serial=None, read_z=None):
+        super().__init__(parent)
+        self.fixture = fixture
+        self.read_z = read_z
+        self.record = None
+        previous = _previous_record(fixture)
+        self.setWindowTitle("Record measured working distance (no motion)")
+        layout = QVBoxLayout(self)
+        intro = QLabel(
+            "Tells the software how printer Z relates to the real distance between the camera lens and "
+            "the chart (the working distance, WD). Move the bed by hand or with the printer's own menu to two "
+            "positions about 1–5 mm apart, and at each one note the printer's Z and measure the WD with a "
+            "caliper or gauge. The second position checks that raising Z by 1 mm raises the WD by 1 mm. "
+            "This window never moves the printer.")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        # --- identity: filled in for you -------------------------------------------------
+        who = QGroupBox("Camera and fixture (filled in for you)")
+        form = QFormLayout(who)
+        fixture_id = "" if fixture.fixture_id == "unconfigured" else fixture.fixture_id
+        self.fixture_id = QLineEdit(fixture_id or previous.get("fixture_id", ""))
+        self.fixture_id.setPlaceholderText("e.g. coreone-ids-mount")
+        form.addRow("Fixture name", self.fixture_id)
+        form.addRow("", _hint("Any name for this camera mount. Later scans and calibrations check that they "
+                              "belong to the same fixture."))
+        serial = str(camera_serial or fixture.camera_serial or "").strip()
+        self.camera_serial = QLineEdit(serial)
+        if serial:
+            self.camera_serial.setReadOnly(True)
+            serial_hint = ("Read from the camera (last frame or loaded lens calibration)." if camera_serial
+                           else "From the saved settings.")
+        else:
+            self.camera_serial.setPlaceholderText("unknown: press Check chart once, then reopen this window")
+            serial_hint = ("Not known yet. Press Check chart once so the camera reports its serial, or type the "
+                           "serial printed on the camera.")
+        form.addRow("Camera serial", self.camera_serial)
+        form.addRow("", _hint(serial_hint))
+        self.operator = QLineEdit(_operator_default(previous))
+        form.addRow("Measured by", self.operator)
+        layout.addWidget(who)
+
+        # --- how it was measured ---------------------------------------------------------
+        how = QGroupBox("How you measured")
+        form = QFormLayout(how)
+        self.lens_plane = _choice(LENS_PLANES, previous.get("lens_reference_plane", LENS_PLANES[0]))
+        form.addRow("Measured from", self.lens_plane)
+        form.addRow("", _hint("The point on the camera the caliper touched. The working distance is from "
+                              "here to the printed chart surface. Keep this the same every time (the optical "
+                              "distance check compares it word for word)."))
+        self.method = _choice(METHODS, previous.get("method", METHODS[0]))
+        form.addRow("Measured with", self.method)
+        self.uncertainty = QDoubleSpinBox()
+        self.uncertainty.setRange(0.001, 5)
+        self.uncertainty.setDecimals(3)
+        self.uncertainty.setSingleStep(0.01)
+        self.uncertainty.setSuffix(" mm")
+        self.uncertainty.setValue(fixture.wd_uncertainty_mm if fixture.wd_uncertainty_mm > 0
+                                  else previous.get("uncertainty_mm", DEFAULT_UNCERTAINTY_MM))
+        form.addRow("Accuracy (±)", self.uncertainty)
+        form.addRow("", _hint("How far off one reading can be. About 0.05 mm for a caliper, 0.5 mm for a ruler."))
+        self.notes = QLineEdit(previous.get("patterned_surface_notes", ""))
+        self.notes.setPlaceholderText("optional, e.g. chart on 2 mm glass, printed side up")
+        form.addRow("Chart notes", self.notes)
+        layout.addWidget(how)
+
+        # --- the two measurements ----------------------------------------------------------
+        pairs = QGroupBox("Measurements")
+        grid = QGridLayout(pairs)
+        grid.addWidget(QLabel("Printer Z"), 0, 1)
+        grid.addWidget(QLabel("Measured WD"), 0, 3)
+        start_z = fixture.reference_z_mm or fixture.safe_z_min_mm
+        self.z, self.wd = [], []
+        # WDs start blank on purpose: a guessed pair would pass the check without anything measured.
+        for row, (name, z) in enumerate((("Position 1", start_z),
+                                         ("Position 2 (check)", min(start_z + 1, fixture.safe_z_max_mm))), start=1):
+            grid.addWidget(QLabel(name), row, 0)
+            z_box, wd_box = self._mm_box(z), self._mm_box(0)
+            wd_box.setSpecialValueText("measure")
+            grid.addWidget(z_box, row, 1)
+            read = QPushButton("Read from printer")
+            read.setAutoDefault(False)
+            read.setToolTip("Asks the printer for its current Z over USB. Does not move it.")
+            read.setEnabled(read_z is not None)
+            read.clicked.connect(lambda _=False, box=z_box: self._read_printer_z(box))
+            grid.addWidget(read, row, 2)
+            grid.addWidget(wd_box, row, 3)
+            self.z.append(z_box)
+            self.wd.append(wd_box)
+        safe = (f"Both Z values must lie in the safe Z range {fixture.safe_z_min_mm:g}–{fixture.safe_z_max_mm:g} mm "
+                "([focusfield] safe_z_min_mm / safe_z_max_mm in machine_settings.toml). ")
+        grid.addWidget(_hint(safe + "Printer Z: the Z on the printer's display. Measured WD: lens to chart, "
+                             "measured by you; it cannot be taken from the camera image."), 3, 0, 1, 4)
+        self.verdict = QLabel()
+        self.verdict.setWordWrap(True)
+        grid.addWidget(self.verdict, 4, 0, 1, 4)
+        layout.addWidget(pairs)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        self.save_button = buttons.button(QDialogButtonBox.Save)
+        buttons.accepted.connect(self.save)
+        buttons.rejected.connect(self.reject)
+        layout.addWidget(buttons)
+
+        for box in (*self.z, *self.wd, self.uncertainty):
+            box.valueChanged.connect(self.update_check)
+        for edit in (self.fixture_id, self.camera_serial, self.operator):
+            edit.textChanged.connect(self.update_check)
+        for combo in (self.lens_plane, self.method):
+            combo.currentTextChanged.connect(self.update_check)
+        self.update_check()
+
+    @staticmethod
+    def _mm_box(value):
+        box = QDoubleSpinBox()
+        box.setRange(0, 1000)
+        box.setDecimals(3)
+        box.setSingleStep(0.1)
+        box.setSuffix(" mm")
+        box.setValue(value)
+        return box
+
+    def _read_printer_z(self, box):
+        QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            record = WDReference.measured(**{k: w.text() if isinstance(w, QLineEdit) else w.value()
-                                            for k, w in fields.items()})
-            result.append(record)
-            dialog.accept()
+            box.setValue(float(self.read_z()))
+        except Exception as exc:
+            QMessageBox.warning(self, "Printer Z", f"Could not read the printer's Z: {exc}")
+        finally:
+            QApplication.restoreOverrideCursor()
+
+    def values(self):
+        return dict(fixture_id=self.fixture_id.text().strip(), camera_serial=self.camera_serial.text().strip(),
+                    reference_z_mm=self.z[0].value(), reference_wd_mm=self.wd[0].value(),
+                    check_z_mm=self.z[1].value(), check_wd_mm=self.wd[1].value(),
+                    uncertainty_mm=self.uncertainty.value(),
+                    lens_reference_plane=self.lens_plane.currentText().strip(),
+                    patterned_surface_notes=self.notes.text().strip(),
+                    method=self.method.currentText().strip(), operator=self.operator.text().strip())
+
+    def problems(self):
+        """What still blocks saving, in words; [] when the record can be saved."""
+        v, f = self.values(), self.fixture
+        missing = [label for key, label in (("fixture_id", "a fixture name"), ("camera_serial", "the camera serial"),
+                                            ("operator", "who measured"), ("lens_reference_plane", "where you measured from"),
+                                            ("method", "what you measured with")) if not v[key]]
+        issues = ["Fill in " + ", ".join(missing) + "."] if missing else []
+        outside = [z for z in (v["reference_z_mm"], v["check_z_mm"]) if not f.safe_z_min_mm <= z <= f.safe_z_max_mm]
+        if outside:
+            issues.append(f"Z {outside[0]:g} mm is outside the safe Z range "
+                          f"{f.safe_z_min_mm:g}–{f.safe_z_max_mm:g} mm; set that range first.")
+        if min(v["reference_wd_mm"], v["check_wd_mm"]) <= 0:
+            issues.append("Enter both measured working distances.")
+        return issues
+
+    def slope_text(self):
+        v = self.values()
+        dz, dwd = v["check_z_mm"] - v["reference_z_mm"], v["check_wd_mm"] - v["reference_wd_mm"]
+        tolerance = 2 * v["uncertainty_mm"]
+        if min(v["reference_wd_mm"], v["check_wd_mm"]) <= 0:
+            return False, "Then the check compares the change in Z with the change in WD."
+        if abs(dz) < 0.05:
+            return False, "Move to a second Z at least 0.05 mm (better 1–5 mm) from position 1."
+        expected = v["reference_wd_mm"] + dz
+        text = (f"Z changed {dz:+.3f} mm and the WD {dwd:+.3f} mm; expected WD at position 2 "
+                f"≈ {expected:.3f} mm (± {tolerance:.3f}).")
+        if dz * dwd <= 0:
+            return False, text + " The WD went the wrong way: check the readings or the Z direction."
+        if abs(dz - dwd) > tolerance:
+            return False, text + " Too far apart for the stated accuracy: re-measure, or raise the accuracy value."
+        return True, text + " ✓ Consistent."
+
+    def update_check(self, *_):
+        issues = self.problems()
+        consistent, text = self.slope_text()
+        lines = issues + [text]
+        ok = consistent and not issues
+        self.verdict.setText("\n".join(lines))
+        self.verdict.setStyleSheet(f"color: {'#2e7d32' if ok else '#c62828'};")
+        self.save_button.setEnabled(ok)
+
+    def save(self):
+        try:
+            self.record = WDReference.measured(**self.values())
         except ValueError as exc:
-            QMessageBox.warning(dialog, "WD reference", str(exc))
-    buttons.accepted.connect(save)
-    buttons.rejected.connect(dialog.reject)
+            QMessageBox.warning(self, "WD reference", str(exc))
+            return
+        self.accept()
+
+
+def measured_wd_dialog(parent, fixture, *, camera_serial=None, read_z=None):
+    dialog = WDReferenceDialog(parent, fixture, camera_serial=camera_serial, read_z=read_z)
     dialog.exec()
-    return result[0] if result else None
+    return dialog.record
 
 
 def xy_mapping_dialog(parent, fixture, nominal_wd_mm, previous=None):

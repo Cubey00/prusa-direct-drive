@@ -194,12 +194,16 @@ The software does not perform those physical verifications or authorize unattend
 
 ### Record the physical WD reference (no automatic motion)
 
-Configure the independently measured fixture bounds and identities first, with motion disabled.
-Use **Record measured WD reference… (no motion)** to enter reported printer Z and separately
-measured WD at two supervised positions. Specify the lens reference plane, the chart's
-patterned surface/thickness/orientation, measurement method, uncertainty and operator.
-The second pair must verify positive unit-slope WD/Z behavior within twice the stated
-uncertainty. A marker size or focus peak is not an independent distance measurement.
+Set the safe Z range (`safe_z_min_mm` / `safe_z_max_mm` in `[focusfield]`) first, with motion disabled.
+Use **Record measured WD reference… (no motion)**. The window fills in what it can: the
+fixture name from the settings, the camera serial from the last camera frame (press **Check
+chart** once) or the loaded lens calibration, the operator from the login name, and the
+"measured from", method and accuracy from the previous record. Chart notes are optional.
+Then, at two positions 1–5 mm apart, enter the printer Z (type it or **Read from printer**,
+which only reads) and the working distance you measured from the lens reference to the chart.
+The measured WDs start blank. A live line under the measurements says what still blocks saving
+and whether Z and WD changed by the same amount within twice the stated accuracy; Save is enabled
+only then. A marker size or focus peak is not an independent distance measurement.
 
 Save a new JSON filename; records cannot be overwritten by this procedure. The selected
 machine profile receives the reference, calibration ID and absolute record path, and
