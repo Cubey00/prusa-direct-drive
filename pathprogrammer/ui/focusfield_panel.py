@@ -32,7 +32,8 @@ from .collapsible import CollapsibleBox
 from .led_ring_controls import PENDING_MESSAGE
 from .photo_panel import LiveView, to_qimage
 from .printer_box import link_from_settings
-from .optical_setup_dialogs import measured_wd_dialog, scout_recipe_dialog, xy_mapping_dialog
+from .optical_setup_dialogs import (fixture_settings_dialog, measured_wd_dialog, scout_recipe_dialog,
+                                    xy_mapping_dialog)
 from .style import ACCENT, ACCENT_DARK, STOP, STOP_DARK, action_button
 
 
@@ -279,6 +280,14 @@ class FocusFieldPanel(QWidget):
         self.wd_btn = QPushButton("Record measured WD reference… (no motion)")
         self.wd_btn.clicked.connect(self.record_wd_reference)
         check_layout.addWidget(self.wd_btn)
+        self.fixture_btn = QPushButton("Fixture settings… (safe Z range, verified items)")
+        self.fixture_btn.setToolTip("Saves the safe Z range and the items you verified on the printer "
+                                    "in machine_settings.toml. Does not move the printer.")
+        self.fixture_btn.clicked.connect(self.edit_fixture_settings)
+        check_layout.addWidget(self.fixture_btn)
+        self.fixture_state = QLabel()
+        self.fixture_state.setWordWrap(True)
+        check_layout.addWidget(self.fixture_state)
         self.checks = {}
         for key, text in (("fixture_and_clearance", "Measured fixture and full travel clearance verified"),
                           ("increasing_z_lowers_bed", "Increasing Z lowers bed and increases distance"),
@@ -575,6 +584,7 @@ class FocusFieldPanel(QWidget):
         if not dry_run:
             fixture_help += " For a new setup, start with Motion-only dry run under Other run options."
         self.fixture_help.setText(fixture_help)
+        self.fixture_state.setText(self.fixture_state_text())
         for name in ("lens_locked_and_chart_checked", "collision_free_dry_run"):
             self.checks[name].setVisible(not dry_run)
         self.half_span.setEnabled(not self.manual_bounds.isChecked())
@@ -802,6 +812,28 @@ class FocusFieldPanel(QWidget):
             self.status.append(f"Measured WD reference saved to {path}. Physical motion remains disabled; verify all other calibration and safety checks.")
         except Exception as exc:
             QMessageBox.warning(self, "WD reference", str(exc))
+
+    def edit_fixture_settings(self):
+        try:
+            settings = load_settings()
+            saved = fixture_settings_dialog(self, settings.focusfield, settings.printer.z_max)
+        except Exception as exc:
+            QMessageBox.warning(self, "Fixture settings", str(exc))
+            return
+        if saved is not None:
+            self.fixture_profile = saved.focusfield
+            self.invalidate_preview()
+            self.status.append("Fixture settings saved to machine_settings.toml.")
+
+    def fixture_state_text(self):
+        """One line on what the saved [focusfield] settings still block, for the checks box."""
+        f = self.fixture_profile
+        off = [flag for flag in (*f.MOTION_FLAGS, *f.IMAGING_FLAGS) if not getattr(f, flag)]
+        if not off:
+            lo, hi = f.usable_z()
+            return f"Saved settings allow motion over Z {lo:g}–{hi:g} mm."
+        return ("Saved settings still block motion: " + ", ".join(off) + " not set. "
+                "Use Fixture settings… once you have checked them.")
 
     def load_xy_calibration(self):
         path, _ = QFileDialog.getOpenFileName(self, "Measured optical XY mapping", "", "JSON (*.json)")

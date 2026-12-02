@@ -25,7 +25,8 @@ class ZStage:
         if not (np.isfinite(z) and 0 <= f.safe_z_min_mm <= z <= f.safe_z_max_mm <= self.printer_z_max):
             raise ValueError("Z outside measured optical fixture bounds")
         if f.wd_for_z(z) - f.wd_uncertainty_mm < f.minimum_wd_mm:
-            raise ValueError("Minimum optical clearance violated")
+            raise ValueError(f"Z {z:g} mm would bring the chart within {f.wd_for_z(z) - f.wd_uncertainty_mm:g} mm "
+                             f"of the lens (minimum {f.minimum_wd_mm:g} mm; lowest allowed Z {f.usable_z()[0]:g} mm)")
 
     def open(self):
         import gantry_controls as gc

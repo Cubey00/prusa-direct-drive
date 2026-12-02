@@ -138,7 +138,9 @@ class Recipe:
             if not (math.isfinite(z) and 0 <= fixture.safe_z_min_mm <= z <= fixture.safe_z_max_mm <= printer_z_max):
                 raise ValueError(f"Z {z:g} is outside measured fixture / printer bounds")
             if wd - fixture.wd_uncertainty_mm < fixture.minimum_wd_mm:
-                raise ValueError("Working distance including uncertainty violates minimum clearance")
+                raise ValueError(f"Working distance {wd:g} mm minus the {fixture.wd_uncertainty_mm:g} mm uncertainty "
+                                 f"is below the minimum {fixture.minimum_wd_mm:g} mm (lowest allowed Z "
+                                 f"{fixture.usable_z()[0]:g} mm): start the sweep at a larger working distance")
             if abs(z - round(z, 3)) > 1e-8:
                 raise ValueError("Setpoint exceeds driver's 0.001 mm command precision")
 

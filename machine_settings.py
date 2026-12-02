@@ -185,22 +185,50 @@ class FocusFixture:
     lens_focal_mm: float = 3.2
     pixel_size_um: float = 1.55
 
+    MOTION_FLAGS = ("enabled", "measured", "motion_safety_verified")
+    IMAGING_FLAGS = ("camera_pipeline_verified", "frame_timing_verified")
+
+    def missing_for_enable(self):
+        """What [focusfield] still lacks before enabled = true is accepted, in words."""
+        missing = [] if self.measured else ["measured = true"]
+        missing += [f"{key} (empty)" for key in ("camera_serial", "firmware_id") if not getattr(self, key).strip()]
+        missing += [f"{key} (unconfigured: record a WD reference)" for key in ("fixture_id", "calibration_id")
+                    if getattr(self, key) == "unconfigured"]
+        if self.wd_uncertainty_mm <= 0:
+            missing.append("wd_uncertainty_mm > 0 (record a WD reference)")
+        if self.safe_z_min_mm == self.safe_z_max_mm:
+            missing.append("a safe Z range (safe_z_min_mm and safe_z_max_mm are equal)")
+        return missing
+
+    def _require(self, flags, what):
+        off = [f"{flag} = true" for flag in flags if not getattr(self, flag)]
+        if off:
+            raise ValueError(f"{what} needs in [focusfield] of machine_settings.toml: {', '.join(off)}. "
+                             "Set them with Fixture settings... under Physical fixture and safety checks, "
+                             "only after checking them on the printer.")
+
     def validate_motion_safety(self):
-        if not (self.enabled and self.measured and self.motion_safety_verified):
-            raise ValueError("Physical motion requires an enabled, measured fixture and verified mechanical clearance")
+        self._require(self.MOTION_FLAGS, "Physical motion")
         from focusfield.calibration import validate_reference
         validate_reference(self)
 
     def validate_physical(self):
         self.validate_motion_safety()
-        if not (self.camera_pipeline_verified and self.frame_timing_verified):
-            raise ValueError("Physical image acquisition requires camera pipeline and frame timing verification")
+        self._require(self.IMAGING_FLAGS, "Taking photos while the printer moves")
 
     def z_for_wd(self, wd):
         return self.reference_z_mm + wd - self.reference_wd_mm
 
     def wd_for_z(self, z):
         return self.reference_wd_mm + z - self.reference_z_mm
+
+    def usable_z(self):
+        """(lo, hi) Z range motion may use. Two separate limits meet here: safe_z_min_mm is
+        the closest the bed may come mechanically, minimum_wd_mm (plus the WD uncertainty)
+        the closest the chart may come to the lens. The higher of the two wins, rounded up
+        to the driver's 0.001 mm so a setpoint never lands just inside the clearance."""
+        clearance_z = self.z_for_wd(self.minimum_wd_mm + self.wd_uncertainty_mm)
+        return max(self.safe_z_min_mm, math.ceil(clearance_z * 1000 - 1e-6) / 1000), self.safe_z_max_mm
 
 
 @dataclass(frozen=True)
@@ -376,18 +404,23 @@ def _check(s, where):
         fail("[focusfield] all distances and speeds must be finite")
     if not 0 <= op.safe_z_min_mm <= op.reference_z_mm <= op.safe_z_max_mm <= s.printer.z_max:
         fail("[focusfield] safe Z bounds and reference must lie inside 0..printer.z_max")
-    if not (0 < op.minimum_wd_mm <= op.wd_for_z(op.safe_z_min_mm)
-            and op.wd_uncertainty_mm >= 0 and 0 < op.position_tolerance_mm <= 0.1
-            and 0 < op.z_speed_mm_s <= 10):
-        fail("[focusfield] invalid clearance, uncertainty, tolerance or speed")
+    if not (0 < op.minimum_wd_mm and op.wd_uncertainty_mm >= 0
+            and 0 < op.position_tolerance_mm <= 0.1 and 0 < op.z_speed_mm_s <= 10):
+        fail("[focusfield] invalid minimum_wd_mm, wd_uncertainty_mm, position_tolerance_mm or z_speed_mm_s")
+    # safe_z_min_mm (mechanical) and minimum_wd_mm (optical clearance) are separate limits:
+    # motion uses the higher of the two (FocusFixture.usable_z). Only refuse when no Z in the
+    # safe range keeps the minimum working distance.
+    far_wd = op.wd_for_z(op.safe_z_max_mm) - op.wd_uncertainty_mm
+    if far_wd < op.minimum_wd_mm:
+        fail(f"[focusfield] even at safe_z_max_mm {op.safe_z_max_mm:g} the working distance is only "
+             f"{far_wd:g} mm (WD reference {op.reference_wd_mm:g} mm at Z {op.reference_z_mm:g}, "
+             f"minus the {op.wd_uncertainty_mm:g} mm uncertainty), below minimum_wd_mm "
+             f"{op.minimum_wd_mm:g}: no Z in the safe range keeps the minimum clearance")
     if not (math.isfinite(op.lens_focal_mm) and op.lens_focal_mm > 0
             and math.isfinite(op.pixel_size_um) and op.pixel_size_um > 0):
         fail("[focusfield] lens_focal_mm and pixel_size_um must be positive")
-    if op.enabled and (not op.measured or op.safe_z_min_mm == op.safe_z_max_mm
-                       or not op.camera_serial.strip() or not op.firmware_id.strip()
-                       or op.fixture_id == "unconfigured" or op.calibration_id == "unconfigured"
-                       or op.wd_uncertainty_mm <= 0):
-        fail("[focusfield] enabling requires a measured fixture, camera, firmware and WD calibration")
+    if op.enabled and op.missing_for_enable():
+        fail("[focusfield] enabled = true still needs: " + "; ".join(op.missing_for_enable()))
 
 
 def parse(data, where="settings"):

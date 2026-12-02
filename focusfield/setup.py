@@ -56,9 +56,12 @@ class ScoutRecipe:
                 or self.min_metric_span <= 0 or self.max_fit_rmse <= 0):
             raise ValueError("Scout interval, steps and limits must fit the measured safe envelope")
         # Validate the worst case before opening devices, including optional widening.
-        lo, hi = (fixture.safe_z_min_mm, fixture.safe_z_max_mm) if self.allow_widen else (self.z_start_mm, self.z_end_mm)
+        lo, hi = fixture.usable_z() if self.allow_widen else (self.z_start_mm, self.z_end_mm)
         if fixture.wd_for_z(lo) - fixture.wd_uncertainty_mm < fixture.minimum_wd_mm - 1e-9:
-            raise ValueError("Scout working distance including uncertainty violates minimum clearance")
+            raise ValueError(f"Scout start Z {lo:g} mm gives a working distance of "
+                             f"{fixture.wd_for_z(lo) - fixture.wd_uncertainty_mm:g} mm including uncertainty, "
+                             f"below the minimum {fixture.minimum_wd_mm:g} mm (lowest allowed Z "
+                             f"{fixture.usable_z()[0]:g} mm)")
         if any(abs(v-round(v, 3)) > 1e-8 for v in (lo, hi, self.z_start_mm, self.z_end_mm, self.step_mm, self.fine_step_mm)):
             raise ValueError("Scout bounds and steps exceed the driver's 0.001 mm command precision")
         if len(set(self.positions(lo, hi)) | set(self.positions(self.z_start_mm, self.z_end_mm))) > self.max_positions:
@@ -74,9 +77,7 @@ class ScoutRecipe:
 
 def suggest_scout(fixture, nominal_wd_mm):
     """Draft a short scout around the requested WD within the measured fixture limits."""
-    safe_lo = max(fixture.safe_z_min_mm,
-                  fixture.z_for_wd(fixture.minimum_wd_mm + fixture.wd_uncertainty_mm))
-    safe_hi = fixture.safe_z_max_mm
+    safe_lo, safe_hi = fixture.usable_z()
     anchor = min(max(fixture.z_for_wd(nominal_wd_mm), safe_lo), safe_hi)
     lo = math.ceil(max(safe_lo, anchor - 0.5) * 1000 - 1e-8) / 1000
     hi = math.floor(min(safe_hi, anchor + 0.5) * 1000 + 1e-8) / 1000
@@ -289,7 +290,7 @@ class SetupController(ScanController):
                     ("Unbracketed", "Insufficient usable scout samples")):
                 raise
             self.writer.manifest['widen_reason'] = str(exc)
-            acquire(s.positions(self.fixture.safe_z_min_mm, self.fixture.safe_z_max_mm))
+            acquire(s.positions(*self.fixture.usable_z()))
             return propose_fine_scan(samples, s, self.fixture, self.recipe)
 
     def run(self):
