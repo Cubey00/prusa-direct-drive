@@ -11,6 +11,6 @@ discard_frames = 2
 exposure_us = 10000.0
 gain = 1.0
 fixed_frequency_cpp = 0.1
-# RGB8 is a provisional control prototype. Raw capture requires a verified format.
-pixel_format = "RGB8"
+# Native 12-bit Bayer measurement. Use RGB8 Quick check for provisional scans.
+pixel_format = "BayerRG12"
 chart_path = "../focusfield/charts/focus_field_chart_layout.json"

@@ -183,7 +183,7 @@ class FocusFieldPanel(QWidget):
         self.nominal_note.setWordWrap(True)
         form.addRow(self.nominal_note)
         self.format = QComboBox()
-        self.format.addItems((["RGB8", "Mono8", "Mono16", "BayerRG8", "BayerRG10p", "BayerRG12p"] if sys.platform == 'darwin'
+        self.format.addItems((["RGB8", "Mono8", "Mono16", "BayerRG8", "BayerRG10p", "BayerRG12p", "BayerRG12"] if sys.platform == 'darwin'
                               else ["RGB8", "Mono8", "Mono10", "Mono12", "Mono16", "BayerRG8", "BayerRG10", "BayerRG12"]))
         advanced_form.addRow("Measurement pixel format", self.format)
         form.addRow(CollapsibleBox("Advanced scan settings", advanced))
@@ -493,7 +493,8 @@ class FocusFieldPanel(QWidget):
         lens = None if self.simulate.isChecked() else self.recipe.lens_calibration
         if self.simulate.isChecked():
             chart = load_chart(self.chart.text())
-            size = int(chart["page_width"] * SimCamera.scale), int(chart["page_height"] * SimCamera.scale)
+            scale = SimCamera.sensor_scale(pixel_format)
+            size = int(chart["page_width"] * scale), int(chart["page_height"] * scale)
         if lens:
             size = lens.image_size_px
         if (self.last_preview and self.last_preview.get("image_size_px")
@@ -917,9 +918,7 @@ class FocusFieldPanel(QWidget):
             xy = self.xy_calibration
             if simulated:
                 xy = simulation_xy_calibration(fixture)
-                chart = load_chart(recipe.chart_path)
-                width = int(chart["page_width"] * SimCamera.scale)
-                height = int(chart["page_height"] * SimCamera.scale)
+                width, height = recipe.expected_width_px, recipe.expected_height_px
                 xy = replace(xy, optical_center_px=(width/2, height/2), image_size_px=(width, height))
             limits = CenteringLimits()
             scout = None
@@ -1176,8 +1175,11 @@ class FocusFieldPanel(QWidget):
                     check_cancel(cancel)
                     self.worker.event.emit("frame", (capture.metadata, capture.pixels))
                     height, width = capture.pixels.shape[:2]
-                    frame_info = (f"Camera {capture.metadata['camera_serial']} · {width} × {height} px · "
-                                  f"{capture.metadata['pixel_format']}")
+                    sample_format = capture.metadata["pixel_format"]
+                    native_format = capture.metadata.get("native_pixel_format", sample_format)
+                    frame_info = f"Camera {capture.metadata['camera_serial']} · {width} × {height} px · {sample_format}"
+                    if native_format != sample_format:
+                        frame_info += f" ({native_format} transport)"
                     printer_wd, printer_reference = ((fixture.wd_for_z(stage.position()), None) if simulated else
                         _preview_printer_wd(fixture, capture.metadata["camera_serial"], cancel))
                     check_cancel(cancel)

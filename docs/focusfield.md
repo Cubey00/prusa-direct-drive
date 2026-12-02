@@ -499,12 +499,15 @@ explicit setup checks. Select **Motion-only dry run** and **Run dry run** under 
 then confirm the completed collision-free dry run before acquiring images. The initial Z
 must already be inside the validated interval.
 
-Unchecking **Simulation** selects **Measurement**. Use a native format verified
-for the camera, either from `verified_pixel_format` or from the measurement recipe when
-the fixture does not specify one. **Quick check** uses RGB8, one frame per position
-and one sweep. Measurement retains the loaded recipe's capture counts and camera
-settings. Alternate sweep direction is available with two or more sweeps. The chart
-check and scan use the selected preset's format, exposure and gain.
+**Measurement** defaults to 12-bit `BayerRG12` in the bundled recipe. Select another
+native format under **Advanced scan settings** or load a recipe with a different
+`pixel_format`. A physical fixture's verified format takes precedence when
+`camera_pipeline_verified` and `verified_pixel_format` are set. If the camera or
+driver cannot supply a native measurement format, select **Quick check** for a
+provisional RGB8 scan with one frame per position and one sweep. Run **Check chart**
+again after changing format. The chart check and scan use the selected preset's
+format, exposure and gain. Measurement retains the loaded recipe's capture counts
+and camera settings. Alternate sweep direction is available with two or more sweeps.
 
 The adapter sends absolute Z only, waits for the driver's M400 and checks position before
 and after capture. It never homes (`G28`), probes, starts force metrics, or touches the chart.
@@ -540,9 +543,17 @@ camera identity, exposure/gain, timestamp, frame counter and processing provenan
 
 | Backend | Native raw path | Scope |
 | --- | --- | --- |
-| Windows/Linux IDS peak | Unpacked Mono8/10/12/16, BayerRG8/10/12 | Format selected before payload buffers are allocated; no IPL RGB conversion in raw capture. Requires installed IDS peak SDK and actual format support. |
-| macOS SCC/Aravis | Mono8/16, BayerRG8, standard BayerRG10p/12p | Focus-Field recipes use the pinned SCC decoder. The camera must advertise the requested format. |
+| Windows/Linux IDS peak | Unpacked Mono8/10/12/16 and BayerRG8/10/12, plus IDS-packed BayerRG12g24IDS | A `BayerRG12` recipe prefers unpacked transport when available and otherwise selects `BayerRG12g24IDS` before allocating buffers. IDS peak IPL unpacks to BayerRG12 with no demosaicing or RGB conversion. |
+| macOS SCC/Aravis | Mono8/16, BayerRG8, standard BayerRG10p/12p, plus IDS-packed BayerRG12g24IDS | A `BayerRG12` recipe selects `BayerRG12g24IDS` with the SCC version pinned in `requirements-macos.txt`. For cameras with standard PFNC `BayerRG12p`, select that format explicitly. |
 | Simulator | Recipe formats, generated samples | Control/analysis validation only; no physical measurement claim. |
+
+IDS lists `BayerRG10g40IDS` and `BayerRG12g24IDS` for the U3-38L1XLS-C Rev.1.2.
+[IDS camera specifications](https://en.ids-imaging.com/store/u3-38l1xls-rev-1-2.html)
+
+For this camera, the 8-bit Quick check is an RGB8 conversion from a supported
+native transport. Measurement fails if the requested raw format is unavailable.
+The frame manifest records the decoded sample format and the actual transport
+format separately as `pixel_format` and `native_pixel_format`.
 
 Transport streams restart after each settle interval to discard queued and in-flight
 frames, then configured frames are discarded before recording. Host receive timestamps
@@ -574,17 +585,16 @@ close it concurrently with an active read.
 On the supervised camera host, explicitly run (this opens a camera but never a printer):
 
 ```sh
-python -m focusfield camera-check --output camera_evidence --pixel-format BayerRG8
+python -m focusfield camera-check --output camera_evidence --pixel-format BayerRG12
 ```
 
 This records native TIFFs before/after restart plus sequence checks, dimensions, payload,
 depth/CFA, intensity range and format/readback metadata. IDS inventory enumerates available
 GenICam formats and reads ROI, binning/decimation, reversal, black level, gamma/sharpening,
 gain and auto-exposure controls. Missing controls remain `null`/unknown, never assumed off.
-Select one of the recipe formats above for this command. Photo control's full-resolution
-FITS option also supports `BayerRG12g24IDS`. Unpacked >8-bit IDS formats use
-`get_numpy_2D_16()`, the 16-bit view confirmed
-by inspection of the [IDS peak IPL bindings](https://pypi.org/project/ids-peak-ipl/) 1.18.0.
+Unpacked IDS samples above 8 bits use the 16-bit view `get_numpy_2D_16()` from
+the [IDS peak IPL bindings](https://pypi.org/project/ids-peak-ipl/). The 12-bit
+codes (0–4095) are stored unchanged in uint16 TIFFs.
 Raw Bayer requires even ROI offsets and no axis reversal; binning/subsampling is rejected.
 This is a candidate decoder support matrix, not verification on the U3-38L1XLS-C.
 Inspect actual native samples/known targets and document the processing/timing experiments
@@ -661,6 +671,9 @@ rejection, missing corners, clipping and asymmetric field coverage. No real raw 
 plus SFRMAT5/Imatest result was supplied, so recognized-tool agreement on actual hardware
 remains an explicit validation gap.
 
+MTF edge crops use the original sample intensities normalized to floating point
+by the declared full scale (4095 for 12-bit). ESF, LSF and FFT use those values.
+The preview and the separate OpenCV marker-detection image use 8-bit copies.
 RGB8 uses green-channel samples. BayerRG uses one green sublattice (even rows, odd columns),
 with sampling pitch **two original sensor pixels in both axes**. Results are converted
 to cycles per original sensor pixel, with green-lattice Nyquist 0.25 cycles/sensor pixel.

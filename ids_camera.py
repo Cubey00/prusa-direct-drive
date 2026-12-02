@@ -2,7 +2,8 @@ import numpy as np
 import sys
 
 
-BAYER12_WIRE_FORMATS = ("BayerRG12g24IDS", "BayerRG12")
+IDS_GROUPED_BAYER12 = "BayerRG12g24IDS"
+BAYER12_WIRE_FORMATS = (IDS_GROUPED_BAYER12, "BayerRG12")
 
 if sys.platform != "darwin":
     from ids_peak import ids_peak as peak
@@ -140,18 +141,26 @@ class IDS_Camera:
                 self.device.RemoteDevice().NodeMaps()[0]
             )
 
-            # Native UNPACKED formats only. Select before allocating payload buffers.
+            # Select the transport format before allocating payload buffers.
             if pixel_format is not None:
                 supported = {"Mono8", "Mono10", "Mono12", "Mono16", "BayerRG8", "BayerRG10", "BayerRG12"}
                 if pixel_format not in supported:
-                    raise ValueError("IDS raw capture requires a supported unpacked Mono/BayerRG format")
-                self.remote_nodemap.FindNode("PixelFormat").SetCurrentEntry(pixel_format)
+                    raise ValueError("IDS raw capture requires a supported Mono/BayerRG format")
+                pixel_node = self.remote_nodemap.FindNode("PixelFormat")
+                wire_format = pixel_format
+                if pixel_format == "BayerRG12":
+                    available = self.diagnostics()["available_pixel_formats"]
+                    if "BayerRG12" not in available and IDS_GROUPED_BAYER12 in available:
+                        wire_format = IDS_GROUPED_BAYER12
+                        if not hasattr(ids_peak_ipl, "PixelFormatName_BayerRG12g24IDS"):
+                            raise RuntimeError("Update IDS peak IPL for BayerRG12g24IDS, or use Quick check (RGB8)")
+                pixel_node.SetCurrentEntry(wire_format)
                 for name in ("ExposureAuto", "GainAuto"):
                     try:
                         self.remote_nodemap.FindNode(name).SetCurrentEntry("Off")
                     except Exception:
                         pass  # Capture readback is checked; physical processing verification is still required.
-                if self.remote_nodemap.FindNode("PixelFormat").CurrentEntry().SymbolicValue() != pixel_format:
+                if pixel_node.CurrentEntry().SymbolicValue() != wire_format:
                     raise RuntimeError("Native pixel format readback differs from requested format")
 
 
@@ -473,7 +482,7 @@ class IDS_Camera:
             if buffer.PixelFormat() != getattr(ids_peak_ipl, f"PixelFormatName_{source_format}"):
                 raise RuntimeError("IDS frame pixel format differs from the camera setting")
             native = ids_peak_ipl_extension.BufferToImage(buffer)
-            if source_format == "BayerRG12g24IDS":
+            if source_format == IDS_GROUPED_BAYER12:
                 # Expand the IDS transport packing into one 12-bit sample per pixel, retaining RGGB.
                 native = native.ConvertTo(ids_peak_ipl.PixelFormatName_BayerRG12)
             self._last_frame_info = self._buffer_info(buffer)

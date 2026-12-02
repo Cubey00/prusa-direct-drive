@@ -42,3 +42,33 @@ def test_bayer_green_sampling_has_correct_sensor_frequency_units():
     assert result.mtf50_cpp == pytest.approx(np.sqrt(2*np.log(2))/(2*np.pi*1.5)/2, rel=0.08)
     with pytest.raises(ValueError, match="Nyquist"):
         slanted_edge(plane, sensor_pitch=2, fixed_frequency_cpp=0.3)
+
+
+def test_tiff_round_trip_keeps_bayer_low_bits_used_by_mtf(tmp_path):
+    import tifffile
+    from focusfield.acquisition import Capture, capture_metadata
+    from focusfield.chart import load_chart
+    from focusfield.config import Recipe, simulation_fixture
+    from focusfield.data import RunWriter
+    from machine_settings import SETTINGS
+
+    recipe = Recipe(pixel_format="BayerRG12")
+    writer = RunWriter(tmp_path, recipe, simulation_fixture(), SETTINGS, load_chart(recipe.chart_path), simulated=True)
+    edge = gaussian_edge(1.5)
+    base = np.floor(edge * 256).astype(np.uint16) * 16
+    with_low_bits = base + np.where(edge >= 0.5, 5, 0).astype(np.uint16)
+    np.testing.assert_array_equal((base / 4095 * 255).astype(np.uint8),
+                                  (with_low_bits / 4095 * 255).astype(np.uint8))
+    mtfs = []
+    for green in (base, with_low_bits):
+        mosaic = np.full((edge.shape[0]*2, edge.shape[1]*2), 4095, dtype=np.uint16)
+        mosaic[::2, 1::2] = green
+        meta = capture_metadata("BayerRG12", "TEST", 10000, 1, native_pixel_format="BayerRG12g24IDS")
+        record = writer.add(Capture(mosaic, meta))
+        stored = tifffile.imread(writer.path / record["image"])
+        assert stored.dtype == np.uint16 and record["bit_depth"] == 12
+        assert record["native_pixel_format"] == "BayerRG12g24IDS"
+        np.testing.assert_array_equal(stored, mosaic)
+        plane, pitch = analysis_plane(stored, record)
+        mtfs.append(slanted_edge(plane[12:-12, 4:-4], sensor_pitch=pitch).fixed_mtf)
+    assert abs(mtfs[0] - mtfs[1]) > 1e-5

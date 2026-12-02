@@ -61,13 +61,16 @@ class IDS_Camera:
                 raise RuntimeError(f"Camera {camera_id} is busy: {exc}") from exc
             self._camera = manager.open(camera_id)
             if pixel_format is not None:
+                # FocusField uses the unpacked sample name in recipes and records.
+                if pixel_format == "BayerRG12":
+                    pixel_format = IDS_GROUPED_BAYER12
                 if pixel_format not in RAW_FORMATS:
                     raise ValueError("macOS raw capture requires a verified SCC pixel format")
                 if not lookup(pixel_format).decodable:
                     raise RuntimeError(SCC_UPDATE_GUIDANCE)
                 if pixel_format not in self._camera.capabilities().pixel_formats:
                     raise RuntimeError(f"Camera does not offer {pixel_format}")
-                self._camera.configure(CameraConfiguration(pixel_format=pixel_format))
+                self._set_capture_config(pixel_format=pixel_format)
             # The legacy snap contract is RGB8. Never guess vendor-specific packing.
             pixel_format = self._camera.configuration.pixel_format
             if not lookup(pixel_format).decodable:

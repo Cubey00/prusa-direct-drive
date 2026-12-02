@@ -88,7 +88,8 @@ class FrameGuard:
             raise ValueError("Duplicate or reordered host capture sequence")
         if timestamp == self.last_time and sequence is None:
             raise ValueError("Equal host timestamps require an ordered capture sequence")
-        identity = (m["camera_serial"], m["pixel_format"], m.get("width_px"), m.get("height_px"))
+        identity = (m["camera_serial"], m["pixel_format"], m.get("native_pixel_format"),
+                    m.get("width_px"), m.get("height_px"))
         if self.identity is not None and identity != self.identity:
             raise ValueError("Camera identity, format or dimensions changed")
         frame_id = m.get("device_frame_id")
@@ -170,6 +171,8 @@ class CameraAdapter:
             capture = Capture(pixels, metadata).validate()
         else:
             capture = self.camera.capture_raw().validate()
+            if capture.metadata["pixel_format"] != self.recipe.pixel_format:
+                raise ValueError("Camera pixel format differs from recipe")
         check_cancel(self.cancel)
         self.guard.check(capture)
         capture.metadata["freshness"] = self.freshness
