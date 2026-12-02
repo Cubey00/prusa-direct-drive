@@ -65,7 +65,10 @@ def validate_reference(fixture):
     return asdict(record)
 
 
-def save_reference(record, output, settings_path):
+def save_reference(record, output, settings_path, safe_z=None):
+    """Write the record (immutable) and point [focusfield] at it. safe_z = (min, max): the safe Z
+    range entered with it, saved in the same settings write (the range must contain the record's Z,
+    and the old range may be the unset 0-0)."""
     from .data import atomic_json
     from machine_settings import save_values
     record.validate()
@@ -74,17 +77,22 @@ def save_reference(record, output, settings_path):
         raise ValueError("Choose a new WD reference filename; calibration records are immutable")
     from machine_settings import load
     fixture = load(settings_path).focusfield
+    lo, hi = (fixture.safe_z_min_mm, fixture.safe_z_max_mm) if safe_z is None else map(float, safe_z)
     for z in (record.reference_z_mm, record.check_z_mm):
         # Check before writing: a record the settings then refuse would burn its filename.
-        if not fixture.safe_z_min_mm <= z <= fixture.safe_z_max_mm:
-            raise ValueError(f"Z {z:g} mm is outside the safe Z range {fixture.safe_z_min_mm:g}–"
-                             f"{fixture.safe_z_max_mm:g} mm in [focusfield]; set that range first")
-    atomic_json(path, asdict(record))
+        if not lo <= z <= hi:
+            raise ValueError(f"Z {z:g} mm is outside the safe Z range {lo:g}–{hi:g} mm in [focusfield]; "
+                             "set that range first")
     # A new reference never enables motion or attests a safe mechanical envelope.
-    return save_values("focusfield", dict(enabled=False, fixture_id=record.fixture_id,
-        camera_serial=record.camera_serial, calibration_id=record.calibration_id,
-        reference_z_mm=record.reference_z_mm, reference_wd_mm=record.reference_wd_mm,
-        wd_uncertainty_mm=record.uncertainty_mm, wd_reference_record=str(path)), path=settings_path)
+    values = dict(enabled=False, fixture_id=record.fixture_id,
+                  camera_serial=record.camera_serial, calibration_id=record.calibration_id,
+                  reference_z_mm=record.reference_z_mm, reference_wd_mm=record.reference_wd_mm,
+                  wd_uncertainty_mm=record.uncertainty_mm, wd_reference_record=str(path))
+    if safe_z is not None:
+        values.update(safe_z_min_mm=lo, safe_z_max_mm=hi)
+    save_values("focusfield", values, path=settings_path, dry_run=True)   # all settings checks, before the record exists
+    atomic_json(path, asdict(record))
+    return save_values("focusfield", values, path=settings_path)
 
 
 @dataclass(frozen=True)

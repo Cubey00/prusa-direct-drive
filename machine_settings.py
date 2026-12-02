@@ -460,10 +460,11 @@ def parse(data, where="settings"):
     return s
 
 
-def save_values(section, values, path=None):
+def save_values(section, values, path=None, dry_run=False):
     """Change `key = value` lines of one [section] in the TOML file, keeping every comment. The new
     file is validated first; on a SettingsError nothing is written. Returns the new Settings
-    (modules that copied values at import keep the old ones until the app restarts)."""
+    (modules that copied values at import keep the old ones until the app restarts).
+    dry_run: only validate (raises the same SettingsError), write nothing."""
     import re
     path = Path(path or os.environ.get(ENV_VAR) or DEFAULT_PATH)
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
@@ -494,7 +495,8 @@ def save_values(section, values, path=None):
     except tomllib.TOMLDecodeError as e:
         raise SettingsError(f"{path.name}: {e}") from None
     settings = parse(data, str(path))          # raises before anything is written
-    path.write_text(new_text, encoding="utf-8")
+    if not dry_run:
+        path.write_text(new_text, encoding="utf-8")
     return settings
 
 

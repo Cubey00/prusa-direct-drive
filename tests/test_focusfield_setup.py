@@ -309,6 +309,14 @@ def test_wd_reference_sign_identity_audit_and_disabled_save(tmp_path, verified_o
     assert validate_reference(load(settings).focusfield)['method'] == record.method
     with pytest.raises(ValueError, match='immutable'):
         save_reference(record, tmp_path / 'new.json', settings)
+    # From the unset range 0-0: the range entered with the record is saved in the same write.
+    settings.write_text(DEFAULT_PATH.read_text(encoding='utf-8'), encoding='utf-8')
+    saved = save_reference(record, tmp_path / 'ranged.json', settings, safe_z=(99, 101))
+    assert (saved.focusfield.safe_z_min_mm, saved.focusfield.safe_z_max_mm) == (99, 101)
+    assert saved.focusfield.reference_z_mm == record.reference_z_mm
+    with pytest.raises(ValueError, match='outside the safe Z range'):
+        save_reference(record, tmp_path / 'other.json', settings, safe_z=(101, 120))
+    assert not (tmp_path / 'other.json').exists()
 
 
 def test_guarded_xy_serial_failure_and_stop_never_dispatch_later_motion(monkeypatch, verified_optical_fixture):

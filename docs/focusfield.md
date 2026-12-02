@@ -213,9 +213,15 @@ The software does not perform those physical verifications or authorize unattend
 
 ### Record the physical WD reference (no automatic motion)
 
-Set the safe Z range first (**Fixture settings…**, or `safe_z_min_mm` / `safe_z_max_mm` in
-`[focusfield]`), with motion disabled. The range must include both Z positions of the WD reference.
-Use **Record measured WD reference… (no motion)**. The window fills in what it can: the
+Use **Record measured WD reference… (no motion)**, with motion disabled. Its **Safe Z range** box
+sets `safe_z_min_mm` / `safe_z_max_mm` in `[focusfield]` (0–0 until set; **Fixture settings…**
+sets the same range): raise the bed with the printer's menu until the lens almost touches the
+chart, take that Z plus a margin as the closest (min) Z, and the largest Z you want to use as the
+farthest (max, at most `printer.z_max`). **Read from printer** fills either one from the printer's
+current Z. The range must include both Z positions of the WD reference, and at the farthest Z the
+working distance (minus its uncertainty) must reach `minimum_wd_mm`; motion itself starts at the
+higher of the safe Z and the minimum-WD Z (`usable_z`). The range is saved together with the
+record, in one checked write of `machine_settings.toml`. The window fills in what it can: the
 fixture name from the settings, the camera serial from the last camera frame (press **Check
 chart** once) or the loaded lens calibration, the operator from the login name, and the
 "measured from", method and accuracy from the previous record. Chart notes are optional.

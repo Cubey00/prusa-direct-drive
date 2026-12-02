@@ -77,3 +77,41 @@ def test_save_stays_on_a_small_screen(qtbot, fixture, monkeypatch):
     save = dialog.save_button
     bottom = save.mapTo(dialog, save.rect().bottomLeft()).y()
     assert save.isVisible() and 0 < bottom <= dialog.height()
+
+
+def test_safe_z_range_is_set_in_the_window(qtbot, fixture):
+    """With the unset range 0-0 in the settings the range is entered here, and saved with the record."""
+    dialog = make(qtbot, replace(fixture, safe_z_min_mm=0.0, safe_z_max_mm=0.0, reference_z_mm=0.0),
+                  camera_serial="X", z_max=273.0)
+    dialog.fixture_id.setText("mount-1")
+    dialog.z[0].setValue(55)
+    dialog.z[1].setValue(57)
+    dialog.wd[0].setValue(12)
+    dialog.wd[1].setValue(14)
+    assert not dialog.save_button.isEnabled() and "Set the safe Z range" in dialog.verdict.text()
+    dialog.safe_min.setValue(54)
+    dialog.safe_max.setValue(300)
+    assert "at most 273" in dialog.verdict.text()
+    dialog.safe_max.setValue(80)
+    assert dialog.save_button.isEnabled(), dialog.verdict.text()
+    dialog.safe_min.setValue(56)                     # position 1 (Z 55) now outside
+    assert not dialog.save_button.isEnabled() and "outside the safe Z range 56–80" in dialog.verdict.text()
+    dialog.safe_min.setValue(54)
+    dialog.save()
+    assert dialog.record is not None and dialog.safe_range == (54, 80)
+
+
+def test_some_z_in_the_range_must_keep_the_minimum_working_distance(qtbot, fixture):
+    """The closest Z may be below the minimum WD (motion starts higher, usable_z); a range where
+    even the farthest Z cannot keep it is refused."""
+    dialog = make(qtbot, replace(fixture, minimum_wd_mm=5.0), camera_serial="X")
+    dialog.fixture_id.setText("mount-1")
+    dialog.z[0].setValue(85)
+    dialog.z[1].setValue(86)
+    dialog.wd[0].setValue(3)                         # WD 3 at Z 85, 4 at Z 86
+    dialog.wd[1].setValue(4)
+    dialog.safe_min.setValue(80)
+    dialog.safe_max.setValue(86)                     # WD at most 4 - accuracy: never 5
+    assert not dialog.save_button.isEnabled() and "minimum 5" in dialog.verdict.text()
+    dialog.safe_max.setValue(95)                     # WD 13 there: fine, even with Z 80 at WD -2
+    assert dialog.save_button.isEnabled(), dialog.verdict.text()

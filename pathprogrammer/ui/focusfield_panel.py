@@ -800,14 +800,14 @@ class FocusFieldPanel(QWidget):
     def record_wd_reference(self):
         try:
             settings = load_settings()
-            record = measured_wd_dialog(self, settings.focusfield, camera_serial=self._known_camera_serial(),
-                                        read_z=self._read_printer_z)
+            record, safe_z = measured_wd_dialog(self, settings.focusfield, camera_serial=self._known_camera_serial(),
+                                                read_z=self._read_printer_z, z_max=settings.printer.z_max)
             if record is None:
                 return
             path, _ = QFileDialog.getSaveFileName(self, "Save immutable measured WD reference", "wd_reference.json", "JSON (*.json)")
             if not path:
                 return
-            self.fixture_profile = save_reference(record, path, settings.path).focusfield
+            self.fixture_profile = save_reference(record, path, settings.path, safe_z).focusfield
             self.invalidate_preview()
             self.status.append(f"Measured WD reference saved to {path}. Physical motion remains disabled; verify all other calibration and safety checks.")
         except Exception as exc:

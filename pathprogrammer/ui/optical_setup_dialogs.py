@@ -89,11 +89,13 @@ class WDReferenceDialog(QDialog):
     wrong before Save is allowed. `read_z` (optional) returns the printer's current Z; it only
     reads, it never moves anything."""
 
-    def __init__(self, parent, fixture, *, camera_serial=None, read_z=None):
+    def __init__(self, parent, fixture, *, camera_serial=None, read_z=None, z_max=None):
         super().__init__(parent)
         self.fixture = fixture
         self.read_z = read_z
+        self.z_max = z_max                # printer.z_max: the safe range must stay below it
         self.record = None
+        self.safe_range = None            # (min, max) entered here; saved together with the record
         previous = _previous_record(fixture)
         self.setWindowTitle("Record measured working distance (no motion)")
         body = QWidget()
@@ -157,6 +159,29 @@ class WDReferenceDialog(QDialog):
         form.addRow("Chart notes", self.notes)
         layout.addWidget(how)
 
+        # --- safe Z range ------------------------------------------------------------------
+        limits = QGroupBox("Safe Z range")
+        grid = QGridLayout(limits)
+        self.safe_min, self.safe_max = self._mm_box(fixture.safe_z_min_mm), self._mm_box(fixture.safe_z_max_mm)
+        for row, (name, box) in enumerate((("Closest (min Z)", self.safe_min),
+                                           ("Farthest (max Z)", self.safe_max))):
+            grid.addWidget(QLabel(name), row, 0)
+            grid.addWidget(box, row, 1)
+            read = QPushButton("Read from printer")
+            read.setAutoDefault(False)
+            read.setToolTip("Asks the printer for its current Z over USB. Does not move it.")
+            read.setEnabled(read_z is not None)
+            read.clicked.connect(lambda _=False, b=box: self._read_printer_z(b))
+            grid.addWidget(read, row, 2)
+        top = f" (at most {z_max:g} mm, the printer's lowest bed position)" if z_max else ""
+        grid.addWidget(_hint(
+            "The printer Z values between which the bed with the chart may stand without the lens or housing "
+            "touching it. A smaller Z brings the bed closer. Raise the bed with the printer's menu until the "
+            "lens almost touches the chart, and take that Z plus a margin (e.g. 2 mm) as the closest; the "
+            f"farthest is the largest Z you want to use{top}. Saved in machine_settings.toml [focusfield] "
+            "together with this record."), 2, 0, 1, 3)
+        layout.addWidget(limits)
+
         # --- the two measurements ----------------------------------------------------------
         pairs = QGroupBox("Measurements")
         grid = QGridLayout(pairs)
@@ -180,9 +205,8 @@ class WDReferenceDialog(QDialog):
             grid.addWidget(wd_box, row, 3)
             self.z.append(z_box)
             self.wd.append(wd_box)
-        safe = (f"Both Z values must lie in the safe Z range {fixture.safe_z_min_mm:g}–{fixture.safe_z_max_mm:g} mm "
-                "([focusfield] safe_z_min_mm / safe_z_max_mm in machine_settings.toml). ")
-        grid.addWidget(_hint(safe + "Printer Z: the Z on the printer's display. Measured WD: lens to chart, "
+        grid.addWidget(_hint("Both Z values must lie in the safe Z range above. "
+                             "Printer Z: the Z on the printer's display. Measured WD: lens to chart, "
                              "measured by you; it cannot be taken from the camera image."), 3, 0, 1, 4)
         self.verdict = QLabel()
         self.verdict.setWordWrap(True)
@@ -195,7 +219,7 @@ class WDReferenceDialog(QDialog):
         buttons.rejected.connect(self.reject)
         self._fit = scrolling_dialog(self, body, buttons)
 
-        for box in (*self.z, *self.wd, self.uncertainty):
+        for box in (*self.z, *self.wd, self.uncertainty, self.safe_min, self.safe_max):
             box.valueChanged.connect(self.update_check)
         for edit in (self.fixture_id, self.camera_serial, self.operator):
             edit.textChanged.connect(self.update_check)
@@ -244,12 +268,26 @@ class WDReferenceDialog(QDialog):
                                             ("operator", "who measured"), ("lens_reference_plane", "where you measured from"),
                                             ("method", "what you measured with")) if not v[key]]
         issues = ["Fill in " + ", ".join(missing) + "."] if missing else []
-        outside = [z for z in (v["reference_z_mm"], v["check_z_mm"]) if not f.safe_z_min_mm <= z <= f.safe_z_max_mm]
-        if outside:
-            issues.append(f"Z {outside[0]:g} mm is outside the safe Z range "
-                          f"{f.safe_z_min_mm:g}–{f.safe_z_max_mm:g} mm; set that range first.")
+        lo, hi = self.safe_min.value(), self.safe_max.value()
+        if hi <= lo:
+            issues.append("Set the safe Z range: the farthest Z must be larger than the closest.")
+        elif self.z_max is not None and hi > self.z_max:
+            issues.append(f"The farthest Z may be at most {self.z_max:g} mm (the printer's lowest bed position).")
+        else:
+            outside = [z for z in (v["reference_z_mm"], v["check_z_mm"]) if not lo <= z <= hi]
+            if outside:
+                issues.append(f"Z {outside[0]:g} mm is outside the safe Z range {lo:g}–{hi:g} mm.")
         if min(v["reference_wd_mm"], v["check_wd_mm"]) <= 0:
             issues.append("Enter both measured working distances.")
+        elif hi > lo:
+            # Same rule as machine_settings: the safe Z (mechanical) and minimum_wd_mm (optical) are
+            # separate limits, motion starts at the higher one; only a range where even the farthest Z
+            # stays below the minimum WD is refused.
+            far_wd = v["reference_wd_mm"] + hi - v["reference_z_mm"] - v["uncertainty_mm"]
+            if far_wd < f.minimum_wd_mm:
+                issues.append(f"Even at the farthest Z ({hi:g} mm) the WD would be only {far_wd:.2f} mm (minus the "
+                              f"accuracy), less than the minimum {f.minimum_wd_mm:g} mm ([focusfield] "
+                              "minimum_wd_mm): raise the farthest Z.")
         return issues
 
     def slope_text(self):
@@ -284,13 +322,15 @@ class WDReferenceDialog(QDialog):
         except ValueError as exc:
             QMessageBox.warning(self, "WD reference", str(exc))
             return
+        self.safe_range = (self.safe_min.value(), self.safe_max.value())
         self.accept()
 
 
-def measured_wd_dialog(parent, fixture, *, camera_serial=None, read_z=None):
-    dialog = WDReferenceDialog(parent, fixture, camera_serial=camera_serial, read_z=read_z)
+def measured_wd_dialog(parent, fixture, *, camera_serial=None, read_z=None, z_max=None):
+    """(record, (safe_z_min_mm, safe_z_max_mm)) or (None, None) when cancelled."""
+    dialog = WDReferenceDialog(parent, fixture, camera_serial=camera_serial, read_z=read_z, z_max=z_max)
     dialog.exec()
-    return dialog.record
+    return dialog.record, dialog.safe_range
 
 
 def xy_mapping_dialog(parent, fixture, nominal_wd_mm, previous=None):
