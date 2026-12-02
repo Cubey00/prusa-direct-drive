@@ -37,6 +37,27 @@ def test_mnist_measure_shows_stroke_and_first_contact_clearance(qtbot):
     assert "3.1 mm, including Z uncertainty" in box.stroke_note.text()
 
 
+def test_mnist_measure_has_help_for_each_input(qtbot):
+    from PySide6.QtWidgets import QToolButton
+    from pathprogrammer.ui.measure_box import MeasureBox
+
+    box = MeasureBox()
+    qtbot.addWidget(box)
+    box.set_benchmark_mode("small")
+    help_buttons = {button.accessibleName(): button for button in box.findChildren(QToolButton)}
+
+    assert set(help_buttons) == {
+        "About Protocol", "About Random touch count", "About Random seed", "About Grid rows", "About Grid columns",
+        "About Bed clearance margin", "About Z uncertainty", "About XY uncertainty", "About Max force",
+        "About Down per step", "About Steps", "About Hover height", "About Fast approach", "About Slow last part",
+        "About Slow speed",
+    }
+    assert not box.grid_rows.isEnabled()
+    assert help_buttons["About Grid rows"].isEnabled()
+    row_help, = help_buttons["About Grid rows"].menu().actions()
+    assert row_help.defaultWidget().text() == box.grid_rows.accessibleDescription()
+
+
 def test_target_is_above_part_one(win, plate):
     settings, manifest = calibrate(plate)
     t = measure.hover_target(manifest, settings)

@@ -22,6 +22,25 @@ def test_mnist_import_shows_size_for_the_selected_scale(qtbot):
     assert "36 mm in XY" in dialog.scale_note.text()
 
 
+def test_mnist_import_has_help_for_each_input(qtbot):
+    from PySide6.QtWidgets import QToolButton
+
+    dialog = plates_panel.MnistImportDialog(active_diameter=22)
+    qtbot.addWidget(dialog)
+    help_buttons = {button.accessibleName(): button for button in dialog.findChildren(QToolButton)}
+
+    assert set(help_buttons) == {
+        "About Split", "About Dataset revision", "About Sample IDs", "About Sample limit",
+        "About Print scale", "About Small diameter fraction", "About Grid sample longest side multiple",
+        "About Printed height above bed", "About Active sensor diameter",
+    }
+    id_help, = help_buttons["About Sample IDs"].menu().actions()
+    assert id_help.defaultWidget().text() == dialog.ids.accessibleDescription()
+    revision_help, = help_buttons["About Dataset revision"].menu().actions()
+    assert revision_help.defaultWidget().text() == dialog.revision.accessibleDescription()
+    assert id_help.defaultWidget().text() != revision_help.defaultWidget().text()
+
+
 @pytest.fixture
 def panel(qtbot, tmp_path, monkeypatch):
     monkeypatch.setattr(plates_panel, "TESTSET_DIR", tmp_path / "testset")
@@ -37,6 +56,55 @@ def panel(qtbot, tmp_path, monkeypatch):
     p.resize(450, 600)
     p.show()
     return p
+
+
+def test_mnist_import_installs_only_missing_support_and_keeps_inputs(panel, qtbot, monkeypatch):
+    commands, prompts = [], []
+
+    def install(command, **_):
+        commands.append(command)
+        return plates_panel.subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(plates_panel.subprocess, "run", install)
+    monkeypatch.setattr(plates_panel.mnist3d, "missing_import_packages", lambda: () if commands else ("datasets",))
+    monkeypatch.setattr(plates_panel.QMessageBox, "question",
+                        lambda *args: prompts.append(args[2]) or plates_panel.QMessageBox.Yes)
+    real_run = pipeline.run
+    mesh = trimesh.creation.box(extents=(0.008, 0.004, 0.002))
+    row = {"id": 712, "label": 1, "mesh.vertices": mesh.vertices, "mesh.faces": mesh.faces}
+    monkeypatch.setattr(pipeline, "run", partial(real_run, mnist_rows=[row]))
+    options = plates_panel.mnist3d.ImportOptions(ids=(712,))
+
+    assert panel.import_mnist(options)
+    qtbot.waitUntil(lambda: panel.result is not None, timeout=10000)
+    assert "datasets" in prompts[0]
+    assert commands == [[plates_panel.sys.executable, "-m", "pip", "install", "--no-input", "datasets"]]
+    assert panel.result["manifests"][0]["parts"][0]["mnist3d"]["sample_id"] == 712
+
+
+def test_mnist_import_can_cancel_setup(panel, monkeypatch):
+    monkeypatch.setattr(plates_panel.mnist3d, "missing_import_packages", lambda: ("datasets", "manifold3d"))
+    monkeypatch.setattr(plates_panel.QMessageBox, "question", lambda *_: plates_panel.QMessageBox.Cancel)
+    monkeypatch.setattr(plates_panel.subprocess, "run", lambda *_1, **_2: pytest.fail("Setup was cancelled"))
+    assert not panel.import_mnist(plates_panel.mnist3d.ImportOptions())
+    assert not panel.is_busy()
+
+
+def test_mnist_setup_failure_reports_pip_output_and_retry_command(panel, qtbot, monkeypatch):
+    warnings = []
+    monkeypatch.setattr(plates_panel.mnist3d, "missing_import_packages", lambda: ("datasets",))
+    monkeypatch.setattr(plates_panel.QMessageBox, "question", lambda *_: plates_panel.QMessageBox.Yes)
+    monkeypatch.setattr(plates_panel.QMessageBox, "warning", lambda _, title, message: warnings.append((title, message)))
+    monkeypatch.setattr(plates_panel.subprocess, "run", lambda command, **_: plates_panel.subprocess.CompletedProcess(
+        command, 1, "", "pip index is unreachable"))
+    monkeypatch.setattr(pipeline, "run", lambda *_1, **_2: pytest.fail("Import ran after failed setup"))
+
+    assert panel.import_mnist(plates_panel.mnist3d.ImportOptions())
+    qtbot.waitUntil(lambda: bool(warnings), timeout=10000)
+    assert warnings[0][0] == "MNIST 3D setup"
+    assert "python -m pip install datasets manifold3d" in warnings[0][1]
+    assert "pip index is unreachable" in panel.log.toPlainText()
+    assert panel.log_box.is_expanded() and not panel.is_busy()
 
 
 def test_import_testset_builds_one_plate_and_tries_to_slice(panel, qtbot, tmp_path):

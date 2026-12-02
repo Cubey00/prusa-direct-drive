@@ -4,7 +4,7 @@ from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox
 
 from .. import measure, tactile_mnist
 from ..measure import HOVER_TEXT
-from .style import action_button, input_guide_button
+from .style import action_button, add_input_help_row
 
 INDIGO, INDIGO_DARK = "#4f46e5", "#4338ca"
 GREEN, GREEN_DARK = "#16a34a", "#15803d"
@@ -44,9 +44,9 @@ class MeasureBox(QGroupBox):
         self.n_steps.setToolTip("Number of indentation steps after the first-contact photo. Each completed step adds a photo.")
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
-        form.addRow("Max force", self.max_force)
-        form.addRow("Down per step", self.step_mm)
-        form.addRow("Steps", self.n_steps)
+        for label, widget in (("Max force", self.max_force), ("Down per step", self.step_mm),
+                              ("Steps", self.n_steps)):
+            add_input_help_row(form, label, widget, widget.toolTip())
         proc_row = QHBoxLayout()
         proc_row.addWidget(self.proc_btn, 1)
         proc_row.addLayout(form)
@@ -76,10 +76,9 @@ class MeasureBox(QGroupBox):
                                "in Tactile MNIST. Lower speeds give the load cell more time to detect contact.")
         approach = QFormLayout()
         approach.setContentsMargins(0, 0, 0, 0)
-        approach.addRow("Hover height", self.hover_mm)
-        approach.addRow("Fast approach", self.fast_speed)
-        approach.addRow("Slow last part", self.slow_zone)
-        approach.addRow("Slow speed", self.slow_speed)
+        for label, widget in (("Hover height", self.hover_mm), ("Fast approach", self.fast_speed),
+                              ("Slow last part", self.slow_zone), ("Slow speed", self.slow_speed)):
+            add_input_help_row(approach, label, widget, widget.toolTip())
         self.hover_btn = QPushButton(f"Hover {HOVER_TEXT} above point 1")
         self.hover_btn.setToolTip("The bed lowers to a safe height, the head drives to the first part of the "
                                   f"plate and the sensor stops {HOVER_TEXT} above its top")
@@ -141,16 +140,9 @@ class MeasureBox(QGroupBox):
             ("XY uncertainty", self.xy_uncertainty, self.xy_uncertainty.toolTip()),
         )
         for label, widget, explanation in fields:
-            controls.addRow(label, widget)
-            controls.labelForField(widget).setToolTip(explanation)
+            add_input_help_row(controls, label, widget, explanation)
         self.stroke_note = QLabel(wordWrap=True)
         controls.addRow(self.stroke_note)
-        procedure_fields = tuple((label, w, w.toolTip()) for label, w in (
-            ("Max force", self.max_force), ("Down per step", self.step_mm), ("Steps", self.n_steps),
-            ("Hover height", self.hover_mm), ("Fast approach", self.fast_speed),
-            ("Slow last part", self.slow_zone), ("Slow speed", self.slow_speed),
-        ))
-        controls.addRow(input_guide_button(self, "Tactile MNIST measurement inputs", fields + procedure_fields))
         controls.addRow(self.preview_btn)
         self.protocol.currentIndexChanged.connect(self._protocol_controls)
         for w in (self.step_mm, self.n_steps, self.bed_margin, self.z_uncertainty):
