@@ -130,6 +130,8 @@ class PrinterBox(QGroupBox):
         self._bed_hold_note = ""
         self._closing = threading.Event()
         self.hardware_busy = False
+        self.finished_at = None           # time() when this app saw a print finish (sensor pickup)
+        self.before_print = None          # before_print(start) e.g. parks the head; start() uploads
 
         self.settings_btn = QPushButton("Printer settings...")
         self.print_btn = QPushButton("Print this plate")
@@ -265,6 +267,7 @@ class PrinterBox(QGroupBox):
             text += f" &nbsp; {st.file}"
         if was is not None and was.state == "PRINTING" and st.state == "FINISHED":
             self._finished_note = True
+            self.finished_at = now
         elif st.state != "FINISHED":
             self._finished_note = False
         if self._finished_note:
@@ -398,19 +401,34 @@ class PrinterBox(QGroupBox):
         if not gcode:
             return
         gcode = Path(gcode)
+        import dock
+        on_head = dock.sensor_on_head()
+        k1 = SETTINGS.dock.keepout_x[1]
         msg = (f"Print {label} on the printer now?\n\n"
                "- The bed is empty and the sheet is clean.\n"
-               "- The tactile sensor and its bracket are off the head.\n\n"
-               "The start G-code still wipes, probes and purges in the front strip that the stops "
-               "block (Y < 60) and parks at the back: stay at the printer during the start.")
+               "- The tactile sensor hangs in its holder, NOT on the head"
+               + (" (the app thinks it is still on the head: hang it back by hand first)" if on_head else "")
+               + ".\n"
+               f"- The head is right of the holder (X > {k1:g}). The printer homes Y towards the door "
+               "first, at whatever X the head is, and in front of the holder it would hit it. If the "
+               "app knows where the head is, it parks it there itself first.\n\n"
+               "Stay at the printer during the start.")
         if QMessageBox.question(self, "Print this plate", msg) != QMessageBox.Yes:
             return
+        if on_head:
+            dock.set_sensor_on_head(False, "confirmed in the holder before printing")
         remote_name = f"{gcode.parent.name}_{gcode.name}"
-        started = self._action(lambda link: f"Uploaded {link.upload(gcode, remote_name)}; the printer starts it now.",
-                               f"Uploading {gcode.name} ...")
-        if started:
-            self._bed_hold_note = ""
-            self._bed_hold = BedHold(safe_name(remote_name)) if self.keep_bed.isChecked() else None
+
+        def start():
+            started = self._action(lambda link: f"Uploaded {link.upload(gcode, remote_name)}; the printer starts "
+                                                 "it now.", f"Uploading {gcode.name} ...")
+            if started:
+                self._bed_hold_note = ""
+                self._bed_hold = BedHold(safe_name(remote_name)) if self.keep_bed.isChecked() else None
+        if self.before_print is not None:
+            self.before_print(start)
+        else:
+            start()
 
     def toggle_pause(self):
         st = self.status

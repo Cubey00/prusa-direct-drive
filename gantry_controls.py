@@ -413,6 +413,7 @@ _homing = threading.Event()  # set while G28 runs; force_guard ignores force the
 
 def home():
     """Home all axes. Do this once before nudging."""
+    _refuse_homing_with_sensor()
     _homing.set()
     try:
         with _lock, activity("homing all axes (G28)"):
@@ -420,6 +421,14 @@ def home():
     finally:
         time.sleep(0.5)  # let the gauge window flush the bed-touch readings
         _homing.clear()
+
+
+def _refuse_homing_with_sensor():
+    """The sensor on the head (dock.py: picked up from its holder) and a G28: the printer homes Y
+    towards the door first and would drive the sensor into the front. Refuse."""
+    import dock
+    if dock.sensor_on_head():
+        raise PrinterError(dock.HOMING_REFUSED)
 
 
 XY_HOLD_S = 1800   # idle seconds before the printer releases X/Y (firmware default 120)
@@ -431,6 +440,7 @@ def home_xy(*, cancel=None):
     its motors stay on, so it keeps its position, and Z homing probes the bed with the nozzle,
     which the mounted sensor would hit. Lower the bed first. Afterwards X/Y stay powered for
     XY_HOLD_S of idle, long enough to fine-tune a calibration point."""
+    _refuse_homing_with_sensor()
     _homing.set()
     try:
         with _lock, activity("homing X and Y (G28 X Y)"):

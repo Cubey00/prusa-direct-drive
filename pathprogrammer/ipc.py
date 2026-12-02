@@ -21,6 +21,9 @@ Message contract (dicts, all with "v": 1):
         (home_xy) G28 X Y, then X/Y, then (z_final) Z to that height
     {"v": 1, "type": "home", "z": float, "label": str}
         bed down to Z (travel height) first, then G28 X Y only; answered with "goto_done" (label)
+    {"v": 1, "type": "dock_pickup"} / {"v": 1, "type": "dock_park"}
+        fetch the sensor from its holder / park the head right of it (route: dock.py, settings:
+        [dock]); no homing. Answered with "goto_done", label "sensor pickup" / "park head"
     {"v": 1, "type": "jog", "dx": float, "dy": float, "dz": float, "feed": float}
         small relative move (mm, feed in mm/min) for fine-tuning onto a cone
     {"v": 1, "type": "request_position", "point": "F1" | "F2" | "F3"}
@@ -57,6 +60,12 @@ def goto_msg(x, y, z, label="", home_xy=False, z_final=None):
 
 def home_msg(z, label="home"):
     return {"v": VERSION, "type": "home", "z": float(z), "label": str(label)}
+
+
+def dock_msg(kind):
+    if kind not in ("dock_pickup", "dock_park"):
+        raise ValueError(kind)
+    return {"v": VERSION, "type": kind}
 
 
 def jog_msg(dx, dy, dz, feed):
@@ -155,6 +164,12 @@ class CalibratorServer:
 
     def home(self, z, label="home"):
         return self.send(home_msg(z, label))
+
+    def dock_pickup(self):
+        return self.send(dock_msg("dock_pickup"))
+
+    def dock_park(self):
+        return self.send(dock_msg("dock_park"))
 
     def jog(self, dx, dy, dz, feed):
         return self.send(jog_msg(dx, dy, dz, feed))

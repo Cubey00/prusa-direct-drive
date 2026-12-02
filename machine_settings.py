@@ -143,6 +143,23 @@ class Calibration:
 
 
 @dataclass(frozen=True)
+class Dock:
+    """Sensor holder on the frame: where and how the head picks the sensor up (dock.py)."""
+    pickup: tuple                 # head (x, y, z) where the magnet clicks the sensor on
+    lineup_y: float               # head Y behind the holder where it may move along X
+    slow_mm: float
+    fast_speed: float             # mm/s
+    slow_speed: float             # mm/s
+    settle_s: float
+    keepout_x: tuple              # head X range in front of the holder (no Y homing there)
+    park: tuple                   # head (x, y) clear of the holder
+    measured: bool
+
+    def in_keepout(self, x):
+        return self.keepout_x[0] <= x <= self.keepout_x[1]
+
+
+@dataclass(frozen=True)
 class FocusFixture:
     enabled: bool = False
     measured: bool = False
@@ -199,6 +216,7 @@ class Settings:
     camera: Camera
     forces: Forces
     calibration: Calibration
+    dock: Dock = None
     focusfield: FocusFixture = FocusFixture()
 
     def unmeasured(self):
@@ -286,6 +304,24 @@ def _check(s, where):
         if pos and not (tx0 - m <= pos[0] <= tx1 + m and ty0 - m <= pos[1] <= ty1 + m
                         and 0 <= pos[2] <= s.printer.z_max):
             fail(f"[calibration] cone_{name} {list(pos)} is outside the printer's travel")
+    d = s.dock
+    if len(d.pickup) != 3:
+        fail("[dock] pickup must be [x, y, z]")
+    px, py, pz = d.pickup
+    if not (tx0 <= px <= tx1 and ty0 <= py <= ty1):
+        fail(f"[dock] pickup X{px:g} Y{py:g} is outside the travel (X {tx0:g}..{tx1:g}, Y {ty0:g}..{ty1:g})")
+    if not s.raster.max_part_height + 5 <= pz <= s.printer.z_max:
+        fail(f"[dock] pickup Z{pz:g} must lie between the tallest part + 5 mm "
+             f"({s.raster.max_part_height + 5:g}) and z_max: the bed goes there with the parts on it")
+    if not (py < d.lineup_y <= ty1 and 0 < d.slow_mm < d.lineup_y - py):
+        fail("[dock] needs pickup Y < lineup_y (inside the travel) and 0 < slow_mm < lineup_y - pickup Y")
+    if not 0 < d.slow_speed <= d.fast_speed <= 200 or not 0 <= d.settle_s <= 10:
+        fail("[dock] needs 0 < slow_speed <= fast_speed <= 200 mm/s and 0 <= settle_s <= 10")
+    if not (d.keepout_x[0] < d.keepout_x[1] and d.in_keepout(px)):
+        fail("[dock] keepout_x must be a range around the pickup X")
+    kx, ky = d.park
+    if not (tx0 <= kx <= tx1 and d.lineup_y <= ky <= ty1) or d.in_keepout(kx):
+        fail(f"[dock] park X{kx:g} Y{ky:g} must be reachable, behind lineup_y and outside keepout_x")
     se = s.sensor
     if not math.isfinite(se.active_diameter) or se.active_diameter <= 0:
         fail("[sensor] active_diameter must be positive and finite")
@@ -380,6 +416,9 @@ def parse(data, where="settings"):
         calibration=_build(Calibration, data, "calibration", where, min_distance=float, scale_tol=float,
                            residual_tol=float, cone_F1="xyz_or_empty", cone_F2="xyz_or_empty",
                            cone_F3="xyz_or_empty"),
+        dock=_build(Dock, data, "dock", where, pickup="xyz_or_empty", lineup_y=float, slow_mm=float,
+                    fast_speed=float, slow_speed=float, settle_s=float, keepout_x="pair", park="pair",
+                    measured=bool),
         focusfield=(_build(FocusFixture, data, "focusfield", where,
                           **{k: type(v) for k, v in vars(FocusFixture()).items() if k in data["focusfield"]})
                     if "focusfield" in data else FocusFixture()),

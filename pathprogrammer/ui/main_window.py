@@ -19,6 +19,7 @@ from .measure_box import MeasureBox
 from .. import measure, tactile_mnist
 from ..mnist_grid import write_grid_contact_sheet
 from .sensor_offset import SensorOffsetDialog, offset_text
+import dock
 import machine_settings
 
 from .. import calibration, config, program as prog_mod
@@ -76,6 +77,8 @@ class MainWindow(QMainWindow):
         self.photo = PhotoPanel(self.settings)
         self.measure = MeasureBox()
         self._pending_goto = None         # goto for Measure, sent once the calibrator says hello
+        self._pending_dock = None         # "dock_pickup" / "dock_park", sent once the calibrator says hello
+        self._after_park = None           # start the upload once the head is parked (before a print)
         self._measuring = None            # label of the Measure move under way
         self._needs_home = True           # X/Y position unknown until the calibrator homed them
         self._benchmark_plate = False
@@ -224,6 +227,9 @@ class MainWindow(QMainWindow):
                   self.measure.grid_columns, self.measure.bed_margin, self.measure.z_uncertainty,
                   self.measure.xy_uncertainty):
             w.valueChanged.connect(self._invalidate_benchmark_plan)
+        self.measure.pickup_btn.clicked.connect(self.pickup_sensor)
+        self.measure.set_dock_state(dock.sensor_on_head())
+        self.printer.before_print = self._park_before_print
         self.photo.photoSaved.connect(self._on_procedure_photo)
         self._load_procedure_settings()
         for w in (self.measure.max_force, self.measure.step_mm, self.measure.n_steps, self.measure.hover_mm,
@@ -618,6 +624,80 @@ class MainWindow(QMainWindow):
         if not self.server.is_running():
             self.open_calibrator()
         self.measure.set_status(f"Starting the printer connection; then the head goes to {where}.", "busy")
+
+    # ---------------- sensor holder (dock.py) ----------------
+    DOCK_ANSWER_MS = 120000
+    XY_KEPT_S = 3600                      # the print's end G-code keeps X/Y powered this long (slicing/startgcode.py)
+
+    def pickup_sensor(self):
+        """'Pick up sensor head': right after a print the head is still homed, so it fetches the sensor
+        from its holder without homing (dock.pickup_plan) and then goes to the first part."""
+        if self.focusfield.hardware_active or self.thread is not None or self._measuring:
+            return
+        if dock.sensor_on_head():
+            if QMessageBox.question(self, "Pick up sensor head",
+                                    "The app thinks the sensor is already on the head. Is it back in its "
+                                    "holder?") != QMessageBox.Yes:
+                return
+            dock.set_sensor_on_head(False, "confirmed in the holder before a pickup")
+        import time
+        seen = self.printer.finished_at
+        if seen is None or time.time() - seen > self.XY_KEPT_S:
+            px, py, pz = machine_settings.load().dock.pickup
+            if QMessageBox.question(
+                    self, "Pick up sensor head",
+                    "This app did not see a print finish in the last hour. The head drives to the holder "
+                    f"(X{px:g} Y{py:g} Z{pz:g}) on the position it has now, without homing: only go on if "
+                    "nobody moved the head and the printer was not switched off since the last print or "
+                    "homing.\n\nPick up the sensor now?") != QMessageBox.Yes:
+                return
+        self._measuring = "sensor pickup"
+        self._set_measure_buttons(False)
+        self._arm_measure_timeout(self.DOCK_ANSWER_MS)
+        if self.server.is_running() and self.server.dock_pickup():
+            self.measure.set_status("Picking up the sensor head...", "busy")
+            return
+        self._pending_dock = "dock_pickup"
+        if not self.server.is_running():
+            self.open_calibrator()
+        self.measure.set_status("Starting the printer connection; then the head fetches the sensor.", "busy")
+
+    def _park_before_print(self, start):
+        """Before a print: the printer homes Y towards the door first, so park the head right of the
+        holder when this session knows where it is; otherwise the print question has asked for it."""
+        if not self.server.is_running() or self._needs_home:
+            start()
+            return
+        if self._measuring or self._proc is not None:
+            QMessageBox.warning(self, "Print", "The sensor is still moving; wait until it is done.")
+            return
+        self._after_park = start
+        self._measuring = "park head"
+        self._set_measure_buttons(False)
+        self._arm_measure_timeout(self.DOCK_ANSWER_MS)
+        if not self.server.dock_park():
+            self._after_park = None
+            self._measure_done("The printer connection does not respond; the print did not start.", "error")
+            return
+        self.measure.set_status("Parking the head right of the sensor holder before the print...", "busy")
+
+    def _dock_done(self, msg):
+        label, ok, text = msg.get("label"), bool(msg.get("ok")), msg.get("message", "")
+        if label == "park head":
+            start, self._after_park = self._after_park, None
+            self._measure_done(text if ok else f"{text} The print did not start.", "ok" if ok else "error")
+            if ok and start is not None:
+                start()
+            return
+        if not ok:
+            self._measure_done(text, "error")
+            return
+        self._needs_home = False           # still homed from the print; never home with the sensor on
+        self._measure_done(text, "ok")
+        if self.model_path and calibration.manifest_for(self.model_path):
+            QTimer.singleShot(0, self, lambda: self.hover_above_point(0))
+        else:
+            self.measure.set_status(text + " Open the plate to go to its first part.", "ok")
 
     CREEP_BEYOND_MM = 5.0                 # never further up than the hover gap + this
     CREEP_ANSWER_MS = 240000
@@ -1029,8 +1109,10 @@ class MainWindow(QMainWindow):
             for w in (self.measure.max_force, self.measure.n_steps, self.measure.step_mm, self.measure.hover_mm,
                       self.measure.fast_speed, self.measure.slow_zone, self.measure.slow_speed):
                 w.setEnabled(on)
-        for b in (self.measure.hover_btn, self.measure.touch_btn, self.measure.step_btn, self.measure.proc_btn):
+        for b in (self.measure.hover_btn, self.measure.touch_btn, self.measure.step_btn, self.measure.proc_btn,
+                  self.measure.pickup_btn):
             b.setEnabled(on)
+        self.measure.set_dock_state(dock.sensor_on_head())
         self._update_next_button(on)
 
     def _part_count(self):
@@ -1086,7 +1168,7 @@ class MainWindow(QMainWindow):
 
     def _measure_done(self, text, level):
         self._measuring = None
-        self._pending_goto = None
+        self._pending_goto = self._pending_dock = self._after_park = None
         self._timeout_token += 1
         self.measure.set_status(text, level)
         if self._proc is not None:            # the procedure decides what comes next
@@ -1123,6 +1205,13 @@ class MainWindow(QMainWindow):
                 self._measure_done("X and Y homed.", "ok")
             else:
                 self._measure_done(f"Homing X and Y failed: {msg.get('message', '')}", "error")
+        elif kind == "hello" and self._pending_dock is not None:
+            what, self._pending_dock = self._pending_dock, None
+            if not getattr(self.server, what)():
+                self._measure_done("The printer connection does not respond; try again.", "error")
+        elif (kind == "goto_done" and msg.get("label") in ("sensor pickup", "park head")
+              and self._measuring == msg.get("label")):
+            self._dock_done(msg)
         elif kind == "hello" and self._pending_goto is not None:
             args, self._pending_goto = self._pending_goto, None
             if self._send_measure_goto(args):

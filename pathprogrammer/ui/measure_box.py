@@ -149,7 +149,20 @@ class MeasureBox(QGroupBox):
             w.valueChanged.connect(self._update_stroke_note)
         self._update_stroke_note()
         self.benchmark.hide()
+        # --- after the print: fetch the sensor from its holder (dock.py) ---
+        self.pickup_btn = QPushButton("Pick up sensor head")
+        self.pickup_btn.setToolTip("Right after a print: the head (still homed from the print) drives in line "
+                                   "with the sensor holder, straight to it (the last bit slower), the magnet "
+                                   "clicks the sensor on, and after 1 s it goes to the first printed part. "
+                                   "No homing.")
+        action_button(self.pickup_btn, GREEN, GREEN_DARK)
+        self.dock_label = QLabel("")
+        self.dock_label.setStyleSheet("color: #64748b; font-weight: normal;")
+        pickup_row = QHBoxLayout()
+        pickup_row.addWidget(self.pickup_btn, 1)
+        pickup_row.addWidget(self.dock_label)
         lay = QVBoxLayout(self)
+        lay.addLayout(pickup_row)
         lay.addLayout(proc_row)
         lay.addLayout(approach)
         lay.addWidget(self.benchmark)
@@ -198,6 +211,9 @@ class MeasureBox(QGroupBox):
                                   f"plate and the sensor stops {t} above its top")
         self.next_btn.setToolTip("The bed first lowers to a safe height (the sensor goes up, clear of all "
                                  f"parts), the head drives to the next part and the sensor stops {t} above its top")
+
+    def set_dock_state(self, on_head):
+        self.dock_label.setText("Sensor: on the head" if on_head else "Sensor: in its holder")
 
     def set_status(self, text, level="info"):
         color = {"info": "#64748b", "ok": "#16a34a", "busy": "#2563eb", "error": "#c00000"}[level]

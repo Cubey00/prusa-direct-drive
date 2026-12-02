@@ -14,12 +14,12 @@
 model = "COREONE"
 bed_size = [250.0, 220.0]          # print area (X, Y)
 z_max = 273.0                      # lowest safe bed position (gantry_controls.Z_MAX)
-# Where the head (nozzle) can go, in machine coordinates. The spacer blocks on the rail ends stop
-# it 51 mm early on the right (X max) and 61 mm early at the front (Y min, door side); the team's
-# firmware (Cubey00/prusa-direct-drive-firmware, 6.10.100) uses the same limits. Keep these in
-# step with X_STOP_SPACER / Y_STOP_SPACER there.
+# Where the head (nozzle) can go, in machine coordinates. The spacer block on the X rail end stops
+# it 51 mm early on the right (X max). The front (Y min, door side) spacers are gone since the
+# sensor holder: the head goes to the front end again (Y -19). Keep these in step with
+# X_STOP_SPACER / Y_STOP_SPACER in the team's firmware (Cubey00/prusa-direct-drive-firmware).
 travel_x = [-2.0, 201.0]
-travel_y = [42.0, 221.0]
+travel_y = [-19.0, 221.0]
 
 [prusalink]
 # Network address of the printer for printing and status (docs/connecting-the-printer.md: direct
@@ -59,7 +59,8 @@ purge_y = 47.0
 # point and sheet check point (probe_points), so nothing may be printed within 3 mm of them.
 usable_x = [0.0, 200.0]
 usable_y = [56.0, 179.0]
-probe_points = [[189.0, 52.0], [194.0, 44.0]]   # firmware Z_SAFE_HOMING / DETECT_PRINT_SHEET (X, Y)
+probe_points = [[189.0, -9.0], [194.0, -17.0]]  # firmware Z_SAFE_HOMING / DETECT_PRINT_SHEET (X, Y):
+                                                # (X max - 12, Y min + 10) and (X max - 7, Y min + 2)
 
 [raster]
 margin_x = 20.0                    # free strip left and right inside the usable area (fiducials)
@@ -93,6 +94,27 @@ hover_clearance = 10.0             # mm the sensor stays above the plate (cones,
 active_diameter = 22.0            # active polymer diameter for tactile benchmark plans
 housing_diameter = 50.0
 polymer_protrusion = 5.0           # how far the polymer sticks out below the housing
+
+[dock]
+# Sensor holder on the front-left of the frame. After a print the head fetches the sensor with
+# "Pick up sensor head" (Measure box): it is still homed from the print, so it never homes again
+# with the sensor on (G28 homes Y TOWARDS THE DOOR first, which would drive the sensor into the
+# front). Route: bed to pickup Z; head straight back to lineup_y if it is in front of it; along X
+# (parallel to the door) to pickup X; forward to the pickup Y, the last slow_mm at slow_speed; the
+# magnet clicks the sensor on; settle_s still; straight back to lineup_y; on to the first part.
+# The sensor goes back into the holder by hand (the magnets don't let go by themselves).
+pickup = [70.0, -17.5, 112.0]      # head X, Y, Z where the magnet clicks the sensor on (Y 0.5 mm short of the screen value -18)
+lineup_y = 42.0                    # head Y behind the holder where it may move along X (the old front stop)
+slow_mm = 5.0                      # last part of the approach, slower
+fast_speed = 50.0                  # mm/s
+slow_speed = 10.0                  # mm/s: a little slower at the end, but not a crawl
+settle_s = 1.0                     # wait after the click before moving off
+# Head X range in front of the holder. The printer homes Y towards the door first, at whatever X
+# the head is: in this range it would hit the holder. Before a print the app parks the head at
+# `park` (right of it) when it knows where the head is; otherwise the print question asks.
+keepout_x = [-2.0, 150.0]
+park = [195.0, 200.0]              # head X, Y: clear of the holder for the next print's homing
+measured = true                    # pickup route checked on the printer (2026-12-02)
 
 [camera]
 # Camera inside the sensor. mm per pixel at the polymer surface, and the pixel where the touch

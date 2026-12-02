@@ -20,9 +20,10 @@ def test_default_file_loads_with_the_known_values():
     assert (s.prusalink.host, s.prusalink.user) == ("192.168.50.2", "maker")
     assert s.printing.filament == "Generic PETG @COREONE HF0.4"
     assert s.work_area.usable == ((0.0, 200.0), (56.0, 179.0))
-    assert s.printer.travel == ((-2.0, 201.0), (42.0, 221.0))
+    assert s.printer.travel == ((-2.0, 201.0), (-19.0, 221.0))
     assert len(s.sensor.offset) == 3            # the value itself is this laptop's last calibration
-    assert s.work_area.probe_points == ((189.0, 52.0), (194.0, 44.0))
+    assert s.work_area.probe_points == ((189.0, -9.0), (194.0, -17.0))
+    assert s.dock.pickup == (70.0, -17.5, 112.0) and s.dock.in_keepout(70.0) and not s.dock.in_keepout(195.0)
     assert (s.fiducials.inset, s.fiducials.height) == (10.0, 5.0)
     assert (s.forces.contact_g, s.forces.max_force_g, s.forces.guard_trip_g) == (5.0, 1100.0, 1200.0)
     assert set(s.unmeasured()) == {"sensor", "camera"}
@@ -55,7 +56,12 @@ def test_missing_key_names_section_and_key(data):
     ("fiducials", "inset", 18.0, "do not fit"),
     ("forces", "max_force_g", 1300.0, "contact_g < max_force_g < guard_trip_g"),
     ("forces", "jog_stop_g", 1300.0, "contact_g < jog_stop_g < guard_trip_g"),
-    ("work_area", "usable_y", [50.0, 179.0], "probes the bed"),
+    ("work_area", "probe_points", [[100.0, 54.0]], "probes the bed"),
+    ("dock", "pickup", [70.0, -30.0, 112.0], "outside the travel"),
+    ("dock", "pickup", [70.0, -18.0, 20.0], "tallest part"),
+    ("dock", "lineup_y", -20.0, "lineup_y"),
+    ("dock", "park", [100.0, 200.0], "outside keepout_x"),
+    ("dock", "slow_speed", 80.0, "slow_speed <= fast_speed"),
     ("work_area", "usable_y", [56.0, 200.0], "sensor can reach"),
     ("work_area", "usable_x", [0.0, 205.0], "nozzle can reach"),
     ("sensor", "offset_y", -60.0, "sensor can reach"),

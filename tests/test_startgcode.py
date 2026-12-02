@@ -85,7 +85,7 @@ def test_default_settings_move_the_purge(start):
 
 @pytest.mark.parametrize("change, match", [
     ("purge_y = 47.0", "purge_y = 54.0"),          # too close to the usable area
-    ("purge_y = 47.0", "purge_y = 40.0"),          # outside the nozzle's reach
+    ("purge_y = 47.0", "purge_y = -25.0"),         # outside the nozzle's reach (Y -19)
     ("purge_start_x = 80.0", "purge_start_x = 230.0"),
     ("purge_start_x = 80.0", "purge_start_x = 40.0"),   # line would start left of X -2
 ])

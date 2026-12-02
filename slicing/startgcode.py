@@ -124,17 +124,47 @@ def adapt(start_gcode, probe_points, wait_for_bed_frame, purge=None):
     return "\\n".join(lines), notes
 
 
+END_MOTORS_OFF = "M84 X Y E ; disable motors"
+XY_KEEP_S = 3600
+
+
+def adapt_end(end_gcode):
+    """The profile's end_gcode with X/Y left powered: the head then still knows where it is when
+    it fetches the sensor from its holder after the print ("Pick up sensor head", dock.py), so it
+    never has to home with the sensor on. The firmware would release them after 2 min idle, so the
+    idle release is set to XY_KEEP_S. The profile's park (X242 Y211, clamped to the travel) leaves
+    the head right of the holder. Returns (new value, notes)."""
+    lines = end_gcode.split("\\n")
+    if END_MOTORS_OFF not in lines:
+        return end_gcode, [f"end G-code unchanged: '{END_MOTORS_OFF}' not found in the profile"]
+    i = lines.index(END_MOTORS_OFF)
+    lines[i:i + 1] = ["M84 E ; extruder off; X/Y stay on so the head keeps its position for the sensor pickup",
+                      f"M84 S{XY_KEEP_S} ; release X/Y only after {XY_KEEP_S // 60} min idle"]
+    return "\\n".join(lines), [f"X/Y stay powered {XY_KEEP_S // 60} min after the print (sensor pickup)"]
+
+
 def write_start_ini(profile_values, out_dir, printing):
-    """INI_NAME in out_dir with the adapted start_gcode, or None if nothing changes.
+    """INI_NAME in out_dir with the adapted start_gcode and end_gcode, or None if nothing changes.
     printing: machine_settings Printing. Returns (path or None, notes)."""
     start = profile_values.get("start_gcode")
+    end = profile_values.get("end_gcode")
+    notes, text = [], ""
     if start is None:
-        return None, ["start G-code unchanged: the profile has none"]
-    new, notes = adapt(start, printing.bed_probe_points, printing.wait_for_bed_frame,
-                       (printing.purge_start_x, printing.purge_y))
-    if new == start:
+        notes.append("start G-code unchanged: the profile has none")
+    else:
+        new, more = adapt(start, printing.bed_probe_points, printing.wait_for_bed_frame,
+                          (printing.purge_start_x, printing.purge_y))
+        notes += more
+        if new != start:
+            text += f"start_gcode = {new}\n"
+    if end is not None:
+        new_end, more = adapt_end(end)
+        notes += more
+        if new_end != end:
+            text += f"end_gcode = {new_end}\n"
+    if not text:
         return None, notes
     path = Path(out_dir) / INI_NAME
-    path.write_text(f"# start G-code from the profile, adapted by slicing/startgcode.py\nstart_gcode = {new}\n",
+    path.write_text("# start/end G-code from the profile, adapted by slicing/startgcode.py\n" + text,
                     encoding="utf-8")
     return path, notes

@@ -188,10 +188,36 @@ The upstream repository and mesh dataset license are recorded in the
 
 ### 5.2 Print
 
-1. **Take the sensor off** the print head.
-2. Select the plate and click the green **Print this plate**. The G-code goes over the network and
-   starts; the box shows state, progress, time left and temperatures, with pause / resume / stop.
+1. **Hang the sensor in its holder** (front-left of the frame), not on the head.
+2. Select the plate and click the green **Print this plate**. The question asks you to confirm
+   that the sensor is in its holder and that the head is right of the holder: the printer homes Y
+   **towards the door first**, at whatever X the head is, and in front of the holder it would
+   drive into it. When the app knows where the head is (the printer connection is open and the
+   head is homed or was picked up), it first parks the head right of the holder by itself
+   (`[dock] park`). Then the G-code goes over the network and starts; the box shows state,
+   progress, time left and temperatures, with pause / resume / stop.
 3. Stay with the printer until the first layer is down (purge line first, then the skirt).
+
+The print ends with the head parked at the back right and X/Y still powered for an hour (the end
+G-code no longer switches them off), so it keeps its position for the next step. Re-slice plates
+made before this change to get that.
+
+#### Pick up the sensor head
+
+Right after the print, click **Pick up sensor head** (top of the Measure box). Without homing, the
+head drives:
+
+1. the bed to the pickup height (`[dock] pickup` Z);
+2. along X, **parallel to the door**, behind the holder (`lineup_y`), until it is in line with
+   the holder (never sideways into it);
+3. straight forward to the sensor, the last 5 mm a little slower; the magnet clicks the sensor on;
+4. 1 s still, then straight back out, and on to the first printed part (when a plate is open).
+
+The head is never homed while the sensor is on it (the app refuses G28, also via HOME AXES): it
+still knows its position from the print. If the app did not see the print finish within the last
+hour, it asks first whether nobody moved the head. The sensor goes back into the holder **by
+hand**; the next print question (or HOME AXES) asks you to confirm that. Values: `[dock]` in
+`machine_settings.toml`.
 
 For warm calibration and measuring, tick **Keep bed warm after printing** before starting the plate.
 Keep the app open and connect the same printer over USB as well as PrusaLink. After a successful
@@ -386,6 +412,7 @@ starts; a wrong value gives a clear error with section and key. Change values he
 | `[printing]` | Filament, bed probe points, purge line position (`purge_start_x`, `purge_y`). |
 | `[printer]`, `[work_area]` | Bed size, travel limits, usable area, Z max. |
 | `[raster]`, `[fiducials]` | Cell pitch and margins; cone size and positions. |
+| `[dock]` | Sensor holder: pickup position, line-up row, approach speeds, keep-out X range in front of the holder, park position. |
 | `[sensor]` | Nozzle → sensor offset (measured by the calibration), hover clearance, size. |
 | `[forces]` | Contact detection, force limits (a touch aborts above 1100 g), force guard (trip 1200 g, drop ≤ 30 mm). |
 | `[calibration]` | Tolerances and the saved cone positions (`cone_F1..F3`). |
@@ -433,11 +460,16 @@ the press, so the real force stays near each target even when the current scale 
 ## 8. Safety
 
 - **STOP** (red, in the run controls) stops every move at once (M410).
-- **Never home Z (G28) with the sensor mounted.** Z homing probes the bed with the nozzle; the
-  sensor hangs lower and would be pushed into the bed. The software only ever homes X and Y.
+- **Never home (G28) with the sensor on the head.** The printer homes Y towards the door first:
+  the sensor would hit the front of the printer, and Z homing probes the bed with the nozzle while
+  the sensor hangs lower. The app refuses homing after **Pick up sensor head** until you confirm
+  the sensor is back in its holder.
+- **Never home with the head in front of the sensor holder** (`[dock] keepout_x`): Y goes towards
+  the door first and the head would run into the holder. The print's end G-code and the park
+  before a print leave the head on the right.
 - **If the printer restarts** (power, crash, USB loss) it forgets its Z height and calls the
   current bed height "Z 0": every height is then wrong, and the sensor stops far above (or runs
-  into) the parts. Fix: take the sensor off, let the printer home all axes, put the sensor back.
+  into) the parts. Fix: hang the sensor in its holder, move the head right of the holder, let the printer home all axes, then **Pick up sensor head**.
 - **Force guard**: above 1200 g the bed drops by at most 30 mm, and it drops again only after a new
   move (so drift or a hand on the sensor can't walk the bed to the bottom).
 - **Bed up** is refused in the calibration jogger once the sensor feels more than 100 g.

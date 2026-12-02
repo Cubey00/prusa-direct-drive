@@ -15,7 +15,8 @@ from PIL import Image, ImageTk
 #from imaging import single_image, set_photo_folder
 from gantry_controls import (MotionController, force_guard, home, motionstop, _stop, enable_metrics,
                              disconnect, move_absolute, _quickstop as quickstop, _lock as gantry_lock,
-                             home_xy, send_gcode, read_position, bed_up_refusal, busy_text)
+                             home_xy, send_gcode, read_position, bed_up_refusal, busy_text, XY_HOLD_S)
+import dock
 from machine_settings import SETTINGS
 from strain_gauge import StrainGauge
 
@@ -137,7 +138,7 @@ class App:
             tk.Button(move_frame, text=text, command=lambda d=d: self.nudge(d)).grid(row=row, column=col)
 
         tk.Button(move_frame, text="STOP", bg="red", fg="white", command=self.stop).grid(row=3, column=1)
-        tk.Button(move_frame, text="HOME AXES", command=home).grid(row=4, column=3)
+        tk.Button(move_frame, text="HOME AXES", command=self.home_axes).grid(row=4, column=3)
 
         tk.Label(move_frame, text="X/Y speed (mm/s):").grid(row=5, column=0)
         tk.Label(move_frame, text="1 - 20").grid(row=6, column=1)
@@ -302,6 +303,9 @@ class App:
         if kind == "home":
             self.link_home(msg)
             return
+        if kind in ("dock_pickup", "dock_park"):
+            self.link_dock(kind)
+            return
         if kind == "request_position":
             from pathprogrammer.calibration import POINTS
             if msg.get("point") in POINTS:
@@ -326,7 +330,7 @@ class App:
             self.progress_label.config(text="Note: no live position from the printer yet (metrics); moving anyway.")
         feed = self.get_speed() or 1200.0         # mm/min (get_speed converts the mm/s field)
         self.motion.halt()
-        home = bool(msg.get("home_xy"))
+        home = bool(msg.get("home_xy")) and not dock.sensor_on_head()   # picked up: still homed from the print
         self.progress_label.config(text=f"Going to {label}: Z{z:.1f}, " + ("home X/Y, " if home else "")
                                    + f"then X{x:.1f} Y{y:.1f} ...")
 
@@ -376,10 +380,57 @@ class App:
             try:
                 try:
                     move_absolute(z=z)                 # sensor clear of the plate before the head moves
-                    home_xy()                          # Z is kept (its motors stay on)
-                    ok, text = True, "X and Y homed."
+                    if dock.sensor_on_head():          # picked up after the print: still homed, and a
+                        ok, text = True, ("X and Y are still homed from the print (the sensor was picked "
+                                          "up from its holder): not homed again.")   # G28 would crash it
+                    else:
+                        home_xy()                      # Z is kept (its motors stay on)
+                        ok, text = True, "X and Y homed."
                 except Exception as e:
                     ok, text = False, f"Homing X/Y failed: {e}"
+                self.motion.halt()
+                self.link.send_goto_done(label, ok, text)
+                self.root.after(0, lambda: (self.progress_label.config(text=text),
+                                            self.update_position_labels()))
+            finally:
+                gantry_lock.release()      # held since _wait_for_printer
+        threading.Thread(target=work, daemon=True).start()
+
+    DOCK_LABELS = {"dock_pickup": "sensor pickup", "dock_park": "park head"}
+
+    def link_dock(self, kind):
+        """Pick up sensor head (dock_pickup) / park the head right of the holder before a print
+        (dock_park); the route is planned in dock.py. No homing: the head is still homed from the
+        print (or from this session). Answered with goto_done (label DOCK_LABELS[kind])."""
+        label = self.DOCK_LABELS[kind]
+        self.motion.halt()
+        self.progress_label.config(text=f"{label.capitalize()} ...")
+
+        def move(x=None, y=None, z=None, speed=None):
+            feed = (speed or SETTINGS.dock.fast_speed) * 60.0
+            move_absolute(x=x, y=y, z=z, XYfeed=feed)
+
+        def work():
+            if not self._wait_for_printer(label):
+                self._refuse_busy(label, f"Cannot do the {label}")
+                return
+            try:
+                try:
+                    here = read_position()
+                    if kind == "dock_pickup":
+                        if dock.sensor_on_head():
+                            raise ValueError("The sensor is already on the head (according to the app).")
+                        plan = dock.pickup_plan(SETTINGS.dock, here)
+                        dock.run(plan, move)
+                        dock.set_sensor_on_head(True, "picked up from the holder")
+                        text = "The sensor head is picked up."
+                    else:
+                        dock.run(dock.park_plan(SETTINGS.dock, here), move)
+                        x, y = SETTINGS.dock.park
+                        text = f"Head parked at X{x:g} Y{y:g}, clear of the sensor holder."
+                    ok = True
+                except Exception as e:
+                    ok, text = False, f"{label.capitalize()} failed: {e}"
                 self.motion.halt()
                 self.link.send_goto_done(label, ok, text)
                 self.root.after(0, lambda: (self.progress_label.config(text=text),
@@ -973,10 +1024,25 @@ class App:
         self.progress_label.config(text="Done!")
         messagebox.showinfo("Finished", f"Images saved to {self.output_dir}")
 
+    def home_axes(self):
+        """HOME AXES: refused while the sensor is on the head (dock.py) unless it is back in its holder."""
+        if dock.sensor_on_head():
+            if not messagebox.askyesno(
+                    "Sensor on the head?",
+                    "The app thinks the sensor is on the head (picked up from its holder). Homing with it "
+                    "on drives it into the front of the printer: the printer homes Y towards the door "
+                    "first.\n\nIs the sensor back in its holder, and is the head right of the holder?"):
+                return
+            dock.set_sensor_on_head(False, "confirmed in the holder (calibrator)")
+        try:
+            home()
+        except Exception as e:
+            messagebox.showerror("Home", str(e))
+
     def on_close(self):
         if gantry_lock.acquire(blocking=False):      # give the X/Y idle release back (home_xy kept them on)
-            try:
-                send_gcode("M84 S120", timeout=2)
+            try:                                     # ... unless the sensor is on: then the head must stay homed
+                send_gcode(f"M84 S{XY_HOLD_S}" if dock.sensor_on_head() else "M84 S120", timeout=2)
             except Exception:
                 pass
             finally:

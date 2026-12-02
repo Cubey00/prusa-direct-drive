@@ -19,6 +19,12 @@ os.environ.setdefault("PRINTERPROJECT_NO_SERIAL_LOG", "1")
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
+@pytest.fixture(autouse=True)
+def _dock_state(tmp_path, monkeypatch):
+    """Every test starts with the sensor in its holder, never touching the real dock_state.json."""
+    monkeypatch.setenv("PRINTERPROJECT_DOCK_STATE", str(tmp_path / "dock_state.json"))
+
+
 @pytest.fixture
 def verified_optical_fixture(tmp_path):
     """Synthetic attestation for hardware stubs; no physical calibration is claimed."""
