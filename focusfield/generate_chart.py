@@ -55,11 +55,13 @@ def add_focus_aid(svg, x, y, radius, focus_distance_mm):
         svg_element(star, "path", d=path, fill="black", stroke="none", stroke_width="0.0001")
     text_x = x + radius + 7
     font = {"font_family": "Arial, sans-serif", "font_size": "2.5"}
-    add_text(svg, text_x, y - 5, "LENS FOCUS  |  SIEMENS STAR", **font)
     distance = (f"Set the working distance to {focus_distance_mm:g} mm." if focus_distance_mm is not None
                 else "Set the planned working distance.")
-    add_text(svg, text_x, y, distance, **font)
-    add_text(svg, text_x, y + 5, "Adjust focus until the blurred center is smallest. Lock the lens.", **font)
+    # Short lines: the sheet is only as wide as the MTF panel.
+    lines = ("LENS FOCUS  |  SIEMENS STAR", distance, "Adjust focus until the blurred",
+             "center is smallest. Lock the lens.")
+    for k, line in enumerate(lines):
+        add_text(svg, text_x, y + (k - 1.5) * 4.5, line, **font)
 
 
 def save_a4_pdf(svg, out):
@@ -141,17 +143,28 @@ def add_aruco(parent, dictionary, marker_id, x, y, side_mm, quiet_mm):
     }
 
 
+def auto_marker_size(step_x, step_y, square_radius, quiet_zone):
+    """Largest marker (0.5 mm steps, at most MAX_MARKER_MM) that fits on a grid position
+    with its quiet zone clear of the neighbouring slanted squares."""
+    room = 2 * (min(step_x, step_y) - square_radius - quiet_zone - 0.25)
+    return min(MAX_MARKER_MM, math.floor(room * 2) / 2)
+
+
+MAX_MARKER_MM = 8.0
+MIN_MARKER_MM = 3.0
+
+
 def generate_chart(args):
     focus_distance = getattr(args, "focus_distance_mm", None)
     if focus_distance is not None and (not math.isfinite(focus_distance) or focus_distance <= 0):
         raise ValueError("The focus working distance must be a positive number")
-    if args.rows < 3 or args.cols < 3:
-        raise ValueError("Use at least 3 rows and 3 columns.")
+    if args.rows < 5 or args.cols < 5:
+        raise ValueError("Use at least 5 rows and 5 columns (the markers sit one square in from the corners).")
     if not (2.5 <= abs(args.angle) <= 7.0):
         raise ValueError("Use an edge tilt between 2.5 and 7 degrees.")
     if args.field_width <= 0 or args.field_height <= 0:
         raise ValueError("Field dimensions must be positive.")
-    if args.marker_size <= 0 or args.quiet_zone <= 0:
+    if (args.marker_size is not None and args.marker_size <= 0) or args.quiet_zone <= 0:
         raise ValueError("Marker size and quiet zone must be positive.")
     if args.page_width < args.field_width + 20 or args.page_height < args.field_height + 20:
         raise ValueError("Page must be at least 20 mm larger than the field in each dimension.")
@@ -167,17 +180,23 @@ def generate_chart(args):
     if side <= 0 or side > min(step_x, step_y) * 0.68:
         raise ValueError("Square size must be positive and at most 0.68 of grid spacing.")
 
-    # Put the four corner tags entirely inside the intended visible field.
+    cos_a = abs(math.cos(math.radians(args.angle)))
+    sin_a = abs(math.sin(math.radians(args.angle)))
+    square_radius = (side/2) * (cos_a + sin_a)
+
+    # The four tags sit one grid step in from the corners, centred on a grid position.
+    # The extreme corners of a wide-angle lens are squashed, blurred and dark, and tags
+    # there could not be decoded; the corner squares still measure the edge of the field.
     # IDs: 0=top-left, 1=top-right, 2=bottom-right, 3=bottom-left.
-    inset = args.quiet_zone + 0.25
-    marker_xy = [
-        (left + inset, top + inset),
-        (right - inset - args.marker_size, top + inset),
-        (right - inset - args.marker_size, bottom - inset - args.marker_size),
-        (left + inset, bottom - inset - args.marker_size),
-    ]
-    if args.marker_size + 2 * (inset + args.quiet_zone) >= min(args.field_width, args.field_height) / 2:
-        raise ValueError("Marker is too large for the selected visible field.")
+    marker_size = args.marker_size
+    if marker_size is None:
+        marker_size = auto_marker_size(step_x, step_y, square_radius, args.quiet_zone)
+        if marker_size < MIN_MARKER_MM:
+            raise ValueError("The grid is too dense for readable markers. Use fewer rows/columns "
+                             "or a larger visible field.")
+    marker_cells = [(1, 1), (1, args.cols - 2), (args.rows - 2, args.cols - 2), (args.rows - 2, 1)]
+    marker_xy = [(left + (col + 1) * step_x - marker_size/2, top + (row + 1) * step_y - marker_size/2)
+                 for row, col in marker_cells]
 
     svg = ET.Element(f"{{{SVG_NS}}}svg", {
         "width": f"{args.page_width:g}mm",
@@ -188,7 +207,7 @@ def generate_chart(args):
     desc = ET.SubElement(svg, f"{{{SVG_NS}}}desc")
     desc.text = (
         f"Focus-field slanted edge chart. Field {args.field_width}x{args.field_height} mm; "
-        f"{args.cols} columns x {args.rows} rows minus corners; slant {args.angle} degrees; "
+        f"{args.cols} columns x {args.rows} rows minus the four marker positions; slant {args.angle} degrees; "
         "ArUco DICT_4X4_50 IDs 0 TL, 1 TR, 2 BR, 3 BL. Print at 100% scale."
     )
     svg_element(svg, "rect", x="0", y="0", width=f"{args.page_width:g}",
@@ -196,15 +215,12 @@ def generate_chart(args):
     dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
 
     # Square centers: row-major order. Each square gives four slanted-edge ROIs.
-    # The four corner grid positions are intentionally left empty for the tags.
+    # The four grid positions holding the tags are left empty.
     squares = []
     square_group = svg_element(svg, "g", id="slanted-edge-squares")
-    cos_a = abs(math.cos(math.radians(args.angle)))
-    sin_a = abs(math.sin(math.radians(args.angle)))
-    square_radius = (side/2) * (cos_a + sin_a)
     for row in range(args.rows):
         for col in range(args.cols):
-            if row in (0, args.rows - 1) and col in (0, args.cols - 1):
+            if (row, col) in marker_cells:
                 continue
             cx = left + (col + 1) * step_x
             cy = top + (row + 1) * step_y
@@ -212,8 +228,8 @@ def generate_chart(args):
             for mx, my in marker_xy:
                 zone_left = mx - args.quiet_zone
                 zone_top = my - args.quiet_zone
-                zone_right = mx + args.marker_size + args.quiet_zone
-                zone_bottom = my + args.marker_size + args.quiet_zone
+                zone_right = mx + marker_size + args.quiet_zone
+                zone_bottom = my + marker_size + args.quiet_zone
                 if (cx + square_radius > zone_left and cx - square_radius < zone_right
                         and cy + square_radius > zone_top and cy - square_radius < zone_bottom):
                     raise ValueError(
@@ -236,7 +252,7 @@ def generate_chart(args):
     tags = []
     for marker_id, ((x, y), position) in enumerate(zip(marker_xy, tag_positions)):
         tag = add_aruco(tags_group, dictionary, marker_id, x, y,
-                        args.marker_size, args.quiet_zone)
+                        marker_size, args.quiet_zone)
         tag["position"] = position
         tags.append(tag)
 
@@ -265,23 +281,27 @@ def generate_chart(args):
     checkerboard = None
     if getattr(args, "with_checkerboard", False):
         # The layout retains the MTF panel's coordinate system and simulation size.
-        # The additional artwork is placed to its right on the same sheet.
+        # The checkerboard and the focus star are stacked BELOW it on the same sheet,
+        # so the camera goes from one panel to the other along a single axis.
         cols, rows = 8, 6
         square_mm = math.floor(10 * min(args.field_width / (2 * cols),
                                         args.field_height / (2 * rows))) / 10
         board_width, board_height = cols * square_mm, rows * square_mm
-        panel_width = max(board_width + 24, 62)
-        sheet_width = args.page_width + panel_width
+        # Room above the board for its label and a white margin below it.
+        board_panel_height = board_height + 18
+        sheet_width = args.page_width
         star_radius = min(12, min(args.field_width, args.field_height) / 5)
         focus_height = 20 + 2*star_radius
-        sheet_height = args.page_height + focus_height
+        board_top = args.page_height
+        focus_top = board_top + board_panel_height
+        sheet_height = focus_top + focus_height
         svg.set("width", f"{sheet_width:g}mm")
         svg.set("height", f"{sheet_height:g}mm")
         svg.set("viewBox", f"0 0 {sheet_width:g} {sheet_height:g}")
-        svg_element(svg, "rect", x=f"{args.page_width:g}", y="0", width=f"{panel_width:g}",
-                    height=f"{args.page_height:g}", fill="white")
-        x, y = args.page_width + (panel_width - board_width) / 2, (args.page_height - board_height) / 2
-        add_text(svg, args.page_width + 8, y - 5, f"LENS CHECKERBOARD  |  {square_mm:g} mm squares",
+        svg_element(svg, "rect", x="0", y=f"{board_top:g}", width=f"{sheet_width:g}",
+                    height=f"{board_panel_height:g}", fill="white")
+        x, y = (sheet_width - board_width) / 2, board_top + 10
+        add_text(svg, x, y - 4, f"LENS CHECKERBOARD  |  {square_mm:g} mm squares",
                  font_size="2.3", font_family="Arial, sans-serif")
         group = svg_element(svg, "g", id="lens-checkerboard")
         for row in range(rows):
@@ -290,9 +310,9 @@ def generate_chart(args):
                     svg_element(group, "rect", x=f"{x+col*square_mm:.4f}", y=f"{y+row*square_mm:.4f}",
                                 width=f"{square_mm:g}", height=f"{square_mm:g}", fill="black")
         checkerboard = {"inner_corners": [cols - 1, rows - 1], "square_mm": square_mm}
-        svg_element(svg, "rect", x="0", y=f"{args.page_height:g}", width=f"{sheet_width:g}",
+        svg_element(svg, "rect", x="0", y=f"{focus_top:g}", width=f"{sheet_width:g}",
                     height=f"{focus_height:g}", fill="white")
-        add_focus_aid(svg, 10 + star_radius, args.page_height + focus_height / 2,
+        add_focus_aid(svg, 10 + star_radius, focus_top + focus_height / 2,
                       star_radius, focus_distance)
 
     out = Path(args.output)
@@ -341,8 +361,9 @@ def build_parser():
     parser.add_argument("--cols", type=int, default=7)
     parser.add_argument("--square-size", type=float, default=None,
                         help="Square side in mm (automatic if omitted)")
-    parser.add_argument("--marker-size", type=float, default=5.0,
-                        help="ArUco marker side length in mm")
+    parser.add_argument("--marker-size", type=float, default=None,
+                        help="ArUco marker side length in mm (automatic if omitted: the largest that "
+                             "fits between the squares, at most 8 mm)")
     parser.add_argument("--quiet-zone", type=float, default=1.25,
                         help="Minimum white space around ArUco markers, in mm")
     parser.add_argument("--angle", type=float, default=5.0,

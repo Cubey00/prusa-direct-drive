@@ -21,52 +21,52 @@
     {
       "id": 0,
       "top_left_mm": [
-        21.5,
-        19.0
+        31.0,
+        28.5
       ],
-      "size_mm": 5.0,
+      "size_mm": 8.0,
       "center_mm": [
-        24.0,
-        21.5
+        35.0,
+        32.5
       ],
       "position": "top_left"
     },
     {
       "id": 1,
       "top_left_mm": [
-        73.5,
-        19.0
+        61.0,
+        28.5
       ],
-      "size_mm": 5.0,
+      "size_mm": 8.0,
       "center_mm": [
-        76.0,
-        21.5
+        65.0,
+        32.5
       ],
       "position": "top_right"
     },
     {
       "id": 2,
       "top_left_mm": [
-        73.5,
-        56.0
+        61.0,
+        43.5
       ],
-      "size_mm": 5.0,
+      "size_mm": 8.0,
       "center_mm": [
-        76.0,
-        58.5
+        65.0,
+        47.5
       ],
       "position": "bottom_right"
     },
     {
       "id": 3,
       "top_left_mm": [
-        21.5,
-        56.0
+        31.0,
+        43.5
       ],
-      "size_mm": 5.0,
+      "size_mm": 8.0,
       "center_mm": [
-        24.0,
-        58.5
+        35.0,
+        47.5
       ],
       "position": "bottom_left"
     }
@@ -74,6 +74,16 @@
   "slanted_squares": [
     {
       "row": 0,
+      "col": 0,
+      "center_mm": [
+        27.5,
+        25.0
+      ],
+      "side_mm": 3.6,
+      "rotation_deg": 5.0
+    },
+    {
+      "row": 0,
       "col": 1,
       "center_mm": [
         35.0,
@@ -117,6 +127,16 @@
       "col": 5,
       "center_mm": [
         65.0,
+        25.0
+      ],
+      "side_mm": 3.6,
+      "rotation_deg": 5.0
+    },
+    {
+      "row": 0,
+      "col": 6,
+      "center_mm": [
+        72.5,
         25.0
       ],
       "side_mm": 3.6,
@@ -134,16 +154,6 @@
     },
     {
       "row": 1,
-      "col": 1,
-      "center_mm": [
-        35.0,
-        32.5
-      ],
-      "side_mm": 3.6,
-      "rotation_deg": 5.0
-    },
-    {
-      "row": 1,
       "col": 2,
       "center_mm": [
         42.5,
@@ -167,16 +177,6 @@
       "col": 4,
       "center_mm": [
         57.5,
-        32.5
-      ],
-      "side_mm": 3.6,
-      "rotation_deg": 5.0
-    },
-    {
-      "row": 1,
-      "col": 5,
-      "center_mm": [
-        65.0,
         32.5
       ],
       "side_mm": 3.6,
@@ -274,16 +274,6 @@
     },
     {
       "row": 3,
-      "col": 1,
-      "center_mm": [
-        35.0,
-        47.5
-      ],
-      "side_mm": 3.6,
-      "rotation_deg": 5.0
-    },
-    {
-      "row": 3,
       "col": 2,
       "center_mm": [
         42.5,
@@ -307,16 +297,6 @@
       "col": 4,
       "center_mm": [
         57.5,
-        47.5
-      ],
-      "side_mm": 3.6,
-      "rotation_deg": 5.0
-    },
-    {
-      "row": 3,
-      "col": 5,
-      "center_mm": [
-        65.0,
         47.5
       ],
       "side_mm": 3.6,
@@ -334,6 +314,16 @@
     },
     {
       "row": 4,
+      "col": 0,
+      "center_mm": [
+        27.5,
+        55.0
+      ],
+      "side_mm": 3.6,
+      "rotation_deg": 5.0
+    },
+    {
+      "row": 4,
       "col": 1,
       "center_mm": [
         35.0,
@@ -377,6 +367,16 @@
       "col": 5,
       "center_mm": [
         65.0,
+        55.0
+      ],
+      "side_mm": 3.6,
+      "rotation_deg": 5.0
+    },
+    {
+      "row": 4,
+      "col": 6,
+      "center_mm": [
+        72.5,
         55.0
       ],
       "side_mm": 3.6,

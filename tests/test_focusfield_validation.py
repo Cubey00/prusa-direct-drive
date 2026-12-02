@@ -88,7 +88,8 @@ def test_strong_barrel_distortion_or_missing_corner_is_explicitly_rejected():
     distorted = cv2.remap(image, 800+nx*radial*800, 640+ny*radial*640, cv2.INTER_LINEAR)
     with pytest.raises(ValueError, match='markers|reprojection'):
         register_chart(distorted, chart)
-    image[260:430, 340:510] = 0.82  # remove the configured top-left marker
+    x, y = (round(v * camera.scale) for v in chart['fiducials'][0]['center_mm'])
+    image[y-90:y+90, x-90:x+90] = 0.82  # remove the configured top-left marker
     with pytest.raises(ValueError, match='All four'):
         register_chart(image, chart)
 

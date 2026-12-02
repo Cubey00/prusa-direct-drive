@@ -71,13 +71,18 @@ python -m focusfield chart --output charts/my_chart.svg --rows 5 --cols 7 --angl
 
 Each command writes the artwork and `<stem>_layout.json` together. The UI generator exposes
 visible field dimensions and selects its new JSON for the next run. **Generate both charts…**
-exports the MTF target and lens checkerboard side by side, with a Siemens star below them.
+exports the MTF target with the lens checkerboard below it and a Siemens star below that, all in
+one column, so going from one panel to the other is a move along a single axis.
 Choose **A4 PDF** or **SVG** when saving. The PDF switches to landscape if needed and
 preserves actual size. For sheets too large for a single A4 page, save an SVG and use larger paper.
 The equivalent CLI command adds `--with-checkerboard`; use a `.pdf` output to get A4.
 For other generator
 options use the CLI, then **Use existing layout…**. The default is 31 slanted squares
-(5 × 7 grid with empty corners) and four unique `DICT_4X4_50` markers, IDs 0/1/2/3.
+(5 × 7 grid) and four unique `DICT_4X4_50` markers, IDs 0/1/2/3. The markers sit one grid
+step in from the corners, in place of the four squares there, and are as large as fits
+between the squares (at most 8 mm; `--marker-size` sets it). The extreme corners of a
+wide-angle lens are squashed, out of focus and dark, and markers there could not be decoded;
+the corner squares still measure the edge of the field.
 These are optical markers, separate from tactile plate cones F1–F3 and slicing manifests.
 
 The visible width and height follow from the lens and the working distance. With a

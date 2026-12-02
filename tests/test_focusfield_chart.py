@@ -36,7 +36,9 @@ def test_combined_print_keeps_mtf_coordinates_and_describes_the_checkerboard(tmp
     namespace = {"svg": "http://www.w3.org/2000/svg"}
     squares = svg.findall(".//svg:g[@id='lens-checkerboard']/svg:rect", namespace)
     assert len(squares) == 24
-    assert min(float(rect.attrib["x"]) for rect in squares) > layout["page_width"]
+    # Stacked below the MTF panel, not beside it: the sheet is no wider than that panel.
+    assert min(float(rect.attrib["y"]) for rect in squares) > layout["page_height"]
+    assert float(svg.attrib["width"].removesuffix("mm")) == layout["page_width"]
     assert all(float(rect.attrib["width"]) == board["square_mm"] for rect in squares)
     assert len(svg.findall(".//svg:g[@id='lens-focus-star']/svg:path", namespace)) == 24
     assert "Set the working distance to 20.5 mm." in "".join(svg.itertext())
@@ -44,7 +46,7 @@ def test_combined_print_keeps_mtf_coordinates_and_describes_the_checkerboard(tmp
 
 
 @pytest.mark.parametrize(("field_width", "page_width", "size"), [("60", "100", (595, 842)),
-                                                                 ("150", "190", (842, 595))])
+                                                                 ("230", "270", (842, 595))])
 def test_combined_pdf_uses_a4_and_preserves_layout(qapp, tmp_path, field_width, page_width, size):
     pdf = tmp_path / "targets.pdf"
     svg = tmp_path / "targets.svg"
@@ -99,7 +101,8 @@ def test_marker_identity_partial_coverage_and_local_edges():
     wrong_layout["fiducials"][0]["top_left_mm"][0] += 3
     with pytest.raises(ValueError, match=r"All four ArUco markers decoded.*exceeds the 3 sensor-pixel limit"):
         detect_chart(gray, wrong_layout)
-    gray[:400, :480] = 0.8
+    x, y = (round(v * camera.scale) for v in chart["fiducials"][0]["center_mm"])
+    gray[:y + 80, :x + 80] = 0.8
     with pytest.raises(ValueError, match=r"Detected IDs \[1, 2, 3\], missing IDs \[0\]"):
         detect_chart(gray, chart)
     with pytest.raises(ValueError, match=r"Detected IDs none, missing IDs \[0, 1, 2, 3\]"):
@@ -143,3 +146,25 @@ def test_generator_rejects_invalid_geometry(tmp_path, args):
     with pytest.raises(ValueError):
         generate_chart(build_parser().parse_args(["--output", str(tmp_path / "bad.svg"), *args]))
     assert not (tmp_path / "bad.svg").exists()
+
+
+def test_markers_sit_one_square_in_from_the_corners_and_corner_squares_stay(tmp_path):
+    """Corner tags were squashed, blurred and dark under the wide-angle lens and could not be decoded."""
+    for height, size in (("45", 8.0), ("36.2", 5.5)):
+        output = tmp_path / f"chart_{height}.svg"
+        generate_chart(build_parser().parse_args(["--output", str(output), "--field-height", height]))
+        layout = load_chart(tmp_path / f"chart_{height}_layout.json")
+        cells = {(s["row"], s["col"]) for s in layout["slanted_squares"]}
+        assert {(0, 0), (0, 6), (4, 0), (4, 6)} <= cells
+        assert not {(1, 1), (1, 5), (3, 5), (3, 1)} & cells
+        assert {f["size_mm"] for f in layout["fiducials"]} == {size}
+        field = layout["visible_field"]
+        step_x, step_y = field["width"] / 8, field["height"] / 6
+        assert layout["fiducials"][0]["center_mm"] == pytest.approx(
+            [field["left"] + 2*step_x, field["top"] + 2*step_y], abs=1e-3)
+
+
+def test_explicit_marker_size_that_hits_a_square_is_refused(tmp_path):
+    args = build_parser().parse_args(["--output", str(tmp_path / "c.svg"), "--marker-size", "12"])
+    with pytest.raises(ValueError, match="overlaps an ArUco quiet zone"):
+        generate_chart(args)
