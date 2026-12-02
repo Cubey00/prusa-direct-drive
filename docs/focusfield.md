@@ -172,7 +172,7 @@ real profile.
 | `camera_serial`, `firmware_id` | Camera identity and verified mounted custom-firmware build |
 | `safe_z_min_mm`, `safe_z_max_mm` | Measured collision-free interval, inside `printer.z_max` |
 | `reference_z_mm`, `reference_wd_mm` | Reported printer Z and independent distance from defined front-lens reference to target |
-| `minimum_wd_mm` | Minimum permitted lens/target working distance |
+| `minimum_wd_mm` | Minimum permitted lens/target working distance. A separate limit from `safe_z_min_mm`: motion starts at whichever Z is higher, the closest safe Z or the Z where the WD minus `wd_uncertainty_mm` reaches this minimum. Set `safe_z_min_mm` to the real mechanical limit; it may lie closer than the minimum WD |
 | `wd_uncertainty_mm` | Positive measured WD calibration uncertainty; included in clearance check |
 | `position_tolerance_mm` | Command/readback acceptance tolerance; does not establish physical accuracy |
 | `z_speed_mm_s` | Bounded scan speed (default 1 mm/s) |
@@ -200,11 +200,21 @@ The motion adapter enforces mechanical prerequisites; the controller enforces th
 operation-specific acquisition prerequisites. Older enabled profiles remain blocked
 until the applicable checks and the measured WD record are supplied.
 Setting flags is an operator attestation, not something inferred from a successful software test.
+
+**Fixture settings…** under **Physical fixture and safety checks** sets the safe Z range,
+`firmware_id` and the flags `measured`, `motion_safety_verified`, `camera_pipeline_verified`,
+`frame_timing_verified` and `enabled` in `machine_settings.toml` (you can also edit the file).
+Save asks for a check box and the word `VERIFIED` typed out, and the window says what still blocks
+**Allow motion** (for example a missing WD reference). These saved flags are separate from the
+tick boxes on the tab, which only count for the current session: motion needs both. Under the
+buttons the tab says which saved flags still block motion. Saving a new WD reference sets
+`enabled = false` again, so open **Fixture settings…** after recording one.
 The software does not perform those physical verifications or authorize unattended use.
 
 ### Record the physical WD reference (no automatic motion)
 
-Set the safe Z range (`safe_z_min_mm` / `safe_z_max_mm` in `[focusfield]`) first, with motion disabled.
+Set the safe Z range first (**Fixture settings…**, or `safe_z_min_mm` / `safe_z_max_mm` in
+`[focusfield]`), with motion disabled. The range must include both Z positions of the WD reference.
 Use **Record measured WD reference… (no motion)**. The window fills in what it can: the
 fixture name from the settings, the camera serial from the last camera frame (press **Check
 chart** once) or the loaded lens calibration, the operator from the login name, and the

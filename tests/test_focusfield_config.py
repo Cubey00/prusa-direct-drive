@@ -35,8 +35,24 @@ def test_unmeasured_bounds_and_clearance_are_rejected():
     fixture = replace(simulation_fixture(), safe_z_min_mm=100)
     with pytest.raises(ValueError, match="bounds"):
         Recipe().validate_fixture(fixture, SETTINGS.printer.z_max, simulation=True)
-    with pytest.raises(ValueError, match="clearance"):
+    with pytest.raises(ValueError, match="below the minimum 19.5 mm"):
         Recipe().validate_fixture(replace(simulation_fixture(), minimum_wd_mm=19.5), 273, simulation=True)
+
+
+def test_closest_safe_z_and_minimum_wd_are_separate_limits():
+    """Setting the mechanical closest safe Z below the minimum-WD point is fine: motion
+    starts at whichever limit is higher (the user set 33 mm and was told to raise it)."""
+    data = tomllib.loads(DEFAULT_PATH.read_text())
+    data["focusfield"].update(safe_z_min_mm=33.0, safe_z_max_mm=60.0, reference_z_mm=50.0,
+                              reference_wd_mm=20.0, minimum_wd_mm=5.0, wd_uncertainty_mm=0.05)
+    fixture = parse(data).focusfield          # WD at Z 33 is 3 mm: accepted
+    assert fixture.wd_for_z(33) == pytest.approx(3)
+    assert fixture.usable_z() == (35.05, 60.0)     # 5 mm + 0.05 mm uncertainty
+    data["focusfield"].update(safe_z_min_mm=40.0)
+    assert parse(data).focusfield.usable_z() == (40.0, 60.0)    # the mechanical limit wins
+    data["focusfield"].update(safe_z_min_mm=30.0, safe_z_max_mm=34.0, reference_z_mm=32.0, reference_wd_mm=3.0)
+    with pytest.raises(SettingsError, match="no Z in the safe range keeps the minimum clearance"):
+        parse(data)
 
 
 def test_optional_profile_backwards_compatibility_and_invalid_settings():
@@ -45,7 +61,7 @@ def test_optional_profile_backwards_compatibility_and_invalid_settings():
     assert not parse(data).focusfield.enabled
     data = tomllib.loads(DEFAULT_PATH.read_text())
     data["focusfield"]["enabled"] = True
-    with pytest.raises(SettingsError, match="enabling requires"):
+    with pytest.raises(SettingsError, match=r"enabled = true still needs: measured = true; camera_serial \(empty\); firmware_id \(empty\)"):
         parse(data)
     data["focusfield"]["enabled"] = False
     data["focusfield"]["reference_wd_mm"] = math.nan
@@ -65,5 +81,5 @@ def test_nominal_outside_focus_sweep_needs_explicit_separate_measurement_flag():
 def test_motion_and_camera_prerequisites_are_separate(verified_optical_fixture):
     f = replace(verified_optical_fixture, camera_pipeline_verified=False, frame_timing_verified=False)
     Recipe().validate_fixture(f, 273, dry_run=True)
-    with pytest.raises(ValueError, match='camera pipeline'):
+    with pytest.raises(ValueError, match='camera_pipeline_verified = true'):
         Recipe().validate_fixture(f, 273)

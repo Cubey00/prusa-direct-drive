@@ -498,3 +498,55 @@ def test_safety_checks_come_first_and_sections_are_numbered_as_shown(window):
     panel.dry_run.setChecked(True)
     assert [t.split(" ·")[0] for t in titles()] == [
         "1. Physical fixture and safety checks", "2. Set the measurement distance", "3. Review the scan"]
+
+
+def test_fixture_settings_dialog_saves_the_flags_only_when_confirmed(qtbot, tmp_path, monkeypatch):
+    """The flags that unlock motion lived only in machine_settings.toml; ticking the tab's
+    session check boxes did not set them and the error did not say which were missing."""
+    import shutil
+    from dataclasses import replace
+    from machine_settings import DEFAULT_PATH, load, save_values
+    from pathprogrammer.ui.optical_setup_dialogs import FIXTURE_CONFIRM_WORD, FixtureSettingsDialog
+
+    path = tmp_path / "machine_settings.toml"
+    shutil.copy(DEFAULT_PATH, path)
+    save_values("focusfield", dict(safe_z_max_mm=60.0, reference_z_mm=40.0), path=path)
+    fixture = replace(load(path).focusfield, fixture_id="mount", calibration_id="wd-1", camera_serial="123",
+                      wd_uncertainty_mm=0.05)
+    dialog = FixtureSettingsDialog(None, fixture, 270, save=lambda v: save_values("focusfield", v, path=path))
+    qtbot.addWidget(dialog)
+    dialog.safe_min.setValue(42)
+    assert "measured at Z 40 mm" in dialog.verdict.text()
+    dialog.safe_min.setValue(33)
+    dialog.safe_max.setValue(60)
+    for box in dialog.flags.values():
+        box.setChecked(True)
+    assert "firmware_id (empty)" in dialog.verdict.text()
+    dialog.firmware.setText("6.10.100")
+    assert dialog.verdict.text() == "" and not dialog.save_button.isEnabled()
+    dialog.sure.setChecked(True)
+    dialog.word.setText(FIXTURE_CONFIRM_WORD.lower())
+    assert dialog.save_button.isEnabled()
+    values = dialog.values()
+    assert values["safe_z_min_mm"] == 33 and values["firmware_id"] == "6.10.100"
+    assert all(values[key] for key in dialog.flags)
+    # The real file has no WD reference yet, so enabling is refused there and nothing is written.
+    warnings = []
+    monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[2]))
+    dialog.save()
+    assert dialog.saved is None and not load(path).focusfield.enabled
+    assert "enabled = true still needs" in warnings[0]
+    dialog.flags["enabled"].setChecked(False)
+    dialog.save()
+    saved = load(path).focusfield
+    assert saved.motion_safety_verified and saved.measured and not saved.enabled
+    assert saved.safe_z_min_mm == 33 and saved.firmware_id == "6.10.100"
+
+
+def test_motion_error_names_the_missing_settings():
+    from dataclasses import replace
+    from machine_settings import SETTINGS
+    fixture = replace(SETTINGS.focusfield, enabled=True, measured=True)
+    with pytest.raises(ValueError, match=r"needs in \[focusfield\].*: motion_safety_verified = true\. "
+                                         r"Set them with Fixture settings"):
+        fixture.validate_motion_safety()

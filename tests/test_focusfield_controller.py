@@ -222,7 +222,7 @@ def test_physical_image_scan_still_requires_camera_verification_after_mechanical
     rig.checks = OperatorChecks(True, True, True, True, True)
     rig.printer_state = lambda: 'IDLE'
     result = rig.run()
-    assert result.state == 'FAILED' and 'camera pipeline' in result.message
+    assert result.state == 'FAILED' and 'camera_pipeline_verified = true' in result.message
     assert ('open',) not in rig.stage.calls
 
 

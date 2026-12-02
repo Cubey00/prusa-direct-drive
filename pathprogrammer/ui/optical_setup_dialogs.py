@@ -403,7 +403,7 @@ def scout_recipe_dialog(parent, fixture, nominal_wd_mm, *, physical):
             initial = recipe.positions(recipe.z_start_mm, recipe.z_end_mm)
             text = f"Z {initial[0]:g}–{initial[-1]:g} mm · {len(initial)} positions"
             if recipe.allow_widen:
-                extra = recipe.positions(fixture.safe_z_min_mm, fixture.safe_z_max_mm)
+                extra = recipe.positions(*fixture.usable_z())
                 text += f" · Up to {len(set(initial + extra))} positions over Z {extra[0]:g}–{extra[-1]:g} mm"
             motion.setText(text)
             approve.setEnabled(True)
@@ -425,3 +425,144 @@ def scout_recipe_dialog(parent, fixture, nominal_wd_mm, *, physical):
     update_motion()
     dialog.exec()
     return result[0] if result else None
+
+
+FIXTURE_CONFIRM_WORD = "VERIFIED"
+FIXTURE_FLAGS = (
+    ("measured", "Fixture measured",
+     "The safe Z range above is measured on this printer with this camera mount, not guessed."),
+    ("motion_safety_verified", "Mechanical clearance verified",
+     "Over the whole safe Z range the camera, its housing and the nozzle clear the bed, the chart "
+     "and the clips holding it."),
+    ("camera_pipeline_verified", "Camera pipeline verified",
+     "The camera and its pixel format give correct, unclipped images in this app."),
+    ("frame_timing_verified", "Frame timing verified",
+     "A photo is only exposed after the bed has stopped moving."),
+    ("enabled", "Allow motion on this tab",
+     "Turns printer motion on for the Focus-Field tab. Saving a new WD reference turns it off again."),
+)
+
+
+class FixtureSettingsDialog(QDialog):
+    """The [focusfield] safe Z range, firmware name and verified flags, saved to
+    machine_settings.toml. These are the operator's own statements about the physical
+    setup, so Save asks for a check box and the word VERIFIED typed out, like the sensor
+    offset. The tick boxes on the tab only count for one session; these stay."""
+
+    def __init__(self, parent, fixture, printer_z_max, save=None):
+        super().__init__(parent)
+        from machine_settings import save_values
+        self.fixture, self.saved = fixture, None
+        self._save = save or (lambda values: save_values("focusfield", values))
+        self.setWindowTitle("Focus-Field fixture settings")
+        body = QWidget()
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 0, 0)
+        intro = QLabel(
+            "Saved in [focusfield] of machine_settings.toml and kept after a restart. Tick an item only "
+            "after checking it on the printer yourself: the software cannot check these. The tick boxes "
+            "on the tab are separate and only count for this session.")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+
+        limits = QGroupBox("Safe Z range and firmware")
+        form = QFormLayout(limits)
+        self.safe_min, self.safe_max = QDoubleSpinBox(), QDoubleSpinBox()
+        for box, value in ((self.safe_min, fixture.safe_z_min_mm), (self.safe_max, fixture.safe_z_max_mm)):
+            box.setRange(0, printer_z_max)
+            box.setDecimals(3)
+            box.setSingleStep(0.5)
+            box.setSuffix(" mm")
+            box.setValue(value)
+        form.addRow("Closest safe Z", self.safe_min)
+        form.addRow("", _hint("The lowest printer Z at which nothing touches (mechanical). Motion also never "
+                              f"brings the chart closer to the lens than {fixture.minimum_wd_mm:g} mm "
+                              "(minimum_wd_mm); the higher of the two limits wins."))
+        form.addRow("Farthest safe Z", self.safe_max)
+        self.firmware = QLineEdit(fixture.firmware_id)
+        self.firmware.setPlaceholderText("e.g. 6.10.100")
+        form.addRow("Firmware", self.firmware)
+        form.addRow("", _hint("Any name for the firmware on the printer. Records note it, so a firmware change "
+                              "is visible later."))
+        layout.addWidget(limits)
+
+        flags = QGroupBox("Verified on the printer")
+        flag_layout = QVBoxLayout(flags)
+        self.flags = {}
+        for key, label, hint in FIXTURE_FLAGS:
+            box = QCheckBox(label)
+            box.setChecked(bool(getattr(fixture, key)))
+            self.flags[key] = box
+            flag_layout.addWidget(box)
+            flag_layout.addWidget(_hint(hint))
+        layout.addWidget(flags)
+
+        self.verdict = QLabel()
+        self.verdict.setWordWrap(True)
+        layout.addWidget(self.verdict)
+        self.sure = QCheckBox("I checked every ticked item on the printer myself")
+        layout.addWidget(self.sure)
+        self.word = QLineEdit()
+        self.word.setPlaceholderText(f"type {FIXTURE_CONFIRM_WORD}")
+        layout.addWidget(self.word)
+
+        buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
+        self.save_button = buttons.button(QDialogButtonBox.Save)
+        buttons.accepted.connect(self.save)
+        buttons.rejected.connect(self.reject)
+        self._fit = scrolling_dialog(self, body, buttons)
+        for box in (self.safe_min, self.safe_max):
+            box.valueChanged.connect(self.update_check)
+        for widget in (*self.flags.values(), self.sure):
+            widget.toggled.connect(self.update_check)
+        for edit in (self.firmware, self.word):
+            edit.textChanged.connect(self.update_check)
+        self.update_check()
+
+    def showEvent(self, event):
+        if not getattr(self, "_fitted", False):
+            self._fitted = True
+            self._fit()
+        super().showEvent(event)
+
+    def values(self):
+        values = dict(safe_z_min_mm=round(self.safe_min.value(), 3), safe_z_max_mm=round(self.safe_max.value(), 3),
+                      firmware_id=self.firmware.text().strip())
+        values.update({key: box.isChecked() for key, box in self.flags.items()})
+        return values
+
+    def problems(self):
+        from dataclasses import replace
+        v = self.values()
+        issues = []
+        if v["safe_z_min_mm"] >= v["safe_z_max_mm"]:
+            issues.append("The closest safe Z must be below the farthest safe Z.")
+        elif not v["safe_z_min_mm"] <= self.fixture.reference_z_mm <= v["safe_z_max_mm"]:
+            issues.append(f"The WD reference was measured at Z {self.fixture.reference_z_mm:g} mm; the safe Z "
+                          "range must include it (record a new WD reference inside the range otherwise).")
+        if v["enabled"]:
+            missing = replace(self.fixture, **v).missing_for_enable()
+            if missing:
+                issues.append("Allow motion still needs: " + "; ".join(missing) + ".")
+        return issues
+
+    def update_check(self, *_):
+        issues = self.problems()
+        self.verdict.setText("\n".join(issues))
+        self.verdict.setStyleSheet("color: #c62828;")
+        confirmed = self.sure.isChecked() and self.word.text().strip().upper() == FIXTURE_CONFIRM_WORD
+        self.save_button.setEnabled(confirmed and not issues)
+
+    def save(self):
+        try:
+            self.saved = self._save(self.values())
+        except Exception as exc:
+            QMessageBox.warning(self, "Fixture settings", f"Not saved: {exc}")
+            return
+        self.accept()
+
+
+def fixture_settings_dialog(parent, fixture, printer_z_max):
+    dialog = FixtureSettingsDialog(parent, fixture, printer_z_max)
+    dialog.exec()
+    return dialog.saved
