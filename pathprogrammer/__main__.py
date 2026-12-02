@@ -1,4 +1,6 @@
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 from PySide6.QtGui import QColor, QIcon, QPalette
@@ -25,9 +27,27 @@ def light_palette():
 
 
 ICON = Path(__file__).resolve().parent.parent / "assets" / "icon.png"
+CONSOLE_LOG = Path(tempfile.gettempdir()) / "touch-path-programmer.log"
+
+
+def give_output_a_place():
+    """Started without a console (the shortcut runs pythonw) sys.stdout/stderr are None, and any
+    library that prints crashes: the MNIST 3D import died on the download progress bar
+    ('NoneType' object has no attribute 'write'). Send that output to CONSOLE_LOG instead."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    try:
+        if CONSOLE_LOG.exists() and CONSOLE_LOG.stat().st_size > 5_000_000:
+            CONSOLE_LOG.unlink()
+        log = open(CONSOLE_LOG, "a", encoding="utf-8", errors="replace", buffering=1)
+    except OSError:
+        log = open(os.devnull, "w", encoding="utf-8")
+    sys.stdout = sys.stdout or log
+    sys.stderr = sys.stderr or log
 
 
 def main():
+    give_output_a_place()
     if sys.platform == "win32":          # own taskbar button with our icon, not python's
         try:
             import ctypes
