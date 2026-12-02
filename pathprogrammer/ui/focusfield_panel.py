@@ -593,7 +593,7 @@ class FocusFieldPanel(QWidget):
             self.chart_check_note.setText("All four markers and the chart field fit. Review the sweep below.")
         else:
             self.chart_check_note.setText("Check the simulated chart before the sweep." if simulated else
-                                          "Set the chart at the working distance. Check that all four corner markers fit.")
+                                          "Set the chart at the working distance. Check that all four markers fit.")
         center_error = self.last_preview["preview_registration"].get("center_error_px") if valid_preview else None
         can_center = bool(valid_preview and (simulated or self._xy_for_centering() is not None) and center_error is not None
                           and np.linalg.norm(center_error) > CenteringLimits().tolerance_px)

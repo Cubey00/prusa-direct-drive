@@ -44,7 +44,10 @@ def test_known_barrel_distortion_recovers_native_edge_rois(distorted_chart, pixe
     recipe, chart, mapping = distorted_chart
     recipe = replace(recipe, pixel_format=pixel_format)
     # Leave enough native samples for the existing 30-analysis-pixel ROI gate on G1.
-    chart = dict(chart, slanted_squares=[dict(square, side_mm=4.8) for square in chart["slanted_squares"]])
+    # Bigger squares need smaller tags (same centres) to keep the tags' quiet zones clear.
+    tags = [dict(f, size_mm=6.0, top_left_mm=[c - 3 for c in f["center_mm"]]) for f in chart["fiducials"]]
+    chart = dict(chart, fiducials=tags,
+                 slanted_squares=[dict(square, side_mm=4.8) for square in chart["slanted_squares"]])
     camera = SimCamera(SimStage(simulation_fixture()), recipe, chart)
     original = camera.capture()
     pixels = cv2.remap(original.pixels, mapping, None, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
@@ -90,7 +93,8 @@ def test_rectification_fallback_still_requires_all_four_tags(distorted_chart, mo
     for key in ("marker_corners_px", "refined_marker_corners_px"):
         pose = estimate_chart_pose(chart, registration[key], recipe.lens_calibration)
         assert pose.camera_center_axial_distance_mm == pytest.approx(920 / 16, abs=0.4)
-    frame.pixels[:400, :520] = 54000
+    x, y = np.rint(registration["marker_centers_px"]["0"]).astype(int)
+    frame.pixels[:y + 90, :x + 90] = 54000
     with pytest.raises(ValueError, match="missing IDs"):
         register_capture(frame, chart, recipe)
 
