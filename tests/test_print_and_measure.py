@@ -106,15 +106,12 @@ def test_a_failed_pickup_ends_it_with_a_notification(seq, qtbot):
     assert not w.server.home_only
 
 
-def test_nothing_is_printed_when_it_could_not_measure(seq):
+def test_nothing_is_printed_when_it_could_not_measure(seq, monkeypatch):
     w = seq
     w.photo.feed.connected = False
     warned = []
-    main_window.QMessageBox.warning = staticmethod(lambda *a: warned.append(a[2]))
-    try:
-        w.print_and_measure()
-    finally:
-        del main_window.QMessageBox.warning
+    monkeypatch.setattr(main_window.QMessageBox, "warning", staticmethod(lambda *a: warned.append(a[2])))
+    w.print_and_measure()
     assert "camera" in warned[0] and not w._prints and w._seq is None
 
 
