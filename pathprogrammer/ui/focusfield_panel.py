@@ -123,14 +123,19 @@ class FocusFieldPanel(QWidget):
         split = QSplitter(Qt.Horizontal)
         setup = QWidget()
         setup_layout = QVBoxLayout(setup)
-        plan = QGroupBox("1. Set the measurement distance")
-        form = QFormLayout(plan)
+        # Simulation or the real setup comes first: it decides whether the fixture and
+        # safety checks apply at all. Section numbers follow what is shown (_number_sections).
+        mode_group = QGroupBox("Camera and printer")
+        mode_layout = QVBoxLayout(mode_group)
         self.simulate = QCheckBox("Use simulation")
         self.simulate.setChecked(True)
         self.mode_note = QLabel()
         self.mode_note.setWordWrap(True)
-        form.addRow(self.simulate)
-        form.addRow(self.mode_note)
+        mode_layout.addWidget(self.simulate)
+        mode_layout.addWidget(self.mode_note)
+        setup_layout.addWidget(mode_group)
+        self.plan_group = plan = QGroupBox()
+        form = QFormLayout(plan)
 
         run_options = QWidget()
         run_form = QFormLayout(run_options)
@@ -164,7 +169,7 @@ class FocusFieldPanel(QWidget):
         self.half_span.setRange(0.002, 250)
         self.half_span.setSingleStep(0.05)
         self.half_span.setValue((self.recipe.wd_end_mm - self.recipe.wd_start_mm) / 2)
-        form.insertRow(3, "Sweep half-span (mm)", self.half_span)
+        form.insertRow(1, "Sweep half-span (mm)", self.half_span)
         for key, label in (("frames_per_position", "Frames / position"), ("repetitions", "Sweeps")):
             widget = QSpinBox()
             widget.setRange(1, 100)
@@ -182,9 +187,8 @@ class FocusFieldPanel(QWidget):
         advanced_form.addRow("Measurement pixel format", self.format)
         form.addRow(CollapsibleBox("Advanced scan settings", advanced))
         form.addRow(CollapsibleBox("Other run options", run_options))
-        setup_layout.addWidget(plan)
 
-        self.chart_group = QGroupBox("2. Prepare the target sheet")
+        self.chart_group = QGroupBox()
         # Keep wrapped text and action groups out of the two-column form's height calculation.
         chart_layout = QVBoxLayout(self.chart_group)
         self.chart_help = QLabel()
@@ -265,7 +269,6 @@ class FocusFieldPanel(QWidget):
         flat_layout.addWidget(self.calibrate_btn)
         chart_layout.addWidget(self.xy_controls)
         chart_layout.addWidget(self.flat_controls)
-        setup_layout.addWidget(self.chart_group)
 
         checks = QWidget()
         check_layout = QVBoxLayout(checks)
@@ -286,11 +289,13 @@ class FocusFieldPanel(QWidget):
             checkbox = QCheckBox(text)
             self.checks[key] = checkbox
             check_layout.addWidget(checkbox)
-        self.check_group = QGroupBox("Physical fixture and safety checks")
+        self.check_group = QGroupBox()
         group_layout = QVBoxLayout(self.check_group)
         group_layout.setContentsMargins(6, 6, 6, 6)
         group_layout.addWidget(checks)
-        setup_layout.addWidget(self.check_group)
+        # Fixture and safety first, then the distance, then the target sheet.
+        for group in (self.check_group, plan, self.chart_group):
+            setup_layout.addWidget(group)
 
         alignment = QWidget()
         alignment_layout = QVBoxLayout(alignment)
@@ -322,7 +327,7 @@ class FocusFieldPanel(QWidget):
         split.addWidget(scroll)
         right = QWidget()
         layout = QVBoxLayout(right)
-        self.chart_check_group = QGroupBox("3. Check the chart")
+        self.chart_check_group = QGroupBox()
         chart_check_layout = QFormLayout(self.chart_check_group)
         self.chart_check_note = QLabel()
         self.chart_check_note.setWordWrap(True)
@@ -504,6 +509,20 @@ class FocusFieldPanel(QWidget):
         return (f"{recipe.wd_start_mm:g}–{recipe.wd_end_mm:g} mm · {count} · "
                 f"{frames} frames · about {space:.2f} GB free disk required")
 
+    def _number_sections(self, mode):
+        """Number the steps in the order they are done, skipping the hidden ones
+        (the safety checks in simulation, the chart steps in a dry run)."""
+        sections = ((self.check_group, "Physical fixture and safety checks"),
+                    (self.plan_group, "Set the measurement distance"),
+                    (self.chart_group, "Prepare the target sheet"),
+                    (self.chart_check_group, "Check the chart"),
+                    (self.review_group, f"Review the scan · {mode}"))
+        number = 0
+        for group, title in sections:
+            if not group.isHidden():
+                number += 1
+                group.setTitle(f"{number}. {title}")
+
     def update_controls(self, *args):
         if self._applying_recipe:
             return
@@ -519,8 +538,6 @@ class FocusFieldPanel(QWidget):
             "Print at actual size, verify the 10 mm scale, and tape the sheet flat to the bed. "
             "Use the star to set focus."
         )
-        mode = "Motion-only dry run" if dry_run else self.preset.currentText()
-        self.review_group.setTitle(f"{2 if dry_run else 4}. Review the scan · {mode}")
         self.chart_group.setVisible(not dry_run)
         self.chart_check_group.setVisible(not dry_run)
         self.chart_check_group.setEnabled(idle)
@@ -552,6 +569,8 @@ class FocusFieldPanel(QWidget):
         self.start_btn.setText("Run dry run…" if dry_run else "Run scan" if simulated else "Review scan…")
         self.preview_btn.setEnabled(idle and not dry_run)
         self.check_group.setVisible(not simulated)
+        mode = "Motion-only dry run" if dry_run else self.preset.currentText()
+        self._number_sections(mode)
         fixture_help = "Confirm the measured fixture and safety checks before allowing motion."
         if not dry_run:
             fixture_help += " For a new setup, start with Motion-only dry run under Other run options."
