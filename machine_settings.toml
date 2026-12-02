@@ -123,6 +123,13 @@ measured = true                    # pickup route checked on the printer (2026-1
 mm_per_px = 0.0
 centre_px = [0.0, 0.0]
 measured = false
+# How the image lies relative to the bed, written by the Automatic calibration (not by hand): image
+# pixels per mm of head move [[du/dx, du/dy], [dv/dx, dv/dy]] (u right, v down in the image), and
+# when / where (its autocal folder) it was measured. Every Measure run copies it, as rotation,
+# mirroring and scale, into procedure.json ("camera_orientation"). [] = not measured yet.
+px_per_mm_head = []
+orientation_measured_at = ""
+orientation_source = ""
 
 [forces]
 contact_g = 5.0                    # |force| that counts as contact

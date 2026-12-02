@@ -365,6 +365,18 @@ class AutoCalibration(QObject):
         if self.j is not None:
             self.log["camera_px_per_mm"] = self.j.round(3).tolist()
             self.log["camera_mm_per_px"] = round(autocal.mm_per_px(self.j), 5)
+            self.log["camera_orientation"] = autocal.orientation(self.j)
+            # kept with the settings so every later Measure run records how the image lies on the bed
+            try:
+                self.settings = machine_settings.save_values("camera", {
+                    "px_per_mm_head": self.j.tolist(),
+                    "orientation_measured_at": self.log["start"],
+                    "orientation_source": str(self.folder)})
+                o = self.log["camera_orientation"]
+                saved += (f" Camera orientation saved (rotation {o['rotation_deg']:+.1f}°"
+                          f"{', mirrored' if o['mirrored'] else ''}).")
+            except machine_settings.SettingsError as e:
+                saved += f" Camera orientation not saved: {e}"
         cal = m.left.cal_points()
         rot = ""
         try:

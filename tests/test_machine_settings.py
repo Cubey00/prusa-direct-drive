@@ -136,3 +136,24 @@ def test_cone_positions_save_and_load(tmp_path):
     assert "cone_F1 = [10.400, 105.200, 85.250]" in path.read_text(encoding="utf-8")
     with pytest.raises(machine_settings.SettingsError, match="cone_F2"):
         machine_settings.save_values("calibration", {"cone_F2": [10.0, 300.0, 85.0]}, path)
+
+
+def test_camera_orientation_saves_and_loads(tmp_path, data):
+    path = tmp_path / "s.toml"
+    path.write_text(ms.DEFAULT_PATH.read_text(encoding="utf-8"), encoding="utf-8")
+    ms.save_values("camera", {"px_per_mm_head": [], "orientation_measured_at": "", "orientation_source": ""}, path)
+    assert ms.load(path).camera.px_per_mm_head == ()
+    ms.save_values("camera", {"px_per_mm_head": [[55.0, 9.0], [-7.0, 58.25]],
+                              "orientation_measured_at": "2026-12-02T10:00:00",
+                              "orientation_source": "C:\\photos\\autocal_x"}, path)
+    cam = ms.load(path).camera
+    assert cam.px_per_mm_head == ((55.0, 9.0), (-7.0, 58.25))
+    assert cam.orientation_measured_at == "2026-12-02T10:00:00" and cam.orientation_source == "C:\\photos\\autocal_x"
+    assert "px_per_mm_head = [[55.000, 9.000], [-7.000, 58.250]]" in path.read_text(encoding="utf-8")
+    with pytest.raises(ms.SettingsError, match="singular"):
+        ms.save_values("camera", {"px_per_mm_head": [[1.0, 2.0], [2.0, 4.0]]}, path)
+    # an older settings file without the keys still loads (not measured)
+    old = copy.deepcopy(data)
+    for k in ("px_per_mm_head", "orientation_measured_at", "orientation_source"):
+        old["camera"].pop(k, None)
+    assert ms.parse(old).camera.px_per_mm_head == ()

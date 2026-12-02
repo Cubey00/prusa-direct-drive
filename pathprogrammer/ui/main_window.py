@@ -1023,6 +1023,7 @@ class MainWindow(QMainWindow):
             folder = self.photo.folder() / start.strftime("%Y-%m-%d_%H-%M-%S-%f")
         self._proc = {"stage": "home", "start": start, "travel_z": t.travel_z, "source": t.source,
                       "benchmark": benchmark, "targets": targets,
+                      "camera": measure.camera_orientation(settings),
                       "folder": folder,
                       "stop_g": stop_g, "step_mm": self.measure.step_mm.value(),
                       "raw_photos": self.photo.raw_photos.isChecked(),
@@ -1259,7 +1260,8 @@ class MainWindow(QMainWindow):
                 "start": p["start"].isoformat(timespec="seconds"),
                 "end": datetime.now().isoformat(timespec="seconds"),
                 "plate": str(self.model_path) if self.model_path else None,
-                "calibration": p["source"], "max_force_g": p["stop_g"], "step_mm": p["step_mm"],
+                "calibration": p["source"], "camera_orientation": p.get("camera"),
+                "max_force_g": p["stop_g"], "step_mm": p["step_mm"],
                 "steps_per_part": p["steps"], "raw_photos": p["raw_photos"], "result": result,
                 "points": sorted(p["points"], key=lambda r: r["point"]),
                 "photos": p["photos"]}

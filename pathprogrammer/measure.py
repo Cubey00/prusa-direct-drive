@@ -71,6 +71,18 @@ def machine_points(session_cal, settings, manifest=None):
     return None, "Calibrate first (Start calibration): the printer does not know where the cones are yet."
 
 
+def camera_orientation(settings):
+    """How the camera image lies on the bed, for procedure.json: what the last Automatic calibration
+    measured ([camera] px_per_mm_head), or a note that it was never measured."""
+    cam = settings.camera
+    if not cam.px_per_mm_head:
+        return {"measured": False,
+                "note": "not measured yet: run the Automatic calibration to record it"}
+    from .autocal import orientation
+    return {"measured": True, "measured_at": cam.orientation_measured_at or None,
+            "source": cam.orientation_source or None, **orientation(cam.px_per_mm_head)}
+
+
 def bed_transform(manifest, machine):
     """Fit bed X/Y -> head X/Y on the three cones. Face coordinates are the bed ones mirrored in Y
     (face y = -bed Y), which is what calibration.fit expects."""
