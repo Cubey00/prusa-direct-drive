@@ -5,8 +5,8 @@ from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
-                               QFormLayout, QGridLayout, QGroupBox, QLabel, QLineEdit, QMessageBox, QPushButton,
-                               QVBoxLayout)
+                               QFormLayout, QFrame, QGridLayout, QGroupBox, QLabel, QLineEdit, QMessageBox,
+                               QPushButton, QScrollArea, QStyle, QVBoxLayout, QWidget)
 
 from focusfield.calibration import WDReference, XYClearance
 from focusfield.setup import ScoutRecipe, suggest_scout
@@ -42,6 +42,37 @@ def _hint(text):
     return label
 
 
+SCREEN_FRACTION = 0.9      # a dialog never gets taller than this part of the screen
+
+
+def scrolling_dialog(dialog, body, buttons):
+    """Lay out `dialog` as `body` in a scroll area with `buttons` fixed below it. On a laptop screen
+    the long dialogs were taller than the screen and their Save button could not be reached.
+    Returns fit(): sizes the dialog to its content, at most SCREEN_FRACTION of the screen high."""
+    scroll = QScrollArea()
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.NoFrame)
+    scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+    scroll.setWidget(body)
+    outer = QVBoxLayout(dialog)
+    outer.addWidget(scroll, 1)
+    outer.addWidget(buttons)
+
+    def fit():
+        screen = dialog.screen() or QApplication.primaryScreen()
+        avail = screen.availableGeometry()
+        bar = dialog.style().pixelMetric(QStyle.PM_ScrollBarExtent)
+        width = min(max(body.sizeHint().width() + bar + 24, dialog.width()), int(avail.width() * SCREEN_FRACTION))
+        inner = width - bar - 24
+        body_h = body.heightForWidth(inner) if body.hasHeightForWidth() else body.sizeHint().height()
+        margins = outer.contentsMargins()
+        want = body_h + buttons.sizeHint().height() + outer.spacing() + margins.top() + margins.bottom() + 4
+        dialog.resize(width, min(want, int(avail.height() * SCREEN_FRACTION)))
+        top = avail.top() + max(0, (avail.height() - dialog.height()) // 2)
+        dialog.move(avail.left() + max(0, (avail.width() - dialog.width()) // 2), top)
+    return fit
+
+
 def _choice(options, current):
     box = QComboBox()
     box.setEditable(True)
@@ -65,7 +96,9 @@ class WDReferenceDialog(QDialog):
         self.record = None
         previous = _previous_record(fixture)
         self.setWindowTitle("Record measured working distance (no motion)")
-        layout = QVBoxLayout(self)
+        body = QWidget()
+        layout = QVBoxLayout(body)
+        layout.setContentsMargins(0, 0, 0, 0)
         intro = QLabel(
             "Tells the software how printer Z relates to the real distance between the camera lens and "
             "the chart (the working distance, WD). Move the bed by hand or with the printer's own menu to two "
@@ -160,7 +193,7 @@ class WDReferenceDialog(QDialog):
         self.save_button = buttons.button(QDialogButtonBox.Save)
         buttons.accepted.connect(self.save)
         buttons.rejected.connect(self.reject)
-        layout.addWidget(buttons)
+        self._fit = scrolling_dialog(self, body, buttons)
 
         for box in (*self.z, *self.wd, self.uncertainty):
             box.valueChanged.connect(self.update_check)
@@ -169,6 +202,12 @@ class WDReferenceDialog(QDialog):
         for combo in (self.lens_plane, self.method):
             combo.currentTextChanged.connect(self.update_check)
         self.update_check()
+
+    def showEvent(self, event):
+        if not getattr(self, "_fitted", False):     # once, on the screen it opens on
+            self._fitted = True
+            self._fit()
+        super().showEvent(event)
 
     @staticmethod
     def _mm_box(value):
@@ -257,7 +296,9 @@ def measured_wd_dialog(parent, fixture, *, camera_serial=None, read_z=None):
 def xy_mapping_dialog(parent, fixture, nominal_wd_mm, previous=None):
     dialog = QDialog(parent)
     dialog.setWindowTitle("Measure optical XY mapping")
-    form = QFormLayout(dialog)
+    body = QWidget()
+    form = QFormLayout(body)
+    form.setContentsMargins(0, 0, 0, 0)
     notice = QLabel(f"Center the checkerboard at {nominal_wd_mm:g} mm working distance with focus locked. "
                     "The printer will sample both sides of the starting X and Y at 1 mm/s, holding Z fixed. "
                     "Enter a measured clearance rectangle in machine coordinates.")
@@ -297,7 +338,7 @@ def xy_mapping_dialog(parent, fixture, nominal_wd_mm, previous=None):
     approve.setEnabled(False)
     buttons.button(QDialogButtonBox.Cancel).setDefault(True)
     checked.toggled.connect(approve.setEnabled)
-    form.addRow(buttons)
+    fit = scrolling_dialog(dialog, body, buttons)
     result = []
 
     def accept():
@@ -315,6 +356,7 @@ def xy_mapping_dialog(parent, fixture, nominal_wd_mm, previous=None):
 
     buttons.accepted.connect(accept)
     buttons.rejected.connect(dialog.reject)
+    fit()
     dialog.exec()
     return result[0] if result else None
 

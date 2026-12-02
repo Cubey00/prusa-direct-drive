@@ -61,3 +61,19 @@ def test_read_from_printer_fills_z(qtbot, fixture):
     dialog = make(qtbot, fixture, camera_serial="X", read_z=lambda: 100.25)
     dialog._read_printer_z(dialog.z[1])
     assert dialog.z[1].value() == pytest.approx(100.25)
+
+
+def test_save_stays_on_a_small_screen(qtbot, fixture, monkeypatch):
+    """On a laptop the dialog was taller than the screen and Save could not be reached: the form
+    scrolls now and the buttons stay below it, inside the screen."""
+    from PySide6.QtCore import QRect
+    from PySide6.QtGui import QScreen
+    small = QRect(0, 0, 1280, 500)
+    monkeypatch.setattr(QScreen, "availableGeometry", lambda self: small)
+    dialog = make(qtbot, fixture, camera_serial="X")
+    dialog.show()
+    qtbot.waitExposed(dialog)
+    assert dialog.height() <= 0.9 * small.height() + 1
+    save = dialog.save_button
+    bottom = save.mapTo(dialog, save.rect().bottomLeft()).y()
+    assert save.isVisible() and 0 < bottom <= dialog.height()
