@@ -7,6 +7,14 @@
 **Reviewed revision:** [`e5903362e76b4add161e2f1f2090bd8e84db0301`](https://github.com/Cubey00/prusa-direct-drive/commit/e5903362e76b4add161e2f1f2090bd8e84db0301)  
 **Project reference:** *Plan van Aanpak — Tactile Sensing Robot*, 13 October 2026.
 
+> **Status update — 3 December 2026 (after the review).** The review below describes revision
+> `e590336`. Since then S01, the software part of S02 and S03/S04/S10 (with part of S05) have been
+> implemented and merged into `development-bep-groep`, and the README/CLAUDE.md travel description
+> (S11, §7.7) was corrected. See **§14 Progress log** for what is done and what is still open per
+> item. Status columns, the Phase A checklist and the *Status* notes in §7 are updated; the
+> original findings are kept as written so the reasoning stays traceable. None of the new code has
+> been validated on the printer yet: all hardware gates (V01–V08) remain open.
+
 ## 1. Executive summary
 
 The repository is well aligned with the original project scope and already contains the main components of an automated research platform for photoelastic tactile sensors. It supports importing geometries, generating print plates, slicing, printing, magnetic sensor pickup, automatic calibration, indentation, camera acquisition and structured measurement export. Optical characterisation, positioning repeatability and Tactile MNIST extend its usefulness beyond the original minimum requirements.
@@ -125,22 +133,22 @@ All effort estimates are provisional, in person-hours, and include basic testing
 
 | ID | Improvement | Type / status | Priority | I | E | I×E | Effort (h) |
 |---|---|---|---|---:|---:|---:|---:|
-| S01 | Continuous load-cell telemetry freshness watchdog | Software / Open | P0 | 5 | 3 | 15 | 8–16 |
-| S02 | Fail closed on unknown dock state; verify pickup and safe recovery | Software + validation / Open | P0 | 5 | 2 | 10 | 16–32 |
+| S01 | Continuous load-cell telemetry freshness watchdog | Software / **Done (software)**, validate in V01 | P0 | 5 | 3 | 15 | 8–16 |
+| S02 | Fail closed on unknown dock state; verify pickup and safe recovery | Software + validation / **Software done**, validation open | P0 | 5 | 2 | 10 | 16–32 |
 | V01 | Verify STOP, overload, telemetry loss and recovery on hardware | Validation | P0 | 5 | 3 | 15 | 8–16 |
 | V02 | Establish client-approved force, XY, Z and drift tolerances | Requirements / Proposed | P0 | 5 | 5 | 25 | 1–3 |
 | V03 | Validate load-cell calibration, noise, drift and dynamic response | Validation | P0 | 5 | 3 | 15 | 8–16 |
 | V04 | Validate XY/Z, compliance and post-remount repeatability | Validation | P0 | 5 | 2 | 10 | 16–32 |
 | V05 | Run end-to-end acquisition pilot and audit labels | Validation | P0 | 5 | 3 | 15 | 8–16 |
-| S03 | Save run-level machine, calibration and software snapshots | Software / Open | P1 | 5 | 4 | 20 | 3–8 |
-| S04 | Add sensor/material configuration and specimen identity | Software / Proposed | P1 | 5 | 4 | 20 | 3–8 |
-| S05 | Package plate manifest, models and experiment provenance | Software / Open | P1 | 4 | 4 | 16 | 3–8 |
+| S03 | Save run-level machine, calibration and software snapshots | Software / **Done** (firmware version open) | P1 | 5 | 4 | 20 | 3–8 |
+| S04 | Add sensor/material configuration and specimen identity | Software / **Done** (experiment/operator ID open) | P1 | 5 | 4 | 20 | 3–8 |
+| S05 | Package plate manifest, models and experiment provenance | Software / **Partial** (manifest copied + hashes; models, relative paths open) | P1 | 4 | 4 | 16 | 3–8 |
 | S06 | Make settling time configurable and store acquisition settings | Software / Proposed | P1 | 4 | 4 | 16 | 3–8 |
 | S07 | Synchronise force samples and image exposure; reject stale labels | Software / Open | P1 | 5 | 2 | 10 | 16–32 |
 | S08 | Fail on acquisition/logging errors and validate saved datasets | Software / Open | P1 | 5 | 3 | 15 | 8–16 |
 | S09 | Explicit label units, coordinate frames and measured/commanded distinction | Software + docs / Open | P1 | 4 | 4 | 16 | 3–8 |
-| S10 | Record sensor illumination, exposure, gain and capture mode | Software / Open | P1 | 4 | 4 | 16 | 3–8 |
-| S11 | Document setup deviations, safety constraints and handover | Documentation / Proposed | P1 | 4 | 5 | 20 | 1–3 |
+| S10 | Record sensor illumination, exposure, gain and capture mode | Software / **Done** (camera model/serial open) | P1 | 4 | 4 | 16 | 3–8 |
+| S11 | Document setup deviations, safety constraints and handover | Documentation / **Partial** (travel limits corrected) | P1 | 4 | 5 | 20 | 1–3 |
 | S12 | Standardise run/specimen/touch/image IDs and provide ML export | Software / Proposed | P1 | 4 | 3 | 12 | 8–16 |
 | V06 | Long-run reference checks and drift/wear experiment | Validation | P1 | 4 | 3 | 12 | 8–16 |
 | V07 | Verify optical sharpness and repeatability on actual assembly | Validation | P1 | 4 | 2 | 8 | 16–32 |
@@ -181,6 +189,8 @@ The documentation and metadata tasks above have an indicative total of **20–54
 
 **Acceptance:** Simulated loss before and during motion prevents continuation; stale values cannot be labelled valid; the run records the reason. Supervised physical fault injection verifies stopping distance, force overshoot and recovery with conservative limits and an accessible independent stop.
 
+**Status (3 Dec 2026): software done, hardware validation open.** `StrainGauge` records the receipt time of every valid sample (`age_s()`, `telemetry()` = missing/stale/fresh). `[forces] telemetry_max_age_s` (0.25 s, *not measured*) is enforced in `touch._force`/`_check`/`_move_watch` (before the G1 and on every poll): a stale or missing stream refuses the move or halts it with M410, and the touch ends with status `telemetry_lost` and a reason. A pre-existing bug was fixed on the way: a "Lost load cell data" error during a move did not halt it. The force guard stops motion once per loss and never drops on a stale force; the calibrator refuses Bed up and stops streaming force; load-cell calibration points require fresh data; photos with a stale live force are labelled `F-unknown`, with `force_g` null plus `force_stale`/`force_note` in `procedure.json`. **Open:** tune the 0.25 s limit from measured cadence/stopping distance (V01); confirm metrics keep flowing during G28/M334 (else false losses after homing); gotos and jog-down are deliberately not blocked; the 1 s photo-label limit is a constant, not a setting; an independent emergency stop is still required.
+
 **Files:** [strain_gauge.py](https://github.com/Cubey00/prusa-direct-drive/blob/e5903362e76b4add161e2f1f2090bd8e84db0301/strain_gauge.py#L23-L104), [touch.py](https://github.com/Cubey00/prusa-direct-drive/blob/e5903362e76b4add161e2f1f2090bd8e84db0301/touch.py#L93-L161), `gantry_controls.py`, `GUI.py`, `tests/test_strain_gauge.py`, `tests/test_touch.py`, `tests/test_guard_drop.py`.
 
 ### 7.2 S02 — Safe sensor pickup and recovery (P0)
@@ -192,6 +202,8 @@ The documentation and metadata tasks above have an indicative total of **20–54
 **Implementation:** Represent unknown state explicitly and block hazardous operations until resolved. Surface state persistence failures. Verify actual sensor attachment through a suitable physical indicator or a conservative operator-confirmed preflight until a reliable automatic method is available. Review temperature limits, dock clearance, power-loss recovery and firmware homing against the actual assembly. Avoid treating a successful motion command as proof of mechanical attachment.
 
 **Acceptance:** Missing/corrupt state or failed write cannot enable unsafe homing; failed pickup, restart and uncertain attachment produce a clear recovery procedure. Physical tests establish safe travel and temperature conditions before automatic operation is approved.
+
+**Status (3 Dec 2026): software part done, physical part open.** `dock.py` has three states (on head / in holder / unknown). A missing, unreadable or damaged state file, unclear content, or a pickup that did not finish is *unknown*; homing (`home`/`home_xy`, the calibrator's homing goto, IPC `home`, "Home and measure"'s G28) is refused unless the sensor is known to be in its holder. State writes are atomic and failures are shown, never swallowed. The user resolves *unknown* by answering *Where is the sensor?* (pickup button), the print question or HOME AXES; Print and measure never asks mid-run and stops before the pickup instead. **Open:** no physical attachment check (a pickup that completes records "on head" even if the magnet did not catch); pickup clearance and half-way recovery on the real holder; restart/power-loss recovery; a verified safe temperature before automatic pickup (still a fixed 5 s wait); confirmation that Y-first homing from the park position clears the holder.
 
 **Files:** [dock.py](https://github.com/Cubey00/prusa-direct-drive/blob/e5903362e76b4add161e2f1f2090bd8e84db0301/dock.py), [main_window.py:698–835](https://github.com/Cubey00/prusa-direct-drive/blob/e5903362e76b4add161e2f1f2090bd8e84db0301/pathprogrammer/ui/main_window.py#L698-L835), `gantry_controls.py`, `tests/test_dock.py`, `tests/test_print_and_measure.py`.
 
@@ -216,6 +228,8 @@ Suggested minimum metadata:
 | Execution | software commit and dirty status, firmware version, relevant machine settings, protocol, speeds, settle duration and force limits |
 
 **Acceptance:** Run A remains interpretable after changing all application settings for Run B. Copying Run A to another computer does not break its relative image/model links. Missing metadata is explicit, never fabricated. No passwords or tokens appear in the export.
+
+**Status (3 Dec 2026): S03, S04, S10 done; S05 partial.** Every Measure procedure writes `run_manifest.json` (schema version 1, `pathprogrammer/run_manifest.py`) atomically before the first move and refuses to start if it cannot. It holds: run id and UTC/local start; git commit, branch and dirty flag; the whole `calibration.json` with its hash; the effective `[calibration]`, `[sensor]`, `[camera]`, `[forces]`, `[work_area]`, `[fiducials]` sections and the TOML hash; calibration source and camera orientation; exposure, gain, TIFF/FITS mode, LED ring state and photo settle time; material, specimen and sensor IDs plus notes (new Measure-box fields) and the active Focus-Field sensor profile; plate 3MF/manifest hashes (the plate JSON is copied into the run folder); procedure settings. Every null is listed under `unknown`; credentials and secret-looking keys are never written. `procedure.json` gains a `manifest` reference only. **Open:** firmware version (not queried); camera model/serial (not exposed by the feed); copying the geometry assets and making paths relative (S05); experiment/operator IDs; per-image calibration IDs when calibrating mid-run; a run started in the same second as the previous one reuses its folder.
 
 **Files:** [main_window.py:1018–1093](https://github.com/Cubey00/prusa-direct-drive/blob/e5903362e76b4add161e2f1f2090bd8e84db0301/pathprogrammer/ui/main_window.py#L1018-L1093), [main_window.py:1300–1320](https://github.com/Cubey00/prusa-direct-drive/blob/e5903362e76b4add161e2f1f2090bd8e84db0301/pathprogrammer/ui/main_window.py#L1300-L1320), [slicing/plate.py](https://github.com/Cubey00/prusa-direct-drive/blob/e5903362e76b4add161e2f1f2090bd8e84db0301/slicing/plate.py), [imagesave.py](https://github.com/Cubey00/prusa-direct-drive/blob/e5903362e76b4add161e2f1f2090bd8e84db0301/pathprogrammer/imagesave.py), `pathprogrammer/ui/sensor_profiles.py`, `pathprogrammer/ui/photo_panel.py`, `machine_settings.toml`, `calibration.json`.
 
@@ -259,7 +273,7 @@ Suggested minimum metadata:
 
 The original plan requires access across the print bed and specifies cooling/power-off before exchanging the sensor (§IV-D–E, p. 7). The repository uses a restricted work area, spacer blocks, custom firmware and automated magnetic pickup. These may be justified design improvements, but the original requirements and safety assumptions should be explicitly revised with the clients rather than silently considered satisfied.
 
-The README and machine settings also contain potentially differing travel descriptions; reconcile the documentation with verified limits and firmware before handover. The separate firmware repository is a required dependency and was not reviewed here.
+The README and machine settings also contain potentially differing travel descriptions; reconcile the documentation with verified limits and firmware before handover. *(3 Dec 2026: README and CLAUDE.md now state Y −19..221 and the G28 probe points (189, −9)/(194, −17), matching `machine_settings.toml`; not yet checked against the firmware source. The design-decision record below is still open.)* The separate firmware repository is a required dependency and was not reviewed here.
 
 **Acceptance:** A short design-decision record explains the reduced work area, pickup method, required firmware revision, verified safe temperature/clearance, failure recovery and remaining manual steps. The operating guide matches the tested configuration.
 
@@ -308,6 +322,18 @@ The following are proposed experiments; results have not been obtained in this r
 | ID | Validation | Evidence to deliver | Gate |
 |---|---|---|---|
 | V01 | STOP, overload, stale telemetry, failed pickup and safe recovery | Observed stopping behaviour, force peaks, failure-state log and recovery checklist | No unattended acquisition without satisfactory evidence |
+
+**V01 checks added by the S01/S02 implementation (3 Dec 2026, all open):**
+
+- Measure the metrics cadence and delay; pull the network cable during a creep, a force press and a press step; record stopping distance and force overshoot; tune `[forces] telemetry_max_age_s` (now 0.25 s, not measured).
+- Check that load-cell metrics keep flowing during G28 and the M334 setup, so the force guard does not report a false telemetry loss right after homing.
+- Check the photo-label limit (`LIVE_FORCE_MAX_AGE_S`, 1 s) against the real force stream.
+- Sensor pickup: clearance and approach to the real holder; what happens when the magnet does not catch (the app still records "on head"); recovery after a pickup stopped half-way.
+- Safe nozzle/bed temperature before an automatic pickup (Print and measure still waits a fixed 5 s).
+- Restart and power-loss recovery: is X/Y still homed, and what if Z was lost.
+- Y-first homing from the park position and in "Home and measure" clears the holder.
+- The *Where is the sensor?* dialog reads clearly on Windows.
+- An independent emergency stop is within reach for all of the above.
 | V02 | Agree force range and permissible XY, Z, force, drift and optical errors | Signed-off requirement/tolerance table and measurement methods | Before declaring accuracy acceptable |
 | V03 | Load-cell comparison against a suitable independent force reference at multiple loads; repeat and measure drift/noise/latency | Calibration residuals, repeatability, uncertainty and valid force range | Before labelling force as reliable ground truth |
 | V04 | Independent XY/Z checks across usable area; remount sensor repeatedly; assess structural compliance and contact-zero variation | Bias, RMSE, spread, worst-case error and required recalibration interval | Before claiming known contact location/indentation |
@@ -345,11 +371,12 @@ This is illustrative, not a required sample count or a completed experiment. Gen
 ### Phase A — Immediate software/requirements work
 
 - [ ] V02: agree acceptance tolerances and the minimum demonstration with clients.
-- [ ] S01: implement continuous freshness checks and simulated loss tests.
-- [ ] S02: make uncertain dock state fail closed; define pickup/recovery checks.
-- [ ] S03/S04/S05/S10: implement a minimal self-contained experiment manifest and metadata UI.
+- [x] S01: implement continuous freshness checks and simulated loss tests. *(tuning in V01)*
+- [x] S02: make uncertain dock state fail closed. *(pickup/recovery checks: V01)*
+- [x] S03/S04/S10: implement a minimal self-contained experiment manifest and metadata UI.
+- [ ] S05: copy geometry assets, relative paths (manifest copy and hashes done).
 - [ ] S06: expose and record settling time.
-- [ ] S09/S11: document units, coordinate frames and safety deviations.
+- [ ] S09/S11: document units, coordinate frames and safety deviations. *(travel limits corrected)*
 
 ### Phase B — Integrity and physical validation
 
@@ -409,3 +436,21 @@ Repository references are pinned to the reviewed revision where possible:
 - [Tactile MNIST planner](https://github.com/Cubey00/prusa-direct-drive/blob/e5903362e76b4add161e2f1f2090bd8e84db0301/pathprogrammer/tactile_mnist.py)
 - [Focus-Field review and limitations](https://github.com/Cubey00/prusa-direct-drive/blob/e5903362e76b4add161e2f1f2090bd8e84db0301/docs/focusfield-review.md)
 - [Print-and-measure tests](https://github.com/Cubey00/prusa-direct-drive/blob/e5903362e76b4add161e2f1f2090bd8e84db0301/tests/test_print_and_measure.py) and [procedure tests](https://github.com/Cubey00/prusa-direct-drive/blob/e5903362e76b4add161e2f1f2090bd8e84db0301/tests/test_procedure.py)
+
+## 14. Progress log
+
+| Date | Item | Result | Merged as | Still open |
+|---|---|---|---|---|
+| 3 Dec 2026 | S11 (part) | README/CLAUDE.md travel Y −19..221 and G28 probe points corrected | `b924cc9`, `129a4eb` | Firmware cross-check; design-decision record |
+| 3 Dec 2026 | S01 | Freshness check in every force-watched move, force guard, calibrator, load-cell calibration and photo labels; stale → M410 halt, status `telemetry_lost` | `feat/s01-telemetry-freshness` | V01: tune `telemetry_max_age_s`, stopping distance, metrics during G28/M334 |
+| 3 Dec 2026 | S02 (software) | Three-state dock record, fails closed, atomic writes with visible errors, resolution dialogs | `feat/s02-dock-fail-closed` | Physical attachment check, clearance, temperature, power-loss recovery |
+| 3 Dec 2026 | S03, S04, S10, S05 (part) | `run_manifest.json` before the first move; material/specimen/sensor fields; capture settings | `feat/s03-run-manifest` | Firmware version, camera serial, geometry copy, relative paths, experiment/operator IDs |
+| 3 Dec 2026 | S01 follow-up | Stale photo force is `null` + reason in `procedure.json` (strict JSON) | `development-bep-groep` | — |
+
+Test suite after the merges: all new tests pass. Known environment failures unrelated to these
+changes: six camera-decoder tests (`test_focusfield_camera`, `test_macos_camera`) and two modules
+that need `astropy`, which is missing from the project `.venv`.
+
+**Next recommended items:** V02 (agree tolerances with the clients), V01 (supervised fault
+injection for S01/S02), then S06 (configurable settle time), S08 (fail-safe logging and dataset
+validator) and S09 (units and coordinate frames).
