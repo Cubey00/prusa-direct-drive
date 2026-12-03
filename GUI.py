@@ -15,7 +15,8 @@ from PIL import Image, ImageTk
 #from imaging import single_image, set_photo_folder
 from gantry_controls import (MotionController, force_guard, home, motionstop, _stop, enable_metrics,
                              disconnect, move_absolute, _quickstop as quickstop, _lock as gantry_lock,
-                             home_xy, send_gcode, read_position, bed_up_refusal, busy_text, XY_HOLD_S)
+                             home_xy, send_gcode, read_position, bed_up_refusal, busy_text, XY_HOLD_S,
+                             telemetry_problem)
 import dock
 from machine_settings import SETTINGS
 from strain_gauge import StrainGauge
@@ -567,7 +568,9 @@ class App:
         if max(abs(dx), abs(dy), abs(dz)) > 10 or not 30 <= feed <= 1200:
             self.link.send_status(False, "Jog refused: steps up to 10 mm, speed 0.5-20 mm/s")
             return
-        force = self.gauge.force_g(16) if self._tared else None
+        # stale data (the UDP stream stopped) counts as no data: bed up refused, bed down allowed
+        fresh = self._tared and telemetry_problem(self.gauge) is None
+        force = self.gauge.force_g(16) if fresh else None
         refusal = bed_up_refusal(dz, force, SETTINGS.forces.jog_stop_g)
         if refusal:
             self.link.send_status(False, refusal)
@@ -621,6 +624,19 @@ class App:
             self.link.send_status(False, f"{GUARD_STATUS}: more than {SETTINGS.forces.guard_trip_g:.0f} g measured, "
                                          f"bed dropped at most {SETTINGS.forces.guard_drop_mm:.0f} mm. It drops "
                                          "again only after a new move.")
+
+    def _on_telemetry(self, problem):
+        """From the force guard: the load cell data was lost (it stopped all motion) or is back."""
+        from pathprogrammer.ipc import TELEMETRY_STATUS
+        if problem is None:
+            text = f"{TELEMETRY_STATUS}: load cell data is back."
+            self.root.after(0, lambda: self.progress_label.config(text=text))
+        else:
+            self.motion.halt()      # drop queued nudges
+            text = f"{TELEMETRY_STATUS}: {problem} All motion was stopped."
+            self.root.after(0, lambda: self.alert("LOAD CELL DATA LOST: motion stopped"))
+        if self.link is not None:
+            self.link.send_status(problem is None, text)
 
     ALERT_S = 10.0          # how long an alert stays
     ALERT_BLINK_MS = 400
@@ -727,7 +743,8 @@ class App:
                     # (only armed once tared, the raw offset would trip it)
                     force_guard(self.gauge, trip_g=SETTINGS.forces.guard_trip_g,
                                 release_g=SETTINGS.forces.guard_release_g, window=GUARD_WINDOW,
-                                on_trip=self._on_guard_trip, max_drop=SETTINGS.forces.guard_drop_mm)
+                                on_trip=self._on_guard_trip, max_drop=SETTINGS.forces.guard_drop_mm,
+                                on_telemetry=self._on_telemetry)
             if len(s) > 1:
                 lv = self.get_line_value()
                 peak_up = max(max(s), 0)
@@ -763,8 +780,8 @@ class App:
 
     def _stream_force(self):
         """Send the tared force to the path programmer for its live graph (pressing = positive)."""
-        if self.link is None or not self._tared:
-            return
+        if self.link is None or not self._tared or telemetry_problem(self.gauge):
+            return          # no stream on stale data: the path programmer sees the force go stale
         now = time.monotonic()
         if now - getattr(self, "_last_force_sent", 0.0) < self.FORCE_STREAM_S:
             return

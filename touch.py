@@ -15,6 +15,11 @@ the motion jittery. Therefore:
    mm past contact.
 Then return to the start height. Every touch keeps a trace (time, phase, Z, force) for the run log.
 
+Telemetry: every force reading first checks that the newest load cell sample is at most
+[forces] telemetry_max_age_s old (StrainGauge.force_g keeps averaging an old buffer when the UDP
+stream stops). Missing or stale data before a move refuses it; during a move it halts the move
+(M410) and the result gets status "telemetry_lost" with the reason; nothing moves on.
+
 Z convention (see gantry_controls): higher Z = lower bed, so touching means decreasing Z.
 Forces are in grams via StrainGauge.force_g (calibration.json scale).
 """
@@ -23,7 +28,8 @@ import time
 from collections import deque
 from dataclasses import dataclass, asdict, field
 
-from gantry_controls import _lock, _send, _send_nowait, _resync_serial, _stop, _POS_RE, halt_move, PrinterError, activity
+from gantry_controls import (_lock, _send, _send_nowait, _resync_serial, _stop, _POS_RE, halt_move,
+                             PrinterError, TelemetryLost, activity, require_fresh)
 
 FAST = 16                 # samples (~50 ms at ~320 Hz) for the force reading while moving
 POLL = 0.002              # s between force checks
@@ -44,7 +50,7 @@ STEP_SETTLE = 0.15        # s after a back-off before the force is read (covers 
 
 @dataclass
 class TouchResult:
-    status: str = "error"          # ok | no_contact | overload | aborted | error
+    status: str = "error"          # ok | no_contact | overload | aborted | telemetry_lost | error
     start_z: float = None
     contact_z: float = None
     end_z: float = None
@@ -91,22 +97,37 @@ def _stopped_z(gauge, trace):
 
 
 def _force(gauge):
+    """Tared force (g) of the last FAST samples; TelemetryLost when the data is missing or stale."""
+    require_fresh(gauge)
     f = gauge.force_g(FAST)
     if f is None:
-        raise PrinterError("Lost load cell data")
+        raise TelemetryLost("Lost load cell data")
     return f
+
+
+def _failed(res, e):
+    """Status and message of a touch that ended on a PrinterError."""
+    if isinstance(e, TelemetryLost):
+        res.status = TelemetryLost.status
+        res.message = (f"{e} The bed was stopped (or not moved) and goes no further; check the network "
+                       "cable and that the printer sends its metrics, then try again.")
+    else:
+        res.status = "aborted" if _stop.is_set() else "error"
+        res.message = str(e)
 
 
 def _wait_for_data(gauge, timeout=3.0):
     t0 = time.monotonic()
     while not gauge.can_tare():
         if time.monotonic() - t0 > timeout:
-            raise PrinterError("No load cell data")
+            raise TelemetryLost("No load cell data")
         time.sleep(0.05)
 
 
 def _check(gauge, res, max_force_g, cancel, trace):
-    """|force| now; raises _Abort on stop/overload."""
+    """|force| now; raises _Abort on stop/overload, TelemetryLost on missing/stale data (checked
+    first: a force guard that stopped all motion because of the lost data then still names it)."""
+    require_fresh(gauge)
     if _stop.is_set() or (cancel is not None and cancel.is_set()):
         res.status = "aborted"
         raise _Abort
@@ -121,8 +142,10 @@ def _check(gauge, res, max_force_g, cancel, trace):
 
 def _move_watch(gauge, res, from_z, to_z, speed, stop_when, max_force_g, cancel, trace, phase):
     """Continuous move from_z -> to_z, watched: M410 on a hit, M400 when reached.
-    Returns 'hit' or 'reached'. Raises _Abort on overload/stop (after halting the move)."""
+    Returns 'hit' or 'reached'. Raises _Abort on overload/stop and TelemetryLost on missing/stale
+    load cell data (after halting the move: M410)."""
     trace.phase = phase
+    require_fresh(gauge)                # no move at all on data that is already missing/stale
     # the printer sends the G1 'ok' only when the move is done: don't wait for it, watch instead
     _send_nowait(f"G1 Z{to_z:.4f} F{speed * 60:.2f}")
     deadline = time.monotonic() + abs(from_z - to_z) / speed + 1.0
@@ -139,7 +162,7 @@ def _move_watch(gauge, res, from_z, to_z, speed, stop_when, max_force_g, cancel,
                 _send("M400", timeout=120)
                 return "reached"
             time.sleep(POLL)
-    except _Abort:
+    except (_Abort, TelemetryLost):
         if not _stop.is_set():          # a motionstop halts the move itself
             halt_move()
         raise
@@ -152,7 +175,7 @@ def _settled_force(gauge, res, max_force_g, cancel, trace):
         _check(gauge, res, max_force_g, cancel, trace)
         time.sleep(POLL)
     if not gauge.wait_samples(FAST, timeout=2.0):
-        raise PrinterError("Lost load cell data")
+        raise TelemetryLost("Lost load cell data: no new samples for 2 s.")
     f = abs(_force(gauge))
     res.peak_g = max(res.peak_g, f)
     trace(f, always=True)
@@ -320,7 +343,7 @@ def _confirm(gauge, res, detector, verify_s, max_force_g, cancel, trace):
         _check(gauge, res, max_force_g, cancel, trace)
         time.sleep(POLL)
     if not gauge.wait_samples(FAST, timeout=2.0):
-        raise PrinterError("Lost load cell data")
+        raise TelemetryLost("Lost load cell data: no new samples for 2 s.")
     f = _force(gauge)
     trace(abs(f), always=True)
     return detector.still_contact(f)
@@ -354,7 +377,7 @@ def creep_to_contact(gauge, contact_g=5.0, max_force_g=450.0, max_travel=15.0, f
             res.start_z = _z()
             time.sleep(SETTLE)
             if not gauge.tare_fresh(TARE_SAMPLES):
-                raise PrinterError("No fresh load cell data for the tare")
+                raise TelemetryLost("No fresh load cell data for the tare.")
             limit_z = res.start_z - max_travel
             if min_z is not None:
                 # Round the fitted floor toward clearance at the G-code Z precision.
@@ -413,8 +436,7 @@ def creep_to_contact(gauge, contact_g=5.0, max_force_g=450.0, max_travel=15.0, f
         except _Abort:
             return res
         except PrinterError as e:
-            res.status = "aborted" if _stop.is_set() else "error"
-            res.message = str(e)
+            _failed(res, e)
             return res
 
 
@@ -452,8 +474,7 @@ def press_step(gauge, step_mm=0.1, stop_g=300.0, max_force_g=450.0, speed=CREEP_
         except _Abort:
             return res
         except PrinterError as e:
-            res.status = "aborted" if _stop.is_set() else "error"
-            res.message = str(e)
+            _failed(res, e)
             return res
 
 
@@ -480,7 +501,7 @@ def touch(gauge, mode, value, touch_speed, approach_speed=2.0, contact_g=5.0, ma
             # zero from samples taken only after the head stopped: XY moves shift the cable
             # load on the gauge, so anything older pollutes the tare
             if not gauge.tare_fresh(TARE_SAMPLES):
-                raise PrinterError("No fresh load cell data for the tare")
+                raise TelemetryLost("No fresh load cell data for the tare.")
             limit_z = res.start_z - max_travel
 
             res.contact_z = _approach(gauge, res, res.start_z, limit_z, approach_speed, search_speed,
@@ -506,8 +527,7 @@ def touch(gauge, mode, value, touch_speed, approach_speed=2.0, contact_g=5.0, ma
         except _Abort:
             return res
         except PrinterError as e:
-            res.status = "aborted" if _stop.is_set() else "error"
-            res.message = str(e)
+            _failed(res, e)
             return res
         finally:
             trace.phase = "return"

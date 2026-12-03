@@ -50,6 +50,7 @@ from .calibration import POINTS   # pure module, no Qt
 
 VERSION = 1
 GUARD_STATUS = "Force guard"     # start of the "status" message when the force guard dropped the bed
+TELEMETRY_STATUS = "Load cell telemetry"   # start of the "status" when the load cell data was lost / is back
 KEY_ENV = "PRINTERPROJECT_LINK_KEY"
 
 
