@@ -145,7 +145,7 @@ All effort estimates are provisional, in person-hours, and include basic testing
 | S05 | Package plate manifest, models and experiment provenance | Software / **Partial** (manifest copied + hashes; models, relative paths open) | P1 | 4 | 4 | 16 | 3–8 |
 | S06 | Make settling time configurable and store acquisition settings | Software / Proposed | P1 | 4 | 4 | 16 | 3–8 |
 | S07 | Synchronise force samples and image exposure; reject stale labels | Software / Open | P1 | 5 | 2 | 10 | 16–32 |
-| S08 | Fail on acquisition/logging errors and validate saved datasets | Software / Open | P1 | 5 | 3 | 15 | 8–16 |
+| S08 | Fail on acquisition/logging errors and validate saved datasets | Software / **Done (software)**, durable fsync and per-sample IDs open | P1 | 5 | 3 | 15 | 8–16 |
 | S09 | Explicit label units, coordinate frames and measured/commanded distinction | Software + docs / Open | P1 | 4 | 4 | 16 | 3–8 |
 | S10 | Record sensor illumination, exposure, gain and capture mode | Software / **Done** (camera model/serial open) | P1 | 4 | 4 | 16 | 3–8 |
 | S11 | Document setup deviations, safety constraints and handover | Documentation / **Partial** (travel limits corrected) | P1 | 4 | 5 | 20 | 1–3 |
@@ -254,6 +254,8 @@ Suggested minimum metadata:
 **Implementation:** Require successful initial manifest creation and durable log updates for all runs. Treat failed image saves as explicit invalid/error outcomes; only publish a valid record after successful write. Use a single authoritative image index and derive CSV export from it, or reconcile them transactionally. Provide a standalone dataset validator checking schema, unique IDs, image existence and readability, geometry/hash linkage, units, finite numeric values, expected acquisition status and incomplete-run indicators. Include a clear final status (`complete`, `partial`, `aborted`, `failed`) and valid/invalid counts. Preserve partial data for diagnosis; never silently replace it with invented values.
 
 **Acceptance:** Simulate disk-full/write failure, malformed JSON, missing image, duplicate ID and interrupted run. No invalid record is counted as a valid sample, and the validator identifies each problem without printer access.
+
+**Status (3 Dec 2026): software done.** Measure procedure: `procedure.json` is now written for every run before the head moves (no log, no run) and after every photo; any failed write ends the run visibly (*procedure.json could NOT be written*) and is recorded as `log_error` when a later write succeeds. `procedure.json` gains a final `status` (`running` while going or when interrupted, `complete`, `partial`, `aborted`, `failed`; rules in `pathprogrammer/run_status.py`) and `photos_valid`, `photos_invalid`, `labels_invalid`, `samples_valid`. Every saved photo carries `valid`/`invalid_reason` (file on disk, non-empty) and `label_valid`/`label_invalid_reason` (a stale force is a valid image with an invalid label); a photo whose save failed, timed out or left an empty file is never in `photos` but in `failed_photos` with `valid: false` and fails the run. `measurements.csv` is rewritten from the same records as `procedure.json` (old five columns first, validity columns added). Executor: each point's images are written before the point is logged; a failed save is an invalid `images.json` entry, the run stops as `failed`, and `run_log.json`/`images.json` carry `status` and valid/invalid counts; no run log, no run. `python -m pathprogrammer.validate_run <folder> [--json]` (pure, read only, no astropy) checks both folder kinds: strict JSON, required keys, manifest schema version and plate hashes, unique file names and `image_id`s, image existence/size/TIFF-FITS header, finite numbers, null forces with a reason, counts, CSV vs JSON, final status and interrupted runs (exit 1 on errors). All acceptance cases are simulated in `tests/test_validate_run.py`, `tests/test_procedure.py`, `tests/test_executor.py`. Only keys were added, so older folders still validate (missing `status` is a warning). **Open:** files are replaced atomically but not fsynced (power loss right after a write may still lose it); disk-full behaviour not yet tried on the laptops (V05); stable per-image IDs (S12) — duplicate checks use file names until then; the executor's JSON may still contain `NaN` from the touch data (the validator flags it); the Focus-Field and repeatability folders are not covered by the validator.
 
 **Files:** [main_window.py:1243–1320](https://github.com/Cubey00/prusa-direct-drive/blob/e5903362e76b4add161e2f1f2090bd8e84db0301/pathprogrammer/ui/main_window.py#L1243-L1320), [executor.py](https://github.com/Cubey00/prusa-direct-drive/blob/e5903362e76b4add161e2f1f2090bd8e84db0301/pathprogrammer/executor.py), `pathprogrammer/imagesave.py`, `pathprogrammer/ui/photo_panel.py`, `tests/test_procedure.py`, `tests/test_executor.py`.
 
@@ -383,7 +385,7 @@ This is illustrative, not a required sample count or a completed experiment. Gen
 - [ ] V01: validate safety behaviour with conservative supervised tests before longer acquisition.
 - [ ] V03/V04: characterise force, XY, Z and remount repeatability.
 - [ ] S07: unify acquisition label timing and freshness semantics.
-- [ ] S08: implement failure-safe logging and standalone dataset checks.
+- [x] S08: implement failure-safe logging and standalone dataset checks. *(fsync/disk-full on hardware, image IDs with S12)*
 - [ ] V05: run a small end-to-end experiment and audit every output type.
 - [ ] S12: deliver the documented ML-ready index and grouping guidance.
 
@@ -446,6 +448,7 @@ Repository references are pinned to the reviewed revision where possible:
 | 3 Dec 2026 | S02 (software) | Three-state dock record, fails closed, atomic writes with visible errors, resolution dialogs | `feat/s02-dock-fail-closed` | Physical attachment check, clearance, temperature, power-loss recovery |
 | 3 Dec 2026 | S03, S04, S10, S05 (part) | `run_manifest.json` before the first move; material/specimen/sensor fields; capture settings | `feat/s03-run-manifest` | Firmware version, camera serial, geometry copy, relative paths, experiment/operator IDs |
 | 3 Dec 2026 | S01 follow-up | Stale photo force is `null` + reason in `procedure.json` (strict JSON) | `development-bep-groep` | — |
+| 3 Dec 2026 | S08 | Final `status` + valid/invalid counts, per-photo `valid`/`label_valid`, `failed_photos`, CSV derived from the JSON records, every log write failure ends the run; executor marks failed saves invalid and fails the run; `python -m pathprogrammer.validate_run` | `feat/s08-dataset-integrity` | fsync, disk-full test on hardware, per-image IDs (S12), validator for Focus-Field/repeatability folders |
 
 Test suite after the merges: all new tests pass. Known environment failures unrelated to these
 changes: six camera-decoder tests (`test_focusfield_camera`, `test_macos_camera`) and two modules
