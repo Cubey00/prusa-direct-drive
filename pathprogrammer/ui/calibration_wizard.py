@@ -238,8 +238,44 @@ class CalibrationWizard(QDialog):
         (x0, x1), (y0, y1) = self.settings.printer.travel
         return x0 <= x <= x1 and y0 <= y <= y1 and all(0 <= z <= self.settings.printer.z_max for z in zs)
 
+    # ---------------- run lock ----------------
+    def run_lock_reason(self):
+        """Why the calibration cannot change now (a measuring run is under way), or None."""
+        reason = getattr(self.main, "run_lock_reason", None)
+        return reason("the calibration") if reason is not None else None
+
+    def refused(self):
+        """True (the reason shown in this window) while a measuring run is under way: no goto, jog,
+        position request or restart may change the running run's calibration or move its head."""
+        reason = self.run_lock_reason()
+        if reason is None:
+            return False
+        self.link_label.setText(f"<span style='color:{ERR_COLOR}'>{reason}</span>")
+        return True
+
+    def _apply_lock(self):
+        if self.run_lock_reason() is None:
+            return
+        for w in (self.go_btn, self.send_btn, self.restart_btn, self.point1_btn, self.mode_box,
+                  *self.jog_btns.values()):
+            w.setEnabled(False)
+        self.link_label.setText(f"<span style='color:{ERR_COLOR}'>{self.run_lock_reason()}</span>")
+
     # ---------------- view ----------------
     def refresh(self):
+        self._refresh_view()
+        if self.run_lock_reason() is not None:
+            self._apply_lock()
+        else:
+            self.mode_box.setEnabled(True)
+            self.restart_btn.setEnabled(True)
+            self.point1_btn.setEnabled(True)
+            for b in self.jog_btns.values():
+                b.setEnabled(True)
+            if "A measuring run is under way" in self.link_label.text():
+                self.link_label.setText("")
+
+    def _refresh_view(self):
         if self.manifest() is None:
             self.state = NO_PLATE
         elif self.state == NO_PLATE:
@@ -343,6 +379,8 @@ class CalibrationWizard(QDialog):
     def go_to_point1(self):
         """After "Home X and Y only": close this window, keep the calibrator (X/Y stay homed) and
         let Measure drive to point 1."""
+        if self.refused():
+            return
         self.hide()                       # not close(): that would quit the calibrator
         self.main.hover_above_point(0)
 
@@ -364,7 +402,7 @@ class CalibrationWizard(QDialog):
         return True
 
     def go(self):
-        if self.state != GOTO or not self.ensure_calibrator():
+        if self.refused() or self.state != GOTO or not self.ensure_calibrator():
             return
         if self.home_only():
             self.go_home()
@@ -381,7 +419,7 @@ class CalibrationWizard(QDialog):
         QTimer.singleShot(wait, self, lambda: self.goto_timed_out(p, wait))
 
     def go_home(self):
-        if not self.saved_calibration()[0]:
+        if self.refused() or not self.saved_calibration()[0]:
             return
         if not self.main.server.home(self.travel_z(), HOME_LABEL):
             self.link_label.setText("The calibrator is not connected yet. Wait a moment and try again.")
@@ -411,14 +449,14 @@ class CalibrationWizard(QDialog):
         return JOG_STEPS[max(self.step_group.checkedId(), 0)]
 
     def jog(self, dx, dy, dz):
-        if self.state != JOG:
+        if self.refused() or self.state != JOG:
             return
         s = self.jog_step()
         if not self.main.server.jog(dx * s, dy * s, dz * s, JOG_FEED):
             self.link_label.setText(f"<span style='color:{ERR_COLOR}'>Calibrator not connected.</span>")
 
     def send_position(self):
-        if self.state != JOG:
+        if self.refused() or self.state != JOG:
             return
         if self.main.server.request_position(self.point()):
             self.set_state(SENDING)
@@ -454,7 +492,8 @@ class CalibrationWizard(QDialog):
             self.link_label.setText(f"<span style='color:{ERR_COLOR}'>{msg.get('message', '')}</span>")
             if self.state == SENDING:
                 self.set_state(JOG)
-        elif kind == "position" and msg.get("point") == self.point() and self.state != DONE:
+        elif (kind == "position" and msg.get("point") == self.point() and self.state != DONE
+              and self.run_lock_reason() is None):
             self.sent[msg["point"]] = (float(msg["x"]), float(msg["y"]), float(msg.get("z", 0.0)))
             self.link_label.setText(f"Cone {self.cone_number()} sent: X{msg['x']:.2f} Y{msg['y']:.2f}.")
             self.index += 1
@@ -562,6 +601,8 @@ class CalibrationWizard(QDialog):
         return text
 
     def restart(self):
+        if self.refused():                       # would clear the running run's calibration points
+            return
         cal = self.main.left.cal_points()
         for p in calibration.POINTS:
             cal.machine[p] = None
@@ -580,6 +621,9 @@ class CalibrationWizard(QDialog):
                 return
         if self.home_only() and self.state == DONE and self.success:
             super().closeEvent(e)                # X/Y just homed: keep the calibrator for Measure
+            return
+        if self.run_lock_reason() is not None:
+            super().closeEvent(e)                # the running measurement needs the calibrator
             return
         self.main.server.quit_calibrator()     # it runs without a window: close it with the wizard
         super().closeEvent(e)

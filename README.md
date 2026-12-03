@@ -419,6 +419,35 @@ All settings are remembered per laptop.
    - up to the safe height and on to the next part.
 3. At the end the sensor goes back up above the last part. **STOP** ends it at once.
 
+**What is locked while a run is under way** (normal and Tactile MNIST plates): a run's data are only
+interpretable if the settings it used are the ones its `run_manifest.json` records. So at the start
+the procedure takes one **snapshot** — the effective `machine_settings.toml` (incl. the sensor
+offset), the open plate and its manifest, the calibration points and the cone head positions they
+give, and the approach settings (hover height, fast speed, slow part, slow speed, photo settle
+time) — plans every point from it, and uses it for every point; editing the TOML or a widget
+during the run changes nothing in it. Until the run ends (finished, STOP, an error or a failed
+`procedure.json` write) these controls are greyed out or refuse with *A measuring run is under
+way: … cannot change until it ends*:
+
+- Photo control: **Exposure**, **Gain** and **Save full-resolution raw (FITS)** (a value set any
+  other way is put back and never reaches the camera); the LED ring was already locked during
+  captures and stays so;
+- Print plates: the plate list and the Import buttons (no other plate can be opened, and an import
+  would replace the plate files the run uses); **Open model...**;
+- Calibration: **Calibrate**, the two-cone calibration, **Start manual calibration** and the
+  sensor offset **Adjust...**. An open calibration window cannot go to a cone, jog, send a position,
+  start over or go to point 1 during a run (closing it keeps the calibrator, which the run needs);
+  a position sent with *Send position as F1/F2/F3* from the calibrator window is **not** used:
+  send it again after the run. A run does not start while the calibration window is between a
+  cone move and its sent position;
+- Measure: max force, step, steps, the approach settings, photo settle time and the Material /
+  Specimen / Sensor / Notes fields.
+
+`run_manifest.json` records the snapshot (`procedure`: `hover_mm`, `fast_speed_mm_s`,
+`slow_zone_mm`, `slow_speed_mm_s`, `cone_head_positions`, `settings_locked_during_run: true`;
+`calibration.machine_settings`; `plate`; `acquisition`) and `procedure.json` the same plate and
+`approach`.
+
 Each run gets **one folder**: `photos/<date_start time>/` (e.g. `photos/2026-11-25_15-24-13/`) with:
 
 - the photos, named `photo_<object>_d<indentation>mm_F<force>g_<date>_<time>.tif` (or ending

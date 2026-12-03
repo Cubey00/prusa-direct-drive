@@ -426,6 +426,10 @@ class PlatesPanel(QGroupBox):
     def _start(self, dataset, out_dir, make_testset=None, mnist_options=None, *, mnist_setup=()):
         if self.thread is not None:
             return False
+        if getattr(self, "_run_locked", False):
+            self.status.setText("Not imported: a measuring run is under way (an import replaces the plate "
+                                "files the run uses). Import after the run.")
+            return False
         self.log.clear()
         self.plate_list.clear()
         self.preview.set_manifest(None)
@@ -505,12 +509,21 @@ class PlatesPanel(QGroupBox):
         self.log.appendPlainText(message)
         QMessageBox.warning(self, title, message)
 
+    def set_run_locked(self, locked, reason=""):
+        """During a measuring run the plate stays the one the run started with: no other plate can be
+        selected and nothing can be imported (an import clears the plate files of its folder)."""
+        self._run_locked = bool(locked)
+        self.plate_list.setEnabled(not locked)
+        self.plate_list.setToolTip(reason if locked else "")
+        self._enable_imports(self.thread is None)
+
+    def _enable_imports(self, on):
+        on = on and not getattr(self, "_run_locked", False)
+        for w in (self.dataset_btn, self.mnist_btn, self.testset_btn, self.mini_btn, self.filament):
+            w.setEnabled(on)
+
     def _set_busy(self, busy):
-        self.dataset_btn.setEnabled(not busy)
-        self.mnist_btn.setEnabled(not busy)
-        self.testset_btn.setEnabled(not busy)
-        self.mini_btn.setEnabled(not busy)
-        self.filament.setEnabled(not busy)
+        self._enable_imports(not busy)
         if busy:
             self.status.setStyleSheet("font-weight: normal;")
 
