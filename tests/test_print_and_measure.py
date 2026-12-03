@@ -270,3 +270,73 @@ def test_home_and_measure_is_not_started_when_declined(seq, monkeypatch):
     monkeypatch.setattr(main_window.QMessageBox, "question", lambda *a, **k: main_window.QMessageBox.No)
     w.home_and_measure()
     assert w._seq is None and not w.server.homes and dock.sensor_on_head()
+
+
+# ---------------- the dock state fails closed (dock.py: missing / damaged = unknown) ----------------
+
+def test_an_unknown_sensor_state_stops_print_and_measure_before_the_pickup(seq, qtbot):
+    import dock
+    w = seq
+    w.print_and_measure()
+    dock.state_path().unlink()                                 # e.g. deleted while printing
+    printer_says(w, "FINISHED", finished=True)
+    wait(qtbot, lambda: w._seq is None)
+    assert not w.server.pickups
+    assert w._sent[0][0] == "Print and measure stopped" and "in its holder" in w._sent[0][1]
+
+
+@pytest.fixture
+def pick(win, monkeypatch):
+    """The main window with a recording pickup and a recent print (no 'last hour' question)."""
+    import dock
+    w = win
+    w.server.pickups = []
+    w.server.dock_pickup = lambda: w.server.pickups.append(True) or True
+    w.printer.finished_at = time.time()
+    asked = []
+    monkeypatch.setattr(main_window, "ask_sensor_place", lambda parent, reason: asked.append(reason) or w._answer)
+    w._asked = asked
+    dock.state_path().write_text("{damaged", encoding="utf-8")
+    return w
+
+
+def test_pickup_with_an_unknown_state_asks_and_cancel_does_nothing(pick):
+    import dock
+    w = pick
+    w._answer = None
+    assert w.pickup_sensor() is False
+    assert w._asked and "damaged" in w._asked[0] and not w.server.pickups and dock.state() == dock.UNKNOWN
+    assert w.pickup_sensor(ask=False) is False                 # no questions: refused, never picked up
+    assert "does not know where the tactile sensor is" in w.measure.status.text() and not w.server.pickups
+
+
+def test_pickup_with_an_unknown_state_on_the_head_records_it_and_does_not_pick_up(pick):
+    import dock
+    w = pick
+    w._answer = dock.ON_HEAD
+    assert w.pickup_sensor() is False
+    assert dock.state() == dock.ON_HEAD and not w.server.pickups
+    assert w.measure.dock_label.text() == "Sensor: on the head"
+
+
+def test_pickup_with_an_unknown_state_in_the_holder_records_it_and_picks_up(pick):
+    import dock
+    w = pick
+    w.measure.set_dock_state(dock.state())
+    assert w.measure.dock_label.text() == "Sensor: unknown"
+    w._answer = dock.IN_HOLDER
+    assert w.pickup_sensor() is True
+    assert w.server.pickups == [True] and dock.state() == dock.IN_HOLDER
+
+
+def test_pickup_does_not_start_when_the_answer_cannot_be_saved(pick, monkeypatch):
+    import dock
+    w = pick
+    w._answer = dock.IN_HOLDER
+    errors = []
+    monkeypatch.setattr(main_window.dock, "set_state",
+                        lambda *a: (_ for _ in ()).throw(dock.DockStateError("Could not save: read-only")))
+    from pathprogrammer.ui import dock_question
+    monkeypatch.setattr(dock_question.QMessageBox, "critical", staticmethod(lambda *a: errors.append(a[2])))
+    assert w.pickup_sensor() is False
+    assert errors and "read-only" in errors[0] and not w.server.pickups

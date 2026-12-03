@@ -236,6 +236,22 @@ head X of the middle of the holder (only X changes; Y and Z stay). It is saved i
 value must lie in `[dock] keepout_x` (the X range in front of the holder); for a holder further
 right, widen that range in `machine_settings.toml` first.
 
+**Sensor: unknown.** The app keeps where the sensor is in `dock_state.json` (next to the program,
+per printer). When that file is missing (a new laptop, a fresh checkout), damaged, cannot be read,
+or a pickup stopped half-way, the Measure box shows **Sensor: unknown** in red and the app treats
+it as possibly on the head: homing (HOME AXES, "Home X and Y only", the homing before the first
+cone of a calibration or the procedure) and the pickup are refused with a message saying so. To
+resolve it, look at the printer and tell the app where the sensor is, in one of these ways:
+
+- **Pick up sensor head**: asks *Where is the sensor?* **In its holder** (the pickup then goes
+  ahead), **On the head** (recorded, no pickup), or Cancel;
+- the **Print this plate** question: a yes confirms the sensor is in its holder;
+- **HOME AXES** in the calibrator window: asks to confirm it is in its holder before homing.
+
+If the answer cannot be saved (e.g. the program folder is read-only), the app says so and the state
+stays unknown. **Print and measure** never asks in the middle of a run: if the state is not "in its
+holder" when the print is done, it stops before the pickup and sends the notification.
+
 #### Print and measure (everything in one go)
 
 **Print and measure** (Printer box, next to Print this plate) does four buttons in a row by
@@ -559,7 +575,10 @@ the press, so the real force stays near each target even when the current scale 
 - **Never home (G28) with the sensor on the head.** The printer homes Y towards the door first:
   the sensor would hit the front of the printer, and Z homing probes the bed with the nozzle while
   the sensor hangs lower. The app refuses homing after **Pick up sensor head** until you confirm
-  the sensor is back in its holder.
+  the sensor is back in its holder, and also whenever it does not know where the sensor is
+  (**Sensor: unknown**: missing or damaged `dock_state.json`, or a pickup that stopped half-way; see
+  [Pick up the sensor head](#pick-up-the-sensor-head)). This is a software check only: the app cannot
+  see whether the sensor is really on the head, so answer the questions by looking at the printer.
 - **Never home with the head in front of the sensor holder** (`[dock] keepout_x`): Y goes towards
   the door first and the head would run into the holder. The print's end G-code and the park
   before a print leave the head on the right.
@@ -601,6 +620,8 @@ the press, so the real force stays near each target even when the current scale 
 | *IDS peak SDK (camera driver) is not installed* | Install the SDK (setup step 5) and restart the laptop. |
 | *No module named …* after `git pull` | `python -m pip install -r requirements.txt` |
 | Automatic calibration: *No imprint of the cone in the photos* | The sensor didn't touch, or the light is off / changed between the photos. Check the light and that the calibration is roughly right. |
+| *The app does not know where the tactile sensor is …* / **Sensor: unknown** | `dock_state.json` is missing (new laptop), damaged, or a pickup stopped half-way. Look at the printer, then answer **Pick up sensor head** (*In its holder* / *On the head*), the print question, or HOME AXES in the calibrator. After a half-finished pickup check by hand whether the sensor hangs on the head or in the holder. |
+| *Could not save where the sensor is …* | `dock_state.json` (or its folder) is read-only or the disk is full. Fix that; until then homing stays refused. |
 | Anything hangs and you want to know why | Open `%TEMP%\prusa-direct-drive-serial.log`: every command to and reply from the printer, with time and what the program was doing. |
 
 ---

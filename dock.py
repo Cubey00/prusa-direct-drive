@@ -6,9 +6,12 @@ HOME_Y_BEFORE_X) and would drive the sensor into the front, or the empty head in
 it stands in front of it ([dock] keepout_x). The sensor goes back into the holder by hand: the
 magnets don't let go by themselves.
 
-This module keeps whether the sensor is on the head (a small JSON file shared by the path
-programmer and the calibrator, so gantry_controls can refuse homing) and plans the moves; the
-calibrator (GUI.py) runs them over USB. Pure logic, no Qt or serial.
+This module keeps whether the sensor is on the head, in its holder or unknown (a small JSON file
+shared by the path programmer and the calibrator, so gantry_controls can refuse homing) and plans
+the moves; the
+calibrator (GUI.py) runs them over USB. Pure logic, no Qt or serial. The state fails closed: a
+missing or damaged file is UNKNOWN, which refuses homing and the pickup until a person confirms
+where the sensor is; a state that cannot be saved raises DockStateError instead of being ignored.
 """
 import json
 import os
@@ -20,28 +23,110 @@ ENV_VAR = "PRINTERPROJECT_DOCK_STATE"
 DEFAULT_STATE = Path(__file__).with_name("dock_state.json")       # ignored by git: per printer
 
 
+# The three states. UNKNOWN is the fail-closed default: a missing file (a new laptop, or the file was
+# deleted), a file that cannot be read or parsed, and a pickup that did not finish all count as
+# unknown, and unknown blocks homing and the pickup just like "on the head" blocks homing.
+ON_HEAD = "on_head"
+IN_HOLDER = "in_holder"
+UNKNOWN = "unknown"
+
+
+class DockStateError(RuntimeError):
+    """The dock state could not be saved: the app no longer knows where the sensor is."""
+
+
 def state_path():
     return Path(os.environ.get(ENV_VAR) or DEFAULT_STATE)
 
 
-def _read():
+def read_state():
+    """(state, reason): state is ON_HEAD, IN_HOLDER or UNKNOWN; reason says why it is unknown
+    (empty when known). Never raises: any doubt is UNKNOWN."""
+    path = state_path()
     try:
-        return json.loads(state_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        return UNKNOWN, f"there is no record of where the sensor is yet ({path.name} does not exist)"
+    except OSError as e:
+        return UNKNOWN, f"the record of where the sensor is ({path}) cannot be read: {e}"
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return UNKNOWN, f"the record of where the sensor is ({path}) is damaged"
+    on = data.get("sensor_on_head") if isinstance(data, dict) else None
+    if on is True:
+        return ON_HEAD, ""
+    if on is False:
+        return IN_HOLDER, ""
+    how = data.get("how") if isinstance(data, dict) else ""
+    return UNKNOWN, (f"the last record says: {how}" if how else
+                     f"the record of where the sensor is ({path}) holds no clear state")
+
+
+def state():
+    return read_state()[0]
 
 
 def sensor_on_head():
-    """True after "Pick up sensor head" until someone confirms the sensor is back in its holder."""
-    return bool(_read().get("sensor_on_head", False))
+    """True only while the app knows the sensor is on the head (after "Pick up sensor head").
+    Unknown is NOT on the head: use homing_allowed() / homing_refusal() to decide about homing."""
+    return state() == ON_HEAD
+
+
+def sensor_in_holder():
+    """True only when someone confirmed the sensor is in its holder (or nobody picked it up since)."""
+    return state() == IN_HOLDER
+
+
+def homing_refusal():
+    """None when homing is allowed (sensor known to be in its holder), else the message to show."""
+    st, reason = read_state()
+    if st == IN_HOLDER:
+        return None
+    if st == ON_HEAD:
+        return HOMING_REFUSED
+    return unknown_text(reason, "homing is refused")
+
+
+def unknown_text(reason, what):
+    return (f"The app does not know where the tactile sensor is ({reason}): {what}. The printer homes Y "
+            "towards the door first and would drive a sensor on the head into the front of the printer. "
+            + RESOLVE_UNKNOWN)
+
+
+RESOLVE_UNKNOWN = ("Look at the printer and tell the app where the sensor is: confirm that it is in its holder "
+                   "when the app asks (the question before a print, HOME AXES in the calibrator window, or "
+                   "\"Pick up sensor head\" in the Measure box, which asks where the sensor is).")
+
+
+def set_state(st, how=""):
+    """Record the sensor state. Written atomically (temporary file + replace), so a crash never
+    leaves half a file. Raises DockStateError when it cannot be saved: callers must not go on as if
+    the new state were known."""
+    if st not in (ON_HEAD, IN_HOLDER, UNKNOWN):
+        raise ValueError(f"unknown dock state {st!r}")
+    on = {ON_HEAD: True, IN_HOLDER: False, UNKNOWN: None}[st]
+    data = {"sensor_on_head": on, "state": st, "since": time.strftime("%Y-%m-%d %H:%M:%S"), "how": how}
+    path = state_path()
+    tmp = path.with_name(path.name + f".{os.getpid()}.tmp")
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(json.dumps(data, indent=1))
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except OSError as e:
+        try:
+            tmp.unlink()
+        except OSError:
+            pass
+        raise DockStateError(f"Could not save where the sensor is ({path}): {e}. Until this is fixed the app "
+                             "treats the sensor position as unknown and refuses homing.") from e
 
 
 def set_sensor_on_head(on, how=""):
-    data = {"sensor_on_head": bool(on), "since": time.strftime("%Y-%m-%d %H:%M:%S"), "how": how}
-    try:
-        state_path().write_text(json.dumps(data, indent=1), encoding="utf-8")
-    except OSError:
-        pass
+    """True: on the head; False: in its holder. Raises DockStateError when it cannot be saved."""
+    set_state(ON_HEAD if on else IN_HOLDER, how)
 
 
 HOMING_REFUSED = ("The sensor is on the head: homing is refused. The printer homes Y towards the door "
