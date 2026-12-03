@@ -422,7 +422,11 @@ Each run gets **one folder**: `photos/<date_start time>/` (e.g. `photos/2026-11-
 
 - the photos, named `photo_<object>_d<indentation>mm_F<force>g_<date>_<time>.tif` (or ending
   in `_raw.fits` when raw capture is selected);
-- `measurements.csv`: file, time, object, indentation (mm), force (g) per photo;
+- `measurements.csv`: one row per photo on disk, made from the same records as `procedure.json`
+  (rewritten with it, so the two always agree): `file`, `time`, `object`, `indentation_mm`,
+  `force_g` (empty when the force is not known), then `point`, `step`, `valid`, `invalid_reason`,
+  `label_valid`, `label_invalid_reason` (1 = yes, 0 = no). Use a row for training only when both
+  `valid` and `label_valid` are 1;
 - `run_manifest.json`: a snapshot of everything needed to interpret the run later, written once
   **before the head moves** (if it can't be written, the procedure does not start). Top level:
   `schema_version` (now 1), `kind`, `run` (id = folder name, local and UTC start), `software`
@@ -449,6 +453,35 @@ Each run gets **one folder**: `photos/<date_start time>/` (e.g. `photos/2026-11-
   bed axis), the 2×2 matrices it comes from, and `measured_at` / `source`. `"measured": false`
   means no automatic calibration has measured it yet. `manifest` names the run's
   `run_manifest.json` and its `schema_version`.
+  **Is the data complete?** `status` says how the run ended: `running` (still going, or the app
+  stopped without finishing: an interrupted run), `complete` (every part measured, every photo
+  saved with a valid force), `partial` (ended normally but a part was skipped or a photo has no
+  valid force), `aborted` (STOP) or `failed` (an error: printer, a photo that was not saved, or
+  `procedure.json` that could not be written). Next to it: `photos_valid`, `photos_invalid`,
+  `labels_invalid` and `samples_valid` (photos with a saved image AND a valid force). Every photo
+  in `photos` has `valid` (the file is on disk and not empty) and `label_valid` (its `force_g` is
+  a fresh, real number; a stale force is `null` with `force_stale`, and `label_invalid_reason`
+  says why). A photo that was asked for but not saved (camera error, full disk, time-out) is never
+  in `photos`: it is in `failed_photos` with `valid: false` and its `invalid_reason`, and the run
+  ends as `failed`. `procedure.json` is written once **before the head moves** (if it can't be,
+  the procedure does not start) and after every photo; if a later write fails the run stops
+  (the sensor is still lifted clear), the Measure box says *procedure.json could NOT be written*,
+  and `log_error` records it when a later write succeeds.
+
+**Check a run folder** (any laptop, no printer or camera needed; nothing in the folder is changed):
+
+```
+python -m pathprogrammer.validate_run photos/2026-11-25_15-24-13
+python -m pathprogrammer.validate_run runs/my_run --json
+```
+
+It checks that the JSON files are valid (no `NaN`) and have their keys and schema version, that
+every photo/image is unique, on disk, not empty and a real TIFF/FITS (header only; astropy not
+needed), that `run_manifest.json`'s plate hashes still match the copied plate manifest (and the
+plate model if it is on this computer), that numbers are finite and forces have a unit or a
+reason, that counts and `measurements.csv` agree with `procedure.json`, and it reports the final
+status (an unfinished `running` run is an error; `partial` / `aborted` / `failed` and correctly
+marked invalid photos are warnings). Exit code 0 = no errors, 1 = errors, 2 = not a run folder.
 
 **How the touch is detected**: the load cell drifts, so contact is a quick **rise** of the force
 (10 g above its level of 1–2 s earlier) that **lasts 0.2 s**; after stopping, the force is checked
@@ -485,6 +518,11 @@ Open **Model control** and **Points in ascending order**, click on the model to 
 set per point force or depth (and photos per step), then **Execute program** (with the simulator or
 the printer). Each run gets its own folder in the **Runs folder** (`runs/` by default) with
 `run_log.json`, `images.json`, the images and a height map. The calibrator must be closed for this.
+The run does not start if `run_log.json` can't be written. Each point's images are written before
+the point is logged; an image that could not be saved stays in `images.json` with `valid: false`
+and its `invalid_reason` (the others get `valid: true`), the point lists it under
+`invalid_images`, and the run stops with outcome `failed`. Both files end with `status`
+(`complete` / `aborted` / `failed`, as in 5.4), `images_valid` and `images_invalid`.
 
 ---
 
@@ -641,6 +679,9 @@ the press, so the real force stays near each target even when the current scale 
 | Automatic calibration: *No imprint of the cone in the photos* | The sensor didn't touch, or the light is off / changed between the photos. Check the light and that the calibration is roughly right. |
 | *The app does not know where the tactile sensor is …* / **Sensor: unknown** | `dock_state.json` is missing (new laptop), damaged, or a pickup stopped half-way. Look at the printer, then answer **Pick up sensor head** (*In its holder* / *On the head*), the print question, or HOME AXES in the calibrator. After a half-finished pickup check by hand whether the sensor hangs on the head or in the holder. |
 | *Could not save where the sensor is …* | `dock_state.json` (or its folder) is read-only or the disk is full. Fix that; until then homing stays refused. |
+| *Photo not saved: …* / *… photo(s) NOT saved* / status `failed` | The camera could not write a photo (full disk, folder removed, camera error). The run stops; the photos saved before are valid, the missing one is in `failed_photos` (or `valid: false` in `images.json`). Free space and start a new run. |
+| *procedure.json could NOT be written* / *Cannot update procedure.json* | The run folder became read-only or the disk is full. The run stopped and the folder may still say `running`: run `python -m pathprogrammer.validate_run <folder>` to see what is there before using the data. |
+| Is this run folder usable? | `python -m pathprogrammer.validate_run <folder>` (see 5.4): errors mean missing/broken files or disagreeing records; use only photos with `valid` and `label_valid`. |
 | Anything hangs and you want to know why | Open `%TEMP%\prusa-direct-drive-serial.log`: every command to and reply from the printer, with time and what the program was doing. |
 
 ---
@@ -651,9 +692,9 @@ the press, so the real force stays near each target even when the current scale 
 |---|---|
 | `plates/<dataset>/` | `plate_NN.3mf`, `plate_NN.json` (positions of parts and cones), G-code, slicer logs, `summary.json`. |
 | `photos/` | Single photos (**Take photo**). |
-| `photos/<date_start time>/` | One measuring procedure: photos, `measurements.csv`, `procedure.json`, `run_manifest.json` (provenance snapshot), a copy of `plate_NN.json`. |
+| `photos/<date_start time>/` | One measuring procedure: photos, `measurements.csv`, `procedure.json` (with final `status` and valid/invalid counts), `run_manifest.json` (provenance snapshot), a copy of `plate_NN.json`. Check with `python -m pathprogrammer.validate_run`. |
 | `photos/autocal_<date_time>/` | One automatic calibration: before / after / difference images per touch, `autocal.json`. |
-| `runs/<run name>/` | Touch programs: `run_log.json`, `images.json`, images, height map. |
+| `runs/<run name>/` | Touch programs: `run_log.json`, `images.json` (per image `valid` / `invalid_reason`, final `status`), images, height map. |
 | `runs/repeatability/`, repeatability CSVs | Positioning Repeatability sequences and logs. |
 | `runs/repeatability/camera_xy/` | Camera XY targets, images, per-arrival CSV, session data and reports. |
 | `logs/runs/focusfield/` | Focus-Field scans and analyses. |

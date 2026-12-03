@@ -93,6 +93,9 @@ class PhotoPanel(QGroupBox):
         self.count = 0
         self.tag_provider = lambda: None
         self._tags = {}                  # file name -> tag, logged once the photo is saved
+        # folders whose measurements.csv is written by someone else (the Measure procedure derives it
+        # from procedure.json's records): photos saved there are not appended here
+        self.log_owned = set()
         self.view = LiveView()
         self.state_label = QLabel("Looking for the camera...")
         self.state_label.setWordWrap(True)
@@ -268,7 +271,7 @@ class PhotoPanel(QGroupBox):
             return
         self.count += 1
         extra = ""
-        if tag:
+        if tag and Path(path).parent not in self.log_owned:
             try:
                 self._log(path, tag)
                 force = f"{tag['force_g']:.1f} g" if force_known(tag) else "unknown"

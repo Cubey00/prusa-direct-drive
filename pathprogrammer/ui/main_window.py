@@ -17,7 +17,7 @@ from .collapsible import CollapsibleBox
 from .led_ring_controls import PENDING_MESSAGE
 from .photo_panel import PhotoPanel
 from .measure_box import MeasureBox
-from .. import measure, run_manifest, tactile_mnist
+from .. import measure, run_manifest, run_status, tactile_mnist
 from ..mnist_grid import write_grid_contact_sheet
 from .dock_settings import DockXDialog
 from .sensor_offset import SensorOffsetDialog, offset_text
@@ -1210,11 +1210,15 @@ class MainWindow(QMainWindow):
                 f"Cannot write {run_manifest.FILE_NAME}: {e}"
             self.measure.set_status(f"{reason} The procedure did not start.", "error")
             return
-        if benchmark is not None and not self._write_procedure_log(self._proc, "running"):
+        self._proc.update(failed_photos=[], status="running", log_error=None)
+        if not self._write_procedure_log(self._proc, "running"):     # every run: no log, no run
+            error = self._proc["log_error"]
             self._proc = None
             self.photo.lighting.end_capture("procedure")
-            self.measure.set_status("Cannot save the benchmark plan in the run folder.", "error")
+            self.measure.set_status(f"Cannot write procedure.json in the run folder ({error}). "
+                                    "The procedure did not start.", "error")
             return
+        self.photo.log_owned.add(folder)      # measurements.csv is written from procedure.json's records
         self._set_measure_buttons(False)
         self._set_contact(None)
         self._measuring = HOME_LABEL
@@ -1314,8 +1318,8 @@ class MainWindow(QMainWindow):
         rec.update(result=result, steps_done=p["done"])
         if p["benchmark"] is not None:
             rec.setdefault("status", "force_limited" if p["at_limit"] else "completed")
-        if not self._write_procedure_log(p, "running") and p["benchmark"] is not None:
-            self._procedure_finish("Cannot update the benchmark run log.", "error")
+        if not self._write_procedure_log(p, "running"):
+            self._procedure_log_failed()
             return
         self._procedure_next_point()
 
@@ -1400,7 +1404,20 @@ class MainWindow(QMainWindow):
     def _procedure_photo_timed_out(self, token):
         p = self._proc
         if p is not None and p["stage"] == "photo" and token == self._timeout_token:
+            self._procedure_photo_failed("The camera did not save the photo in time.")
             self._procedure_finish("The camera did not save the photo in time.", "error")
+
+    def _procedure_photo_failed(self, reason):
+        """A photo that was asked for but is not on disk: kept as an invalid record (failed_photos),
+        never among the valid photos."""
+        p = self._proc
+        rec = p.pop("pending", None) or {"file": p.get("photo_name")}
+        p["failed_photos"].append(run_status.mark_failed(rec, reason))
+        p["photo_name"] = None
+
+    def _procedure_log_failed(self):
+        self._procedure_finish(f"Cannot update procedure.json / {run_status.CSV_NAME}: "
+                               f"{self._proc.get('log_error')}", "error")
 
     def _on_procedure_photo(self, path, error):
         p = self._proc
@@ -1408,15 +1425,23 @@ class MainWindow(QMainWindow):
             return
         if path is not None and Path(path) != p["folder"] / p["photo_name"]:
             return
+        if not error:
+            try:
+                if Path(path).stat().st_size <= 0:
+                    error = f"{Path(path).name} is empty"
+            except (OSError, TypeError) as e:
+                error = f"{p['photo_name']} is not on disk after saving ({e})"
+        self._timeout_token += 1
         if error:
+            self._procedure_photo_failed(error)
             self._procedure_finish(f"Photo not saved: {error}", "error")
             return
-        self._timeout_token += 1
-        p["photos"].append(dict(p.pop("pending", None) or {"file": p["photo_name"]}, path=str(path)))
+        p["photos"].append(run_status.mark_saved(
+            dict(p.pop("pending", None) or {"file": p["photo_name"]}, path=str(path))))
         p["photo_name"] = None
         p["points"][-1]["photos"] += 1
-        if not self._write_procedure_log(p, "running") and p["benchmark"] is not None:
-            self._procedure_finish("Cannot update the benchmark run log.", "error")
+        if not self._write_procedure_log(p, "running"):
+            self._procedure_log_failed()
             return
         if p["at_limit"]:
             self._procedure_point_done(f"max force {p['stop_g']:g} g reached")
@@ -1434,9 +1459,13 @@ class MainWindow(QMainWindow):
         p = self._proc
         if p is None:
             return
+        if p.get("status", "running") == "running":     # what the data are; a failed retract does not change it
+            p["status"] = run_status.final_status(result, level, p["points"], p["photos"],
+                                                  p.get("failed_photos", ()), p.get("log_error"))
         if retract and p["stage"] != "retract" and p["point"] is not None and self.server.is_running():
             p["stage"], p["result"], p["result_level"] = "retract", result, level
-            self._write_procedure_log(p, result)
+            if not self._write_procedure_log(p, result):
+                p["status"] = "failed"
             self.hover_above_point(p["point"])
             if self._measuring is not None:
                 self.measure.set_status(f"{result} Lifting the sensor back to {self._hover_text()} above the part...", "busy")
@@ -1452,14 +1481,30 @@ class MainWindow(QMainWindow):
             else:
                 if sheet is not None:
                     p["benchmark"]["grid_contact_sheet"] = sheet.name
-        self._write_procedure_log(p, result)
+        self.photo.log_owned.discard(p["folder"])
+        if p.get("log_error") and p["status"] != "aborted":
+            p["status"] = "failed"
+        if not self._write_procedure_log(p, result):
+            p["status"], level = "failed", "error"
+            result = (f"{result} procedure.json could NOT be written ({p['log_error']}): "
+                      "the run folder is incomplete.")
+        elif p["status"] == "failed":
+            level = "error"
         skipped = sum(1 for r in p["points"] if str(r.get("result", "")).startswith("skipped"))
         extra = f", {skipped} part(s) skipped" if skipped else ""
-        self.measure.set_status(f"Procedure: {result} {len(p['photos'])} photos{extra} in {p['folder']}", level)
+        c = run_status.counts(p["photos"], p.get("failed_photos", ()))
+        if c["photos_invalid"]:
+            extra += f", {c['photos_invalid']} photo(s) NOT saved"
+        if c["labels_invalid"]:
+            extra += f", {c['labels_invalid']} photo(s) without a valid force"
+        summary = f"{result} [{p['status']}] {c['photos_valid']} photos{extra} in {p['folder']}"
+        self.measure.set_status(f"Procedure: {summary}", level)
         if self._seq is not None and self._seq["stage"] == "measure":
-            self._seq_end(f"{result} {len(p['photos'])} photos{extra} in {p['folder']}", level == "ok")
+            self._seq_end(summary, level == "ok")
 
     def _write_procedure_log(self, p, result):
+        """Rewrite procedure.json and measurements.csv (both from the same photo records, each via a
+        temp file + replace). False when it failed; the reason is in p["log_error"]."""
         try:
             p["folder"].mkdir(parents=True, exist_ok=True)
             data = {
@@ -1471,13 +1516,23 @@ class MainWindow(QMainWindow):
                 "max_force_g": p["stop_g"], "step_mm": p["step_mm"],
                 "steps_per_part": p["steps"], "raw_photos": p["raw_photos"], "result": result,
                 "points": sorted(p["points"], key=lambda r: r["point"]),
-                "photos": p["photos"]}
+                "photos": p["photos"],
+                "status": p.get("status", "running"),
+                **run_status.counts(p["photos"], p.get("failed_photos", ())),
+                "failed_photos": p.get("failed_photos", [])}
             if p["benchmark"] is not None:
                 data["tactile_mnist"] = p["benchmark"]
+            if p.get("log_error"):
+                data["log_error"] = p["log_error"]          # an earlier write failed
+            text = json.dumps(data, indent=2, allow_nan=False)
+            pending = p["folder"] / (run_status.CSV_NAME + ".tmp")
+            pending.write_text(run_status.csv_text(p["photos"]), encoding="utf-8")
+            pending.replace(p["folder"] / run_status.CSV_NAME)
             pending = p["folder"] / "procedure.json.tmp"
-            pending.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            pending.write_text(text, encoding="utf-8")
             pending.replace(p["folder"] / "procedure.json")
-        except OSError:
+        except (OSError, ValueError) as e:
+            p["log_error"] = str(e) or type(e).__name__
             return False
         return True
 
