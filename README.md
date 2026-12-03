@@ -400,6 +400,7 @@ The **Measure** box (right column):
 | Max force / Down per step / Steps | Settings of the procedure (default 300 g, max 1000 g; 0.1 mm; 10 steps). |
 | Material / Specimen / Sensor / Notes | Free text: what is measured, with which sensor assembly. Saved in every run's `run_manifest.json`; an empty field is recorded as unknown. |
 | Hover height / Fast approach / Slow last part / Slow speed | How the sensor approaches a part (default 3 mm above the top, 2 mm/s, last 1.5 mm at 0.1 mm/s). Less hover height = faster. |
+| Photo settle time | Whole measuring procedure: how long the bed stands still after each touch or step before the photo is asked for (default 500 ms, 0–10 000 ms). The force can still relax in this time: force mode stops at the target, it does not hold the force. Recorded in `procedure.json` and `run_manifest.json`. |
 | **Hover N mm above point 1** | Drive (at a safe height) to the first part and stop just above it. |
 | **Go to next point** | Up to the safe height, to the next part, just above it. |
 | **Move very slowly until the sensor touches the object** | First touch: this is indentation 0. |
@@ -443,12 +444,43 @@ Each run gets **one folder**: `photos/<date_start time>/` (e.g. `photos/2026-11-
 - `procedure.json`: the settings, the result per part, and per photo the file, time, point,
   object, step, indentation, force, head X/Y/Z, contact Z and the part's bed position. It is
   rewritten after every photo, so it is complete even when a run stops halfway.
+  `photo_settle_ms` is the settle time the run used. A photo's `force_g` is the calibrator's
+  latest streamed force when the photo was asked for (`null` with `force_stale` and `force_note`
+  when that stream had stopped); whether it may be used as a label says `label_valid` and the
+  photo's `acquisition` record (see **Force labels** below);
   `camera_orientation` says how the photos lie on the bed, from the last automatic calibration:
   `rotation_deg` (counter-clockwise on screen; 0 = bed +X to the right and +Y up, seen from
   above), `mirrored`, the directions of bed +X and +Y in the image, mm per pixel (overall and per
   bed axis), the 2×2 matrices it comes from, and `measured_at` / `source`. `"measured": false`
   means no automatic calibration has measured it yet. `manifest` names the run's
   `run_manifest.json` and its `schema_version`.
+
+**Force labels (`acquisition`)**: every procedure photo (and every image of a touch program, in
+`images.json`) has an `acquisition` record (`pathprogrammer/acquisition.py`, `schema_version` 1):
+
+- `requested` / `completed`: host times (`mono_s` = `time.monotonic()`, `wall` = local time) when
+  the photo was asked for and when the frame was back on the computer (`event`
+  `frame_received`; `file_saved` when the camera did not say). These are **bounds**, not the
+  measured exposure: the exposure ended before `completed`, and started after `requested` only
+  when `exposure.start_after_request` is true (the camera's buffered frames were drained and the
+  next two dropped). `exposure.bounds_verified` stays false until a hardware test has checked
+  this. A camera timestamp (`exposure.camera`) is in the camera's own clock, not mapped to the
+  computer's;
+- `move_ended` and `settle_s_min`: when the computer learned that the last move had ended, and the
+  time from then to the request (the bed stood still at least this long); `settle_configured_s`;
+- `force.before` / `force.after`: the force sample just before the request and the first one after
+  the frame was back (grams, host time, `gap_s` to the capture), `force.window` (the values in
+  between, if any), `change_g`, and `basis`. In the procedure these come from the calibrator's
+  10 Hz force stream (each value ~50 ms of load cell samples): coarse, and the printer's own metrics
+  delay is not included;
+- `z`: `commanded` (the Z a press step was sent to; null for a contact search or a force stop),
+  `reported` (the printer's M114 after the stop) and `contact_z`, each with its source;
+- `valid` / `invalid_reason` / `label_force_g`: the label is valid only if there was a force sample
+  at most `[forces] label_max_force_gap_s` (0.5 s) before and after the capture, the capture took at
+  most `label_max_capture_s` (3 s) and the force changed at most `label_force_tolerance_g` (5 g).
+  Otherwise the photo is kept but `valid` is false with every reason; `label_force_g` (mean of
+  before and after) is only filled in for a valid label. These limits are first, strict guesses
+  (not measured yet).
 
 **How the touch is detected**: the load cell drifts, so contact is a quick **rise** of the force
 (10 g above its level of 1–2 s earlier) that **lasts 0.2 s**; after stopping, the force is checked
@@ -485,6 +517,9 @@ Open **Model control** and **Points in ascending order**, click on the model to 
 set per point force or depth (and photos per step), then **Execute program** (with the simulator or
 the printer). Each run gets its own folder in the **Runs folder** (`runs/` by default) with
 `run_log.json`, `images.json`, the images and a height map. The calibrator must be closed for this.
+Each image in `images.json` has `force_before_g` / `force_after_g` (read with the bed standing still
+before and after the exposure), `force_g` (their mean, as before) and, from this version on,
+`label_valid` and the `acquisition` record described in 5.4 (Force labels).
 
 ---
 
@@ -545,7 +580,7 @@ starts; a wrong value gives a clear error with section and key. Change values he
 | `[raster]`, `[fiducials]` | Cell pitch and margins; cone size and positions (the tip is rounded, radius 1.5 mm in `slicing/config.py`, because a sharp tip prints badly). |
 | `[dock]` | Sensor holder: pickup position, line-up row, approach speeds, keep-out X range in front of the holder, park position. |
 | `[sensor]` | Nozzle → sensor offset (measured by the calibration), hover clearance, size. |
-| `[forces]` | Contact detection, force limits (a touch aborts above 1100 g), force guard (trip 1200 g, drop ≤ 30 mm), `telemetry_max_age_s` (moves stop when the newest load cell sample is older; 0.25 s, not yet measured). |
+| `[forces]` | Contact detection, force limits (a touch aborts above 1100 g), force guard (trip 1200 g, drop ≤ 30 mm), `telemetry_max_age_s` (moves stop when the newest load cell sample is older; 0.25 s, not yet measured), `label_force_tolerance_g` / `label_max_force_gap_s` / `label_max_capture_s` (when a photo's force label counts as valid, see 5.4; 5 g, 0.5 s, 3 s, not yet measured). |
 | `[calibration]` | Tolerances and the saved cone positions (`cone_F1..F3`). |
 | `[camera]`, `[focusfield]` | Camera scale and orientation (written by the automatic calibration) and Focus-Field defaults. |
 
