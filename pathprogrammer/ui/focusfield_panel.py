@@ -987,8 +987,17 @@ class FocusFieldPanel(QWidget):
                 validate_reference(draft)
                 self.profiles.stage(draft)
             else:
+                # in the project (calibration_records/), so it travels with git to every laptop
+                from datetime import date
+                from machine_settings import RECORDS_DIR
+                RECORDS_DIR.mkdir(exist_ok=True)
+                default = RECORDS_DIR / f"wd_reference_{date.today():%Y-%m-%d}.json"
+                k = 2
+                while default.exists():
+                    default = RECORDS_DIR / f"wd_reference_{date.today():%Y-%m-%d}_{k}.json"
+                    k += 1
                 path, _ = QFileDialog.getSaveFileName(
-                    self, "Save immutable measured WD reference", "wd_reference.json", "JSON (*.json)")
+                    self, "Save immutable measured WD reference", str(default), "JSON (*.json)")
                 if not path:
                     return
                 saved = save_reference(record, path, settings.path, safe_z).focusfield

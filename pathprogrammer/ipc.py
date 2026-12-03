@@ -24,6 +24,10 @@ Message contract (dicts, all with "v": 1):
     {"v": 1, "type": "dock_pickup"} / {"v": 1, "type": "dock_park"}
         fetch the sensor from its holder / park the head right of it (route: dock.py, settings:
         [dock]); no homing. Answered with "goto_done", label "sensor pickup" / "park head"
+    {"v": 1, "type": "dock_home"}
+        home all axes (G28) with the sensor in its holder (refused while it is on the head); the
+        sender has parked the head right of the holder or the user confirmed it is there.
+        Answered with "goto_done", label "home all"
     {"v": 1, "type": "jog", "dx": float, "dy": float, "dz": float, "feed": float}
         small relative move (mm, feed in mm/min) for fine-tuning onto a cone
     {"v": 1, "type": "request_position", "point": "F1" | "F2" | "F3"}
@@ -63,7 +67,7 @@ def home_msg(z, label="home"):
 
 
 def dock_msg(kind):
-    if kind not in ("dock_pickup", "dock_park"):
+    if kind not in ("dock_pickup", "dock_park", "dock_home"):
         raise ValueError(kind)
     return {"v": VERSION, "type": kind}
 
@@ -170,6 +174,9 @@ class CalibratorServer:
 
     def dock_park(self):
         return self.send(dock_msg("dock_park"))
+
+    def dock_home(self):
+        return self.send(dock_msg("dock_home"))
 
     def jog(self, dx, dy, dz, feed):
         return self.send(jog_msg(dx, dy, dz, feed))

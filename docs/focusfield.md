@@ -194,7 +194,7 @@ real profile.
 | `camera_pipeline_verified` | Actual camera format, dimensions, CFA, ROI/binning, linearity and processing verified |
 | `verified_pixel_format` | Optional verified native capture format used automatically by the physical Measurement preset |
 | `frame_timing_verified` | Supervised verification that restart/discard accepts only post-settle exposures |
-| `wd_reference_record` | Immutable JSON record of two independently measured WD/Z positions, with date, method, lens plane and operator |
+| `wd_reference_record` | Immutable JSON record of two independently measured WD/Z positions, with date, method, lens plane and operator. Saved by default in `calibration_records/` inside the project and written as a relative path, so it travels with git to every laptop (an absolute path still works) |
 | `sfr_reference_verified`, `sfr_validation_id` | Separate investigator attestation of same-raw-image reference comparison; needed for measurement validity, not merely acquisition |
 
 The mapping is `WD = reference_wd_mm + reported_Z - reference_z_mm`: increasing Z lowers

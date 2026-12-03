@@ -144,6 +144,13 @@ class PrinterBox(QGroupBox):
         self.print_measure_btn.setToolTip("Print this plate, then pick up the sensor head (no homing), go to "
                                           "the first part and run the whole measuring procedure as set in "
                                           "Measure; a phone notification (ntfy) when it is done")
+        self.home_measure_btn = QPushButton("Home and measure")
+        action_button(self.home_measure_btn, GO, GO_DARK)
+        self.home_measure_btn.setToolTip("No print: for a plate that is already on the bed. Homes all axes "
+                                         "safely (head right of the sensor holder first), picks up the sensor "
+                                         "head, calibrates on the three cones and runs the whole measuring "
+                                         "procedure as set in Measure; a phone notification (ntfy) at the end")
+        self.home_sequence_active = False     # 'Home and measure' under way (set by the main window)
         self.notify_btn = QPushButton("Notifications...")
         self.notify_btn.setToolTip("ntfy topic for the phone notification of 'Print and measure'")
         self.keep_bed = QCheckBox("Keep bed warm after printing")
@@ -165,15 +172,16 @@ class PrinterBox(QGroupBox):
         g = QGridLayout(self)
         g.addWidget(self.print_btn, 0, 0)
         g.addWidget(self.print_measure_btn, 0, 1)
-        g.addWidget(self.link_dot, 1, 0)
-        g.addWidget(self.settings_btn, 1, 1)
-        g.addWidget(self.state_label, 2, 0, 1, 2)
-        g.addWidget(self.progress, 3, 0, 1, 2)
-        g.addWidget(self.detail_label, 4, 0, 1, 2)
-        g.addWidget(self.pause_btn, 5, 0)
-        g.addWidget(self.stop_btn, 5, 1)
-        g.addWidget(self.keep_bed, 6, 0)
-        g.addWidget(self.notify_btn, 6, 1)
+        g.addWidget(self.home_measure_btn, 1, 1)
+        g.addWidget(self.link_dot, 2, 0)
+        g.addWidget(self.settings_btn, 2, 1)
+        g.addWidget(self.state_label, 3, 0, 1, 2)
+        g.addWidget(self.progress, 4, 0, 1, 2)
+        g.addWidget(self.detail_label, 5, 0, 1, 2)
+        g.addWidget(self.pause_btn, 6, 0)
+        g.addWidget(self.stop_btn, 6, 1)
+        g.addWidget(self.keep_bed, 7, 0)
+        g.addWidget(self.notify_btn, 7, 1)
 
         self.settings_btn.clicked.connect(self.open_settings)
         self.notify_btn.clicked.connect(self.open_notifications)
@@ -224,8 +232,14 @@ class PrinterBox(QGroupBox):
         self.print_btn.setEnabled(can_print and not self.sequence_active)
         self.print_btn.setToolTip("" if gcode else "Select a sliced plate in the Print plates box")
         # while 'Print and measure' runs this button cancels it, so it stays usable
-        self.print_measure_btn.setEnabled(self.sequence_active or can_print)
-        self.print_measure_btn.setText("Cancel print and measure" if self.sequence_active else "Print and measure")
+        home_seq = self.sequence_active and self.home_sequence_active
+        print_seq = self.sequence_active and not self.home_sequence_active
+        self.print_measure_btn.setEnabled(print_seq or (can_print and not self.sequence_active))
+        self.print_measure_btn.setText("Cancel print and measure" if print_seq else "Print and measure")
+        # no print: only not while the printer prints (the head is busy then)
+        printing = st is not None and st.state in ("PRINTING", "PAUSED")
+        self.home_measure_btn.setEnabled(home_seq or not (self.sequence_active or printing or self._busy))
+        self.home_measure_btn.setText("Cancel home and measure" if home_seq else "Home and measure")
         has_job = st is not None and st.job_id is not None and st.state in ("PRINTING", "PAUSED")
         self.pause_btn.setEnabled(has_job and not busy)
         self.pause_btn.setText("Resume" if st is not None and st.state == "PAUSED" else "Pause")

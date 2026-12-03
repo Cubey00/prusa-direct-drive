@@ -18,6 +18,7 @@ from .photo_panel import PhotoPanel
 from .measure_box import MeasureBox
 from .. import measure, tactile_mnist
 from ..mnist_grid import write_grid_contact_sheet
+from .dock_settings import DockXDialog
 from .sensor_offset import SensorOffsetDialog, offset_text
 import dock
 import machine_settings
@@ -243,12 +244,16 @@ class MainWindow(QMainWindow):
                   self.measure.grid_columns, self.measure.bed_margin, self.measure.z_uncertainty,
                   self.measure.xy_uncertainty):
             w.valueChanged.connect(self._invalidate_benchmark_plan)
-        self.measure.pickup_btn.clicked.connect(self.pickup_sensor)
+        # not connect(self.pickup_sensor): clicked(bool) would pass False as ask and skip the
+        # "is it back in its holder?" question, and the calibrator then refused the pickup
+        self.measure.pickup_btn.clicked.connect(lambda: self.pickup_sensor(ask=True))
+        self.measure.dock_x_btn.clicked.connect(self.edit_dock_x)
         self.measure.set_dock_state(dock.sensor_on_head())
         self.printer.before_print = self._park_before_print
         self.notifier = Notifier(self.settings, self)
         self.notifier.failed.connect(lambda e: self.measure.set_status(f"Phone notification not sent: {e}", "error"))
         self.printer.print_measure_btn.clicked.connect(self.print_and_measure)
+        self.printer.home_measure_btn.clicked.connect(self.home_and_measure)
         self.printer.printUploaded.connect(self._seq_uploaded)
         self.printer.statusReady.connect(self._seq_status)
         self.photo.photoSaved.connect(self._on_procedure_photo)
@@ -500,6 +505,18 @@ class MainWindow(QMainWindow):
                 self.wizard.settings = dlg.saved
                 self.wizard.refresh()
 
+    def edit_dock_x(self):
+        """Holder X...: [dock] pickup X (the middle of the sensor holder along the door)."""
+        try:
+            settings = machine_settings.load()
+        except machine_settings.SettingsError as e:
+            QMessageBox.warning(self, "Sensor holder position", str(e))
+            return
+        dlg = DockXDialog(settings, self)
+        if dlg.exec() and dlg.saved is not None:
+            self.measure.set_status(f"Sensor holder X saved: {dlg.saved.dock.pickup[0]:g} mm "
+                                    "(used by the next pickup).", "ok")
+
     def start_calibration(self):
         """'Start calibration': the step-by-step window; it starts the calibrator when needed."""
         if self._benchmark_plate and (self._proc is not None or self._measuring):
@@ -726,18 +743,22 @@ class MainWindow(QMainWindow):
             self._seq_buttons()
             self.measure.set_status("Print and measure cancelled.", "info")
 
-    def _seq_problem(self):
-        """Why 'Print and measure' cannot run now, or None. Checked before printing, so it does not
-        stop hours later at a step that could never work."""
+    def _seq_problem(self, printing=True):
+        """Why 'Print and measure' (printing=False: 'Home and measure') cannot run now, or None.
+        Checked before printing, so it does not stop hours later at a step that could never work."""
         if self._focusfield_hardware_active or self.thread is not None or self._measuring or self._proc:
             return "The printer is busy with something else; wait until it is done."
-        gcode, _ = self._selected_plate()
-        if not gcode:
-            return "Select a sliced plate in the Print plates box first."
-        gcode = Path(gcode)
-        if (self.model_path is None or gcode.parent.resolve() != Path(self.model_path).parent.resolve()
-                or gcode.stem.split(".")[0] != Path(self.model_path).stem):
-            return ("Open the plate that will be printed (select it in the Print plates box): the measuring "
+        if printing:
+            gcode, _ = self._selected_plate()
+            if not gcode:
+                return "Select a sliced plate in the Print plates box first."
+            gcode = Path(gcode)
+            if (self.model_path is None or gcode.parent.resolve() != Path(self.model_path).parent.resolve()
+                    or gcode.stem.split(".")[0] != Path(self.model_path).stem):
+                return ("Open the plate that will be printed (select it in the Print plates box): the measuring "
+                        "procedure measures the open plate.")
+        elif self.model_path is None:
+            return ("Open the plate that is on the bed (select it in the Print plates box): the measuring "
                     "procedure measures the open plate.")
         manifest = calibration.manifest_for(self.model_path)
         if not manifest or not manifest.get("parts"):
@@ -773,6 +794,8 @@ class MainWindow(QMainWindow):
                         "only once: print a plate with Print this plate, then press Calibrate in the "
                         "Calibration box (it measures all three cones). After that, "
                         "Print and measure works from an empty bed.")
+            if not printing:
+                return text
             return "Nothing was printed, because measuring this plate after the print would fail.\n\n" + text
         if self.measure.max_force.value() >= settings.forces.max_force_g:
             return f"Max force must stay below {settings.forces.max_force_g:g} g ([forces] max_force_g)."
@@ -780,6 +803,7 @@ class MainWindow(QMainWindow):
 
     def _seq_buttons(self):
         self.printer.sequence_active = self._seq is not None
+        self.printer.home_sequence_active = self._seq is not None and not self._seq.get("print", True)
         self.printer.refresh()
 
     def _seq_uploaded(self, ok, message):
@@ -845,31 +869,91 @@ class MainWindow(QMainWindow):
         self._seq_buttons()
         minutes = (time.time() - q["start"]) / 60
         took = f"{minutes / 60:.1f} h" if minutes >= 90 else f"{minutes:.0f} min"
+        name = "Print and measure" if q.get("print", True) else "Home and measure"
         if ok:
-            sent = self.notifier.send(f"{q['plate']}: {text} (took {took})", "Print and measure done",
+            sent = self.notifier.send(f"{q['plate']}: {text} (took {took})", f"{name} done",
                                       priority=4, tags=("white_check_mark",))
         else:
-            sent = self.notifier.send(f"{q['plate']}: {text}", "Print and measure stopped",
+            sent = self.notifier.send(f"{q['plate']}: {text}", f"{name} stopped",
                                       priority=5, tags=("warning",))
         if not ok:
-            self.measure.set_status(f"Print and measure stopped: {text}", "error")
+            self.measure.set_status(f"{name} stopped: {text}", "error")
         elif not sent:
-            self.measure.set_status(f"Print and measure done: {text}", "ok")
+            self.measure.set_status(f"{name} done: {text}", "ok")
 
     def _seq_cancel(self):
         q = self._seq
-        running = q["stage"] in ("pickup", "calibrate", "measure")
+        name = "Print and measure" if q.get("print", True) else "Home and measure"
+        running = q["stage"] in ("home", "settle", "pickup", "calibrate", "measure")
         if QMessageBox.question(
-                self, "Print and measure",
-                "Stop the automatic steps of Print and measure? A running print goes on"
-                + (" and the move under way finishes; press STOP in Measure to stop the sensor now"
-                   if running else "") + ". No notification is sent.") != QMessageBox.Yes:
+                self, name,
+                f"Stop the automatic steps of {name}?"
+                + (" A running print goes on." if q.get("print", True) else "")
+                + (" The move under way finishes; press STOP in Measure to stop the sensor now."
+                   if running else "") + " No notification is sent.") != QMessageBox.Yes:
             return
         self._seq = None
         self._seq_buttons()
         if q["stage"] == "calibrate" and self.autocal.active:
-            self.autocal.abort("Stopped (Print and measure cancelled).")
-        self.measure.set_status("Print and measure cancelled.", "info")
+            self.autocal.abort(f"Stopped ({name} cancelled).")
+        self.measure.set_status(f"{name} cancelled.", "info")
+
+    # ---------------- 'Home and measure' (Print and measure without the print) ----------------
+    HOME_ALL_ANSWER_MS = 240000
+
+    def home_and_measure(self):
+        """'Home and measure': Print and measure without the print, for a plate that is already on
+        the bed. Homes all axes safely: the sensor must hang in its holder (the user confirms it), and
+        since G28 homes Y towards the door first at whatever X the head is, the head first parks right
+        of the holder when this session knows where it is ([dock] park, as before a print); otherwise
+        the user confirms it is there. Then the sensor pickup, Calibrate on all three cones, the whole
+        measuring procedure and a phone notification, as in Print and measure. Pressed again: cancel."""
+        if self._seq is not None:
+            self._seq_cancel()
+            return
+        problem = self._seq_problem(printing=False)
+        if problem:
+            QMessageBox.warning(self, "Home and measure", problem)
+            return
+        try:
+            d = machine_settings.load().dock
+        except machine_settings.SettingsError as e:
+            QMessageBox.warning(self, "Home and measure", str(e))
+            return
+        known = self.server.is_running() and not self._needs_home
+        where = (f"First the head drives right of the holder (X{d.park[0]:g} Y{d.park[1]:g}), then the printer "
+                 "homes." if known else
+                 f"The app does not know where the head is now: is it RIGHT of the sensor holder (X above "
+                 f"{d.keepout_x[1]:g} mm)? If the motors are off, push it there by hand first.")
+        if QMessageBox.question(
+                self, "Home and measure",
+                "The printer homes all axes: Y towards the door first (at the X the head is at), then X, "
+                "then Z with the nozzle (front right, clear of the plate).\n\n"
+                f"Is the sensor hanging in its holder, NOT on the head?\n\n{where}") != QMessageBox.Yes:
+            return
+        dock.set_sensor_on_head(False, "confirmed in the holder (Home and measure)")
+        if not self.notifier.configured() and QMessageBox.question(
+                self, "Home and measure", "No phone notification is set up (Printer box > Notifications...). "
+                "Go on without one?") != QMessageBox.Yes:
+            return
+        import time
+        self._seq = {"stage": "home", "plate": Path(self.model_path).stem, "start": time.time(), "print": False}
+        self._seq_buttons()
+        self.measure.set_status("Home and measure: homing...", "busy")
+        self._park_before_print(self._seq_home)
+
+    def _seq_home(self):
+        if self._seq is None or self._seq["stage"] != "home":
+            return
+        self._measuring = "home all"
+        self._set_measure_buttons(False)
+        self._arm_measure_timeout(self.HOME_ALL_ANSWER_MS)
+        self.measure.set_status("Home and measure: homing all axes (sensor in its holder)...", "busy")
+        if self.server.is_running() and self.server.dock_home():
+            return
+        self._pending_dock = "dock_home"
+        if not self.server.is_running():
+            self.open_calibrator()
 
     def _park_before_print(self, start):
         """Before a print: the printer homes Y towards the door first, so park the head right of the
@@ -892,9 +976,20 @@ class MainWindow(QMainWindow):
 
     def _dock_done(self, msg):
         label, ok, text = msg.get("label"), bool(msg.get("ok")), msg.get("message", "")
+        if label == "home all":
+            if ok:
+                self._needs_home = False
+            self._measure_done(text if ok else f"Homing failed: {text}", "ok" if ok else "error")
+            if ok and self._seq is not None and self._seq["stage"] == "home":
+                self._seq["stage"] = "settle"
+                QTimer.singleShot(0, self, self._seq_pickup)
+            return
         if label == "park head":
             start, self._after_park = self._after_park, None
-            self._measure_done(text if ok else f"{text} The print did not start.", "ok" if ok else "error")
+            homing = self._seq is not None and self._seq["stage"] == "home"
+            self._measure_done(text if ok else f"{text} " + ("Nothing was homed." if homing else
+                                                             "The print did not start."),
+                               "ok" if ok else "error")
             if ok and start is not None:
                 start()
             return
@@ -1326,7 +1421,7 @@ class MainWindow(QMainWindow):
                       self.measure.fast_speed, self.measure.slow_zone, self.measure.slow_speed):
                 w.setEnabled(on)
         for b in (self.measure.hover_btn, self.measure.touch_btn, self.measure.step_btn, self.measure.proc_btn,
-                  self.measure.pickup_btn):
+                  self.measure.pickup_btn, self.measure.dock_x_btn):
             b.setEnabled(on)
         self.measure.set_dock_state(dock.sensor_on_head())
         self._update_next_button(on)
@@ -1387,6 +1482,7 @@ class MainWindow(QMainWindow):
         self._measuring = None
         if self._seq is not None and level == "error" and (
                 (self._seq["stage"] == "print" and was == "park head")
+                or (self._seq["stage"] == "home" and was in ("park head", "home all"))
                 or (self._seq["stage"] == "pickup" and was == "sensor pickup")):
             QTimer.singleShot(0, self, lambda: self._seq_fail(text))
         self._pending_goto = self._pending_dock = self._after_park = None
@@ -1430,7 +1526,7 @@ class MainWindow(QMainWindow):
             what, self._pending_dock = self._pending_dock, None
             if not getattr(self.server, what)():
                 self._measure_done("The printer connection does not respond; try again.", "error")
-        elif (kind == "goto_done" and msg.get("label") in ("sensor pickup", "park head")
+        elif (kind == "goto_done" and msg.get("label") in ("sensor pickup", "park head", "home all")
               and self._measuring == msg.get("label")):
             self._dock_done(msg)
         elif kind == "hello" and self._pending_goto is not None:

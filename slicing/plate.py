@@ -24,16 +24,33 @@ class Part:
     warnings: list
 
 
-def dataset_files(folder):
-    """The .3mf and .stl files in `folder` (any case), sorted by name."""
-    return sorted((f for f in Path(folder).iterdir() if f.is_file() and f.suffix.lower() in MODEL_SUFFIXES),
+def dataset_files(source):
+    """The .3mf and .stl files (any case) of `source`, sorted by name. `source` is a dataset folder,
+    one model file, or a list of model files (a selection of single parts)."""
+    if isinstance(source, (list, tuple)):
+        files = [Path(f) for f in source]
+    elif Path(source).is_file():
+        files = [Path(source)]
+    else:
+        files = Path(source).iterdir()
+    return sorted((f for f in files if f.is_file() and f.suffix.lower() in MODEL_SUFFIXES),
                   key=lambda f: f.name.lower())
 
 
+def dataset_name(source):
+    """How a dataset is named in messages: the folder or file name, or 'N files' for a selection."""
+    if isinstance(source, (list, tuple)):
+        return Path(source[0]).name if len(source) == 1 else f"{len(source)} files"
+    return Path(source).name
+
+
 def load_dataset(folder, grid, footprint=None):
-    """All .3mf/.stl files in `folder` -> (accepted parts, rejected [{file, reasons}])."""
+    """All .3mf/.stl files in `folder` (or the selected files, see dataset_files)
+    -> (accepted parts, rejected [{file, reasons}])."""
     files = dataset_files(folder)
     if not files:
+        if isinstance(folder, (list, tuple)):
+            raise ValueError("No .3mf or .stl files selected")
         raise ValueError(f"No .3mf or .stl files in {folder}")
     stems = [f.stem.lower() for f in files]
     parts, rejected = [], []
@@ -110,7 +127,7 @@ def write_manifest(manifest, out_dir):
 
 
 def build_plates(folder, out_dir, grid=None, *, benchmark=None, samples=None, footprint=None):
-    """Dataset folder -> plate files in out_dir. Returns (manifests, rejected)."""
+    """Dataset folder (or list of model files) -> plate files in out_dir. Returns (manifests, rejected)."""
     grid = grid or make_grid()
     out_dir = Path(out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)

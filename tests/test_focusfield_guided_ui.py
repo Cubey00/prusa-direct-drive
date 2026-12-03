@@ -32,6 +32,10 @@ def test_guided_tab_opens_in_real_mode_without_starting_hardware(window, monkeyp
     monkeypatch.setattr(guided_focusfield_panel, "CameraAdapter", forbidden)
     monkeypatch.setattr(focusfield_panel, "ZStage", forbidden)
     panel = window.guided_focusfield
+
+    def no_reference(fixture):                 # whatever the real settings have
+        raise ValueError("A saved, independently measured WD reference is required before physical motion")
+    monkeypatch.setattr(guided_focusfield_panel, "validate_reference", no_reference)
     assert window.centralWidget().tabText(1) == "Focus-Field MTF"
     assert window.focusfield.simulate.isChecked()
     assert not panel.simulate.isChecked()

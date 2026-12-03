@@ -15,6 +15,25 @@ from dataclasses import dataclass
 from pathlib import Path
 
 DEFAULT_PATH = Path(__file__).resolve().parent / "machine_settings.toml"
+PROJECT_DIR = DEFAULT_PATH.parent
+RECORDS_DIR = PROJECT_DIR / "calibration_records"   # measured records kept with the code (e.g. the WD reference)
+
+
+def project_path(p):
+    """A file named in the settings: a relative path is relative to the project folder, so every
+    laptop with the repo finds it (records in calibration_records/ travel with git)."""
+    p = Path(p)
+    return p if p.is_absolute() else PROJECT_DIR / p
+
+
+def settings_path_text(p):
+    """How to write a file into the settings: relative (forward slashes) inside the project folder,
+    else absolute."""
+    p = Path(p).resolve()
+    try:
+        return p.relative_to(PROJECT_DIR).as_posix()
+    except ValueError:
+        return str(p)
 ENV_VAR = "PRINTERPROJECT_SETTINGS"
 PROBE_CLEARANCE = 3.0   # mm kept free around the firmware's G28 probe points
 # mm a saved cone position may lie outside the head's travel: the automatic calibration computes a

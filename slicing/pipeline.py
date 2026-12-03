@@ -115,7 +115,7 @@ def run(dataset, out_dir, pitch=cfg.CELL_PITCH, profile=cfg.SLICER_PROFILE, do_s
                     if line.startswith("Print warning"):
                         on_status("  " + "\n  ".join(l for l in lines[i:i + 6] if l.strip()))
 
-    summary = {"dataset": str(dataset), "out": str(out_dir), "plates": [m["model"] for m in manifests],
+    summary = {"dataset": [str(f) for f in dataset] if isinstance(dataset, (list, tuple)) else str(dataset), "out": str(out_dir), "plates": [m["model"] for m in manifests],
                "parts": n_parts, "rejected": rejected, "sliced": do_slice and slice_error is None,
                "slice_error": slice_error, "slice_failed": failed,
                "filament": None if slice_error or not do_slice else used_filament}

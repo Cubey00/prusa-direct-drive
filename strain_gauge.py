@@ -16,12 +16,16 @@ _RE = re.compile(r'\bloadcell r=(-?\d+)i,o=(-?\d+)i,s=(-?\d+(?:\.\d+)?(?:e-?\d+)
 _POS_RE = re.compile(r'\bpos_([xyz]) v=(-?\d+(?:\.\d+)?)')
 
 
+POS_MAX_AGE = 1.0     # s: a streamed position older than this is not trusted (live_pos)
+
+
 #ADJUST HISTORY TO CHANGE HOW LONG STRAIN GAUGE DATA WILL BE DISPLAYED
 class StrainGauge:
     TARE_SAMPLES = 300
 
     def __init__(self, port=8514, history=900, debug=False):
         self.pos = {"x": None, "y": None, "z": None}
+        self.pos_time = {"x": None, "y": None, "z": None}    # time.monotonic() of the last update
         self.port, self.debug = port, debug
         self.samples = deque(maxlen=history)   # absolute values, appended by the UDP thread
         self.offset = 0.0                      # tare
@@ -29,6 +33,16 @@ class StrainGauge:
         self._seen = 0                         # _count at the last drain()
         self._stop = threading.Event()
         self._thread = None
+
+    def live_pos(self, axis, max_age=POS_MAX_AGE):
+        """The streamed position of `axis`, or None when it has not been updated for max_age s.
+        After a print the printer once sent pos_z only a few times and then stopped, while the
+        load cell kept coming: the stale Z (224.39, from just after the print) was taken as the
+        contact height of a cone at Z 52.2, and the retouch went to the bottom of the travel."""
+        t = self.pos_time.get(axis)
+        if t is None or time.monotonic() - t > max_age:
+            return None
+        return self.pos[axis]
 
     def start(self):
         if self._thread and self._thread.is_alive():
@@ -141,3 +155,4 @@ class StrainGauge:
             self._count += 1
         elif pm := _POS_RE.search(line):
             self.pos[pm.group(1)] = float(pm.group(2))
+            self.pos_time[pm.group(1)] = time.monotonic()

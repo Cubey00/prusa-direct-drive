@@ -1,6 +1,7 @@
 from dataclasses import replace
 import math
 import tomllib
+from pathlib import Path
 
 import pytest
 
@@ -60,7 +61,7 @@ def test_optional_profile_backwards_compatibility_and_invalid_settings():
     del data["focusfield"]
     assert not parse(data).focusfield.enabled
     data = tomllib.loads(DEFAULT_PATH.read_text())
-    data["focusfield"].update(enabled=True, camera_serial="")
+    data["focusfield"].update(enabled=True, measured=False, camera_serial="", firmware_id="")  # whatever the real file has
     with pytest.raises(SettingsError, match=r"enabled = true still needs: measured = true; camera_serial \(empty\); firmware_id \(empty\)"):
         parse(data)
     data["focusfield"]["enabled"] = False
@@ -83,3 +84,19 @@ def test_motion_and_camera_prerequisites_are_separate(verified_optical_fixture):
     Recipe().validate_fixture(f, 273, dry_run=True)
     with pytest.raises(ValueError, match='camera_pipeline_verified = true'):
         Recipe().validate_fixture(f, 273)
+
+
+def test_wd_reference_kept_in_the_project_travels_with_git(tmp_path):
+    """A record inside the project is saved as a relative path, so every laptop with the repo finds
+    it; the team's own record in calibration_records/ matches the settings."""
+    import machine_settings
+    from focusfield.calibration import validate_reference
+    inside = machine_settings.RECORDS_DIR / "wd_reference_x.json"
+    assert machine_settings.settings_path_text(inside) == "calibration_records/wd_reference_x.json"
+    assert machine_settings.project_path("calibration_records/wd_reference_x.json") == inside
+    outside = tmp_path / "wd.json"
+    assert machine_settings.settings_path_text(outside) == str(outside.resolve())
+    assert machine_settings.project_path(str(outside)) == outside
+    fixture = machine_settings.load().focusfield
+    if fixture.wd_reference_record and not Path(fixture.wd_reference_record).is_absolute():
+        assert validate_reference(fixture)["calibration_id"] == fixture.calibration_id

@@ -197,6 +197,16 @@ $$J=\big(\,\mathbf c_x-\mathbf c_0\;\;\big|\;\;\mathbf c_y-\mathbf c_0\,\big)/s$
 The imprint centre is only known to about 0.5 mm on the printer; with $s$ = 1 mm two runs gave
 scales 50 % apart, so the step is 2 mm (the noise counts half as much).
 
+**Is this $J$ believable?** A camera sees a head move in X and one in Y about equally long and
+about square to each other. So $J$ is refused (`autocal.scale_problem`) when a column is outside
+40–1500 px/mm, the two differ more than 1.5×, or $|\cos|$ of the angle between them is above 0.4.
+On 2026-12-03 the window was not found, a light change at the frame edge was taken for the first
+imprint, $J$ came out as two nearly parallel 500 px/mm columns, and the head was sent 73 mm away. A
+refused $J$ is measured once more; twice refused stops the run. Once a run has measured a good
+$J$ it is saved (`[camera] px_per_mm_head`) and the next run uses it instead of the three scale
+touches. Without a found window the imprint is looked for in a disc in the middle of the frame
+(`autocal.search_disc`), not at its edges.
+
 ![Real run: where the imprint moved when the head moved 1 mm in X (blue) and 1 mm in Y (green). These two arrows are the columns of J; the camera is turned about 90° relative to the head axes.](images/autocal/11_jacobian.png)
 
 *Real run: where the imprint moved when the head moved 1 mm in X (blue) and 1 mm in Y (green). These two arrows are the columns of J; the camera is turned about 90° relative to the head axes.*
@@ -210,6 +220,12 @@ $$\boldsymbol\delta=J^{-1}\,(\mathbf c^*-\mathbf c)$$
 It moves only 85 % of that, so it never overshoots:
 
 $$\mathbf h_\text{new}=\mathbf h+0.85\,\boldsymbol\delta$$
+
+**Staying near the cone.** The saved or predicted cone position is good to a few mm, a misread
+photo is not. So a correction move is at most 3 mm (`MAX_STEP_MM`), the head never goes further than
+8 mm (`SEARCH_MM`; 20 mm when only the sensor-offset guess predicted the cone) from where the cone
+was expected, and a photo that puts the cone further away is not followed: $J$ goes back to the
+measured one and the cone is touched again from the best place so far.
 
 ## 13. Learning $J$ with every touch (Broyden's update)
 
@@ -291,6 +307,8 @@ contact heights, and a computed cone has no measured height.
 | `MAX_TOUCHES` | 6 | touches per cone; then the best estimate counts |
 | `ACCEPT_MM` | 2 mm | a best estimate counts when its correction was below this |
 | `SCALE_STEP_MM` | 2 mm | head shift for measuring $J$ |
+| `MAX_STEP_MM` | 3 mm | longest correction move per touch |
+| `SEARCH_MM` | 8 mm (20 from the offset guess) | how far from the expected position a cone may be |
 | `BROYDEN_MIN_MM` | 1 mm | shortest move that refines $J$ |
 | `BROYDEN_MAX_CHANGE` | 0.3 | largest relative change of $J$ per touch |
 

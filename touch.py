@@ -71,7 +71,13 @@ class _Tracer:
         t = time.monotonic() - self.t0
         if always or t - self.last >= TRACE_DT:
             self.last = t
-            self.res.trace.append([round(t, 3), self.phase, self.gauge.pos.get("z"), round(f, 1)])
+            self.res.trace.append([round(t, 3), self.phase, _live_z(self.gauge), round(f, 1)])
+
+
+def _live_z(gauge):
+    """The streamed metrics Z if it is fresh, else None (strain_gauge.StrainGauge.live_pos)."""
+    live = getattr(gauge, "live_pos", None)
+    return live("z") if live is not None else gauge.pos.get("z")
 
 
 def _z():
@@ -82,12 +88,20 @@ def _z():
 
 
 def _stopped_z(gauge, trace):
-    """Z where an M410 left the bed: the streamed metrics Z (M114 as fallback); both go into the
-    trace. (They agreed on the printer; kept as a cross-check.)"""
-    time.sleep(STOP_SETTLE)                 # let the metrics Z catch up with the stop
-    m114, metric = _z(), gauge.pos.get("z")
+    """Z where an M410 left the bed: the printer's own M114 (the team firmware's M410 sets the
+    position to where the steppers stopped). The streamed metrics Z only goes into the trace as a
+    cross-check: on 2026-12-03 it had stopped updating after a print and said 224.39 for a contact
+    at 52.22, and the automatic calibration then retouched at the bottom of the travel."""
+    time.sleep(STOP_SETTLE)
+    metric = _live_z(gauge)
+    try:
+        m114 = _z()
+    except PrinterError:
+        if metric is None:
+            raise
+        m114 = None
     trace.res.trace.append([round(time.monotonic() - trace.t0, 3), "stopped", metric, m114])
-    return m114 if metric is None else metric
+    return metric if m114 is None else m114
 
 
 def _force(gauge):
@@ -133,7 +147,7 @@ def _move_watch(gauge, res, from_z, to_z, speed, stop_when, max_force_g, cancel,
                 trace(f, always=True)
                 halt_move()
                 return "hit"
-            z = gauge.pos.get("z")
+            z = _live_z(gauge)
             if (z is not None and abs(z - to_z) <= REACH_TOL) or time.monotonic() > deadline:
                 _resync_serial(timeout=120)     # drops the G1 'ok', returns once the move is done
                 _send("M400", timeout=120)

@@ -164,6 +164,8 @@ class SimPrinter(FakeServer):
 @pytest.fixture
 def sim(win, plate, tmp_path, monkeypatch):
     monkeypatch.setattr(auto_mod, "SETTLE_MS", 0)
+    # the copied settings carry the printer's saved camera scale: measure the sim's own (J_TRUE)
+    machine_settings.save_values("camera", {"px_per_mm_head": []})
     win.server = SimPrinter(win)
     win.open_model(plate)
     win.photo.settings.setValue("photo_folder", str(tmp_path / "photos"))
@@ -398,3 +400,75 @@ def test_all_three_cones_are_measured_and_saved(sim, qtbot):
     manifest = json.loads(w.model_path.with_suffix(".json").read_text())
     assert measure.machine_points(None, s, manifest)[1] == "saved cone positions"
     tactile_mnist._bed_plane(manifest, s)                 # no "Calibrate all three cones" any more
+
+
+def test_scale_check_refuses_the_misread_scale_from_the_printer():
+    """2026-12-03: one misread photo gave two nearly parallel 500 px/mm columns; the head went 73 mm away."""
+    assert "same direction" in autocal.scale_problem([[-361.4, -318.7], [-354.3, -331.1]])
+    assert autocal.scale_problem([[-29.0, 165.2], [123.3, -19.0]]) is None          # a good printer run
+    assert autocal.scale_problem(J_TRUE) is None
+
+
+def test_a_misread_photo_never_sends_the_head_across_the_bed(sim, qtbot):
+    """A light change at the frame edge on the first touch: the scale is refused and measured again,
+    and the head never leaves the cone's neighbourhood."""
+    w, truth, fids = sim
+    truth["F1"] = (fids["F1"]["x"] + 0.42, fids["F1"]["y"] + 40 - 0.31)
+    truth["F2"] = (fids["F2"]["x"] + 0.35, fids["F2"]["y"] + 40 - 0.12)
+    grab = w.photo.grab
+    afters = {"n": 0}
+
+    def edge_glare(tag):
+        if tag[1] == "after":
+            afters["n"] += 1
+            if afters["n"] == 1:                     # the first scale touch: a spot far off-centre
+                img = frame(np.random.default_rng(11), at=(DISC[0] + 250.0, DISC[1] - 20.0))
+                QTimer.singleShot(0, lambda: w.photo.frameGrabbed.emit(tag, img))
+                return True
+        return grab(tag)
+    w.photo.grab = edge_glare
+    run(w, qtbot)
+    assert "successful" in w.left.auto_status.text(), w.left.auto_status.text()
+    log = json.loads((w.autocal.folder / "autocal.json").read_text())
+    assert len(log["camera_scale_tries"]) == 2                       # refused once, measured again
+    for label, x, y, *_ in w.server.gotos:
+        cone = label.split()[-1]
+        assert np.hypot(x - truth[cone][0], y - truth[cone][1]) < auto_mod.SEARCH_MM + 1
+    s = machine_settings.load()
+    for p in ("F1", "F2"):
+        assert s.calibration.cone_position(p)[:2] == pytest.approx(truth[p], abs=0.1)
+
+
+def test_a_saved_camera_scale_skips_the_scale_touches(sim, qtbot):
+    w, truth, fids = sim
+    machine_settings.save_values("camera", {"px_per_mm_head": J_TRUE.tolist()})
+    truth["F1"] = (fids["F1"]["x"] + 0.42, fids["F1"]["y"] + 40 - 0.31)
+    truth["F2"] = (fids["F2"]["x"] + 0.35, fids["F2"]["y"] + 40 - 0.12)
+    run(w, qtbot)
+    assert "successful" in w.left.auto_status.text(), w.left.auto_status.text()
+    log = json.loads((w.autocal.folder / "autocal.json").read_text())
+    assert log["camera_scale"] == "saved" and "camera_scale_tries" not in log
+    assert len([t for t in log["touches"] if t["cone"] == "F1"]) <= 3
+
+
+def test_a_photo_far_from_the_expected_cone_is_touched_again_not_followed(sim, qtbot):
+    w, truth, fids = sim
+    machine_settings.save_values("camera", {"px_per_mm_head": J_TRUE.tolist()})
+    truth["F1"] = (fids["F1"]["x"] + 0.42, fids["F1"]["y"] + 40 - 0.31)
+    truth["F2"] = (fids["F2"]["x"] + 0.35, fids["F2"]["y"] + 40 - 0.12)
+    grab = w.photo.grab
+    afters = {"n": 0}
+
+    def bogus(tag):
+        if tag[1] == "after":
+            afters["n"] += 1
+            if afters["n"] == 1:
+                # the photo seems to say 'the cone is 12 mm away' (a bigger camera scale than real)
+                w.autocal.j = J_TRUE / 4
+        return grab(tag)
+    w.photo.grab = bogus
+    run(w, qtbot)
+    assert "successful" in w.left.auto_status.text(), w.left.auto_status.text()
+    for label, x, y, *_ in w.server.gotos:
+        cone = label.split()[-1]
+        assert np.hypot(x - truth[cone][0], y - truth[cone][1]) < auto_mod.SEARCH_MM + 1

@@ -187,3 +187,86 @@ def test_a_benchmark_plate_without_three_saved_cones_explains_what_to_do(seq, mo
     w.print_and_measure()
     assert not w._prints and w._seq is None
     assert "Nothing was printed" in warned[0] and "only once" in warned[0] and "press Calibrate" in warned[0]
+
+
+def test_pickup_button_asks_when_the_app_thinks_the_sensor_is_on(seq, monkeypatch):
+    """The button passed clicked(False) as ask=False: no question, and the calibrator refused with
+    'already on the head' although the sensor was in its holder."""
+    import dock
+    w = seq
+    dock.set_sensor_on_head(True, "test")
+    asked = []
+    monkeypatch.setattr(main_window.QMessageBox, "question",
+                        lambda *a, **k: asked.append(a[2]) or main_window.QMessageBox.Yes)
+    w.printer.finished_at = time.time()
+    w.measure.pickup_btn.click()
+    assert asked and "back in its" in asked[0]
+    assert not dock.sensor_on_head() and w.server.pickups == [True]
+
+
+# ---------------- 'Home and measure': the same without the print ----------------
+
+def _home_seq(w, monkeypatch, known):
+    s = w.server
+    s.homes, s.parks = [], []
+    s.dock_home = lambda: s.homes.append(True) or True
+    s.dock_park = lambda: s.parks.append(True) or True
+    w._needs_home = not known
+    asked = []
+
+    def yes(*a, **k):
+        asked.append(a[2])
+        return main_window.QMessageBox.Yes
+    monkeypatch.setattr(main_window.QMessageBox, "question", yes)
+    return asked
+
+
+def test_home_and_measure_homes_picks_up_calibrates_and_measures(seq, qtbot, monkeypatch):
+    import dock
+    w = seq
+    dock.set_sensor_on_head(True, "test")                       # the user says it hangs in the holder
+    asked = _home_seq(w, monkeypatch, known=False)
+    w.home_and_measure()
+    assert not w._prints                                         # no print
+    assert "NOT on the head" in asked[0] and "RIGHT of the sensor holder" in asked[0]
+    assert not dock.sensor_on_head() and not w.server.parks       # position unknown: no park
+    assert w.server.homes and w.printer.home_measure_btn.text() == "Cancel home and measure"
+    assert not w.printer.print_measure_btn.isEnabled()
+    msg(w, "goto_done", label="home all", ok=True, message="All axes homed.")
+    wait(qtbot, lambda: w.server.pickups)                       # then the pickup, without questions
+    msg(w, "goto_done", label="sensor pickup", ok=True, message="Sensor picked up.")
+    wait(qtbot, lambda: w._cals)
+    assert w._seq["stage"] == "calibrate"
+    w._auto_finished(True)
+    wait(qtbot, lambda: w.server.home_only)                     # the procedure starts by itself
+    assert w._seq["stage"] == "measure"
+
+
+def test_home_and_measure_parks_first_when_the_head_position_is_known(seq, qtbot, monkeypatch):
+    w = seq
+    asked = _home_seq(w, monkeypatch, known=True)
+    w.home_and_measure()
+    assert "drives right of the holder" in asked[0]
+    assert w.server.parks and not w.server.homes                # park first ...
+    msg(w, "goto_done", label="park head", ok=True, message="Head parked.")
+    wait(qtbot, lambda: w.server.homes)                         # ... then home
+
+
+def test_a_failed_homing_ends_home_and_measure(seq, qtbot, monkeypatch):
+    w = seq
+    _home_seq(w, monkeypatch, known=False)
+    w.home_and_measure()
+    msg(w, "goto_done", label="home all", ok=False, message="Homing failed: printer error")
+    wait(qtbot, lambda: w._seq is None)
+    assert w._sent[0][0] == "Home and measure stopped" and not w.server.pickups
+    assert w.printer.home_measure_btn.text() == "Home and measure"
+
+
+def test_home_and_measure_is_not_started_when_declined(seq, monkeypatch):
+    import dock
+    w = seq
+    dock.set_sensor_on_head(True, "test")
+    _home_seq(w, monkeypatch, known=False)
+    monkeypatch.setattr(main_window.QMessageBox, "question", lambda *a, **k: main_window.QMessageBox.No)
+    w.home_and_measure()
+    assert w._seq is None and not w.server.homes and dock.sensor_on_head()

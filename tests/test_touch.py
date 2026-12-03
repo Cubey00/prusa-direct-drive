@@ -374,3 +374,19 @@ def test_press_step_never_crosses_the_absolute_z_floor(rig):
     result = touch_mod.press_step(gauge, step_mm=0.05, min_z=1.45)
     assert result.status == "ok"
     assert axis.z_at(axis.clock.monotonic()) == pytest.approx(1.45)
+
+
+def test_stopped_z_comes_from_m114_not_a_stale_metric(monkeypatch):
+    """2026-12-03: the metrics Z said 224.39 while the bed had stopped on the cone at 52.22."""
+    class Stale:
+        pos = {"z": 224.39}
+
+        def live_pos(self, axis):
+            return 224.39            # even when it looks live, M114 decides
+
+    res = touch_mod.TouchResult(status="ok")
+    monkeypatch.setattr(touch_mod, "_send", lambda cmd, timeout=30: "X:0.60 Y:107.02 Z:52.22 E:-52.60 Count A:1\nok")
+    monkeypatch.setattr(touch_mod, "STOP_SETTLE", 0.0)
+    tracer = touch_mod._Tracer(res, Stale())
+    assert touch_mod._stopped_z(Stale(), tracer) == 52.22
+    assert res.trace[-1][2:] == [224.39, 52.22]

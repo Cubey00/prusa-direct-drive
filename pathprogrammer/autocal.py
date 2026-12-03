@@ -86,19 +86,49 @@ class Contact:
     diff: np.ndarray = field(repr=False, default=None)   # the smoothed |after - before| (downsampled)
 
 
-PATTERN_LEVEL = 0.5     # of the peak fringe density: the part of the pattern that counts for its centre
+PATTERN_LEVEL = 0.5     # of the peak vote density: the part that counts for the centre
+VOTE_SIGMA = 2.0        # downsampled px: smoothing of the difference before its edges vote
+VOTE_TOP = 0.06         # the strongest part of the edges that votes
+VOTE_RMAX = 120         # downsampled px (~2.8 mm on the printer): how far an edge votes
+VOTE_BLUR = 4.0         # downsampled px: smoothing of the votes
 FRINGE_BLUR = 1.5       # downsampled px: smoothing before looking at the fine structure (the fringes)
 BUSY_SIGMA = 10.0       # downsampled px: how wide "busy" is measured
 
 
+def radial_votes(diff, inside=None):
+    """Where the edges of the imprint pattern point to. A touch leaves concentric rings (or a star
+    of lobes around the tip): every strong edge of after - before lies square to the line towards
+    the centre, so each one votes along its gradient, both ways, up to VOTE_RMAX; the votes pile
+    up in the middle of the rings (for a star: around its lobes, symmetric about the centre).
+    The 'busiest place' (densest fringes) used before sat on the inner ring, ~1 mm off-centre."""
+    g = ndimage.gaussian_filter(diff, VOTE_SIGMA)
+    gy, gx = np.gradient(g)
+    mag = np.hypot(gx, gy)
+    if inside is not None:
+        mag = np.where(inside, mag, 0.0)
+    live = mag[mag > 0]
+    acc = np.zeros_like(diff, dtype=np.float64)
+    if live.size == 0:
+        return acc
+    ys, xs = np.nonzero(mag > np.quantile(live, 1 - VOTE_TOP))
+    w = mag[ys, xs]
+    ux, uy = gx[ys, xs] / w, gy[ys, xs] / w
+    h, wd = diff.shape
+    for r in range(3, VOTE_RMAX, 2):
+        for sgn in (1, -1):
+            px = np.rint(xs + sgn * r * ux).astype(int)
+            py = np.rint(ys + sgn * r * uy).astype(int)
+            ok = (px >= 0) & (px < wd) & (py >= 0) & (py < h)
+            np.add.at(acc, (py[ok], px[ok]), w[ok])
+    acc = ndimage.gaussian_filter(acc, VOTE_BLUR)
+    return np.where(inside, acc, 0.0) if inside is not None else acc
+
+
 def contact_centre(before, after, factor=DOWNSAMPLE, blur=BLUR_PX, min_strength=MIN_STRENGTH,
                    disc=None, polarity=None, inner=0.85):
-    """Centre of the imprint: where the pattern of after - before is BUSIEST (densest fringes).
-    On the printer a touch leaves a ring, or a star of four lobes (stress in the gel) whose bright
-    lobes reach millimetres away; the fringe lines of either crowd together where the tip presses.
-    So: the fine structure (|Laplacian| of the lightly smoothed difference), averaged over
-    BUSY_SIGMA, and the centre of its part above PATTERN_LEVEL of the maximum. The contrast check
-    (no imprint -> AutoCalError) uses the plain difference.
+    """Centre of the imprint: the centre of the rings (or star) in after - before, found by letting
+    its edges vote (radial_votes), the centre of the part of the votes above PATTERN_LEVEL of their
+    maximum. The contrast check (no imprint -> AutoCalError) uses the plain difference.
     disc: only look inside the sensor's window (inner x its radius: the rim and the corners are no
     imprint). polarity is accepted for compatibility; a star has both signs, so both count.
     Raises AutoCalError when there is no clear imprint."""
@@ -123,11 +153,8 @@ def contact_centre(before, after, factor=DOWNSAMPLE, blur=BLUR_PX, min_strength=
     if strength < min_strength:
         raise AutoCalError(f"No imprint of the cone in the photos (contrast {strength:.1f}, need "
                            f"{min_strength:g}): did the sensor touch it, and is the light on?")
-    busy = ndimage.gaussian_filter(np.abs(ndimage.laplace(ndimage.gaussian_filter(a - b, FRINGE_BLUR))),
-                                   BUSY_SIGMA)
-    if disc is not None:
-        busy = np.where(inside, busy, 0.0)
-    w = np.clip(busy - PATTERN_LEVEL * busy.max(), 0, None)
+    votes = radial_votes(a - b, inside if disc is not None else None)
+    w = np.clip(votes - PATTERN_LEVEL * votes.max(), 0, None)
     cy, cx = ndimage.center_of_mass(w)
     py, px = np.unravel_index(int(np.argmax(d)), d.shape)
     sign = 1.0 if signed[py, px] >= 0 else -1.0
@@ -151,6 +178,37 @@ def jacobian(c0, cx, cy, dx_mm, dy_mm):
         raise AutoCalError("The camera did not see the imprint move when the head moved 1 mm: "
                            "cannot work out the camera scale")
     return j
+
+
+SCALE_RANGE = (40.0, 1500.0)   # px per mm of head move a real camera gives (printer: ~170)
+SCALE_RATIO = 1.5              # X and Y columns of J differ at most this much in length...
+SCALE_COS = 0.4                # ...and stand roughly square (|cos| of the angle between them)
+
+
+def scale_problem(j):
+    """Why J cannot be the camera's real scale, or None. The camera sees X and Y head moves about
+    equally long and about square to each other; a misread imprint on one of the scale touches
+    gave columns 500 px/mm long and nearly parallel, and the head was sent 73 mm away."""
+    j = np.asarray(j, float)
+    if j.shape != (2, 2) or not np.isfinite(j).all():
+        return "the camera scale is not a 2 x 2 matrix of numbers"
+    a, b = np.linalg.norm(j[:, 0]), np.linalg.norm(j[:, 1])
+    lo, hi = SCALE_RANGE
+    if not (lo <= a <= hi and lo <= b <= hi):
+        return f"the camera scale ({a:.0f} and {b:.0f} px/mm) is outside {lo:g}-{hi:g} px/mm"
+    if max(a, b) / min(a, b) > SCALE_RATIO:
+        return f"a head move in X and in Y show up {a:.0f} and {b:.0f} px/mm long: one photo was misread"
+    if abs(float(j[:, 0] @ j[:, 1])) / (a * b) > SCALE_COS:
+        return "a head move in X and in Y show up in nearly the same direction: one photo was misread"
+    return None
+
+
+def search_disc(shape):
+    """Where to look for the imprint when the sensor window is not found in the photo: a disc in the
+    middle of the frame (half its height across), so a light change at the frame edge is not taken
+    for the imprint."""
+    h, w = shape[:2]
+    return Disc((w - 1) / 2.0, (h - 1) / 2.0, 0.5 * min(h, w))
 
 
 def correction_mm(j, contact_px, centre_px):

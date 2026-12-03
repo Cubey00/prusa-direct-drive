@@ -1,0 +1,15 @@
+{
+  "fixture_id": "sems mount",
+  "camera_serial": "4110097721",
+  "reference_z_mm": 62.0,
+  "reference_wd_mm": 29.7,
+  "check_z_mm": 42.0,
+  "check_wd_mm": 9.8,
+  "uncertainty_mm": 2.0,
+  "lens_reference_plane": "Front face of the lens barrel",
+  "patterned_surface_notes": "",
+  "method": "Caliper depth gauge",
+  "operator": "Stef",
+  "measured_at": "2026-12-02T13:38:50.760064+00:00",
+  "calibration_id": "wd-289d4d4d6fb34269849b4a8dbb4ccdb4"
+}

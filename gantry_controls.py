@@ -508,7 +508,9 @@ def emergency_drop(gauge, release_g=50.0, window=16, max_drop=30.0):
     The cap matters when the force stays high anyway (load cell drift, a stuck reading): the bed
     must not run all the way to the bottom then."""
     motionstop()
-    z0 = gauge.pos.get("z")
+    live = getattr(gauge, "live_pos", None)
+    zpos = (lambda: live("z")) if live is not None else (lambda: gauge.pos.get("z"))   # stale = None
+    z0 = zpos()
     drop = max_drop if z0 is None else max(0.0, min(max_drop, Z_MAX - z0))
     if drop <= 0:
         return 0.0
@@ -519,7 +521,7 @@ def emergency_drop(gauge, release_g=50.0, window=16, max_drop=30.0):
             _send_nowait(f"G1 Z{drop:.2f} F{DROP_FEED}")
             t_end = time.monotonic() + drop / (DROP_FEED / 60.0) + 2.0
             while abs(gauge.force_g(window) or 0) >= release_g:
-                z = gauge.pos.get("z")
+                z = zpos()
                 if (_stop.is_set() or time.monotonic() > t_end
                         or (z is not None and z0 is not None and z >= z0 + drop - 0.05)):
                     break       # a user stop is waiting for the lock, or the drop is done

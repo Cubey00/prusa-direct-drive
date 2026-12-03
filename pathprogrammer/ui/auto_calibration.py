@@ -47,6 +47,9 @@ MAX_TOUCHES = 6           # touches per cone (scale touches not counted); then t
 DAMP = 0.85               # move this part of the computed correction: no overshoot, no swinging
 SCALE_STEP_MM = 2.0       # head shift for measuring the camera scale (1 mm: the ~0.5 mm noise of the
                           # imprint centre gave scales 50 % apart between runs)
+MAX_STEP_MM = 3.0         # one correction move is at most this long (a longer one: a misread photo)
+SEARCH_MM = 8.0           # the cone lies within this of where it was expected (saved or predicted);
+SEARCH_GUESS_MM = 20.0    # ...or of this when only the sensor offset (a guess) predicted it
 BROYDEN_MIN_MM = 1.0      # refine the scale only from moves at least this long...
 BROYDEN_MAX_CHANGE = 0.3  # ...that change it by at most this part (else the photo was bad)
 SETTLE_MS = 400           # bed standing still before a photo
@@ -88,12 +91,21 @@ class AutoCalibration(QObject):
         self.results = {}                 # cone -> dict(x, y, z, touches, reached)
         self.j = None                     # pixels per mm of head movement (2x2)
         self.j0 = None                    # ...as measured on the first cone (J is refined later)
+        self.scale_tries = 0
+        saved_j = self.settings.camera.px_per_mm_head
+        if saved_j and autocal.scale_problem(saved_j) is None:
+            # the scale of the last good run: no scale touches, and nothing to misread there
+            self.j, self.j0 = np.array(saved_j, float), np.array(saved_j, float)
+            self.log_scale = "saved"
+        else:
+            self.log_scale = "measured"
         self.disc = None                  # the sensor window in the photos (its centre = the target)
         self.centre = None
         self.polarity = None              # does an imprint brighten (+1) or darken (-1) the image
         start = datetime.now()
         self.folder = Path(m.photo.folder()) / f"autocal_{start:%Y-%m-%d_%H-%M-%S}"
-        self.log = {"start": start.isoformat(timespec="seconds"), "cones": cones, "touches": []}
+        self.log = {"start": start.isoformat(timespec="seconds"), "cones": cones, "touches": [],
+                    "camera_scale": self.log_scale}
         self.first_goto = True
         self.phase = "start"
         self.wait_hello = False
@@ -135,6 +147,7 @@ class AutoCalibration(QObject):
         """(x, y, contact z) where the sensor should meet this cone's tip: the saved position, else
         from a cone measured in this run plus the distance between the two on the plate, else from
         the sensor offset (a guess until it has been measured)."""
+        self.search_mm = SEARCH_MM
         pos = self.settings.calibration.cone_position(name)
         if pos:
             return pos
@@ -146,6 +159,7 @@ class AutoCalibration(QObject):
             return pred
         f = self.fids[name]
         ox, oy, oz = self.settings.sensor.offset
+        self.search_mm = SEARCH_GUESS_MM
         return f["x"] - ox, f["y"] - oy, f["z"] - oz
 
     def _reachable(self, x, y):
@@ -161,6 +175,7 @@ class AutoCalibration(QObject):
             return self._finish()
         self.cone = self.queue.pop(0)
         x, y, z = self._expected(self.cone)
+        self.expect = (x, y)              # the cone must be found within self.search_mm of this
         self.target = self._clamp(x, y)
         self.contact_z = z
         self.touches = 0
@@ -256,6 +271,8 @@ class AutoCalibration(QObject):
                     self.centre = autocal.image_centre(np.asarray(frame).shape)
                 self.log["sensor_disc_px"] = (None if self.disc is None else
                                               [round(self.disc.x, 1), round(self.disc.y, 1), round(self.disc.r, 1)])
+                if self.disc is None:            # look in the middle, not at the frame edges
+                    self.disc = autocal.search_disc(np.asarray(frame).shape)
                 self.log["target_px"] = [round(self.centre[0], 1), round(self.centre[1], 1)]
                 try:                                 # a record of what the camera saw first
                     self.folder.mkdir(parents=True, exist_ok=True)
@@ -312,12 +329,17 @@ class AutoCalibration(QObject):
             entry["scale_reset"] = True
         self.prev_err = err
         entry["correction_mm"] = [round(dx, 4), round(dy, 4)]
+        if not self._plausible(self.at[0] + dx, self.at[1] + dy):
+            entry["rejected"] = "too far from where the cone was expected"
+            self.j = self.j0.copy() if self.j0 is not None else self.j
+            return self._retry_or_stop(f"the photo put cone {self.cone[1]} {self._far(dx, dy):.1f} mm from "
+                                       f"where it was expected (more than {self.search_mm:g} mm)")
         if self.best is None or err < self.best[0]:
             self.best = (err, self.at[0] + dx, self.at[1] + dy)
         if err < TOL_MM:
             # close enough to stop touching; the photo still says exactly where the centre is
             return self._cone_done(self.at[0] + dx, self.at[1] + dy, reached=True)
-        nx, ny = self._clamp(self.at[0] + DAMP * dx, self.at[1] + DAMP * dy)
+        nx, ny = self._step_to(dx, dy)
         if not self._reachable(self.at[0] + dx, self.at[1] + dy) and (
                 self.touches >= 3 or np.hypot(nx - self.at[0], ny - self.at[1]) < 0.1):
             # the head can't go there (spacer blocks): the photo gives the centre all the same
@@ -347,9 +369,21 @@ class AutoCalibration(QObject):
             self._say("Automatic calibration: measuring the camera scale (touch 1 mm further in Y)...", "busy")
             return self._goto((self.origin[0], self.origin[1] + self.sy), travel=False, hover=RETOUCH_HOVER_MM)
         try:
-            self.j = autocal.jacobian(self.c0, self.cx, (c.x, c.y), self.sx, self.sy)
+            j = autocal.jacobian(self.c0, self.cx, (c.x, c.y), self.sx, self.sy)
+            problem = autocal.scale_problem(j)
         except autocal.AutoCalError as e:
-            return self._end(False, f"Automatic calibration stopped: {e}", "error")
+            j, problem = None, str(e)
+        self.log.setdefault("camera_scale_tries", []).append(None if j is None else j.round(3).tolist())
+        if problem:
+            self.scale_tries += 1
+            if self.scale_tries < 2:             # once more, from the start position
+                self.scale = 0
+                self._say(f"Automatic calibration: {problem}; measuring the camera scale again...", "busy")
+                return self._goto(self.origin, travel=False, hover=RETOUCH_HOVER_MM)
+            return self._end(False, f"Automatic calibration stopped: {problem} (twice). Is the light on, and "
+                                    "does the sensor really touch the cone? See the photos in "
+                                    f"{self.folder}.", "error")
+        self.j = j
         self.scale = None
         self.j0 = self.j.copy()                  # the measured scale, to fall back on
         self.log["camera_px_per_mm_first"] = self.j.round(3).tolist()
@@ -358,11 +392,54 @@ class AutoCalibration(QObject):
         self.prev = (self.at, (c.x, c.y))
         dx, dy = autocal.correction_mm(self.j, (c.x, c.y), centre)
         self.prev_err = float(np.hypot(dx, dy))
+        if not self._plausible(self.at[0] + dx, self.at[1] + dy):
+            self.best = None
+            return self._end(False, f"Automatic calibration stopped: the photos put cone {self.cone[1]} "
+                                    f"{self._far(dx, dy):.1f} mm from where it was expected (more than "
+                                    f"{self.search_mm:g} mm). Is the plate where the calibration says? See "
+                                    f"{self.folder}.", "error")
         self.best = (self.prev_err, self.at[0] + dx, self.at[1] + dy)
         if np.hypot(dx, dy) < TOL_MM:
             return self._cone_done(self.at[0] + dx, self.at[1] + dy, reached=True)
-        nx, ny = self._clamp(self.at[0] + DAMP * dx, self.at[1] + DAMP * dy)
+        nx, ny = self._step_to(dx, dy)
         self._goto((nx, ny), travel=False, hover=RETOUCH_HOVER_MM)
+
+    # ---------------- staying near the cone ----------------
+    def _far(self, dx, dy):
+        return float(np.hypot(self.at[0] + dx - self.expect[0], self.at[1] + dy - self.expect[1]))
+
+    def _plausible(self, x, y):
+        """A cone centre is believable only near where the cone was expected: the saved or predicted
+        position is good to a few mm, a misread photo is not."""
+        return np.hypot(x - self.expect[0], y - self.expect[1]) <= self.search_mm
+
+    def _step_to(self, dx, dy):
+        """The next head position: DAMP of the correction, at most MAX_STEP_MM, never further than the
+        search radius from the expected position, inside the travel."""
+        step = np.array([DAMP * dx, DAMP * dy])
+        n = float(np.hypot(*step))
+        if n > MAX_STEP_MM:
+            step *= MAX_STEP_MM / n
+        p = np.array(self.at, float) + step
+        off = p - np.array(self.expect, float)
+        d = float(np.hypot(*off))
+        if d > self.search_mm:
+            p = np.array(self.expect, float) + off * (self.search_mm / d)
+        return self._clamp(float(p[0]), float(p[1]))
+
+    def _retry_or_stop(self, why):
+        """A touch whose photo cannot be right: try again (another touch from the best place so far,
+        else the expected one), until the touches run out."""
+        if self.touches >= MAX_TOUCHES:
+            if self.best is not None and self.best[0] < ACCEPT_MM:
+                return self._cone_done(self.best[1], self.best[2], reached=True, approx=self.best[0])
+            return self._end(False, f"Automatic calibration stopped: {why}. See the photos in {self.folder}.",
+                             "error")
+        self.prev = None                        # no scale learning across a rejected photo
+        self.prev_err = None
+        back = self._clamp(*(self.best[1:] if self.best is not None else self.expect))
+        self._say(f"Automatic calibration, cone {self.cone[1]}: {why}; touching again...", "busy")
+        self._goto(back, travel=False, hover=RETOUCH_HOVER_MM)
 
     def _cone_done(self, x, y, reached, approx=None):
         self.results[self.cone] = {"x": round(x, 3), "y": round(y, 3), "z": round(self.contact_z, 3),

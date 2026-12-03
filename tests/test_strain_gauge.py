@@ -52,3 +52,16 @@ def test_position_lines():
     g = StrainGauge()
     g._parse("pos_z v=21.939999 1234")
     assert g.pos["z"] == 21.939999
+
+
+def test_a_position_that_stopped_updating_is_not_live(monkeypatch):
+    """After a print pos_z once stopped coming while the load cell went on: a stale Z must not count."""
+    import strain_gauge
+    now = [100.0]
+    monkeypatch.setattr(strain_gauge.time, "monotonic", lambda: now[0])
+    g = StrainGauge()
+    assert g.live_pos("z") is None
+    g._parse("pos_z v=224.39 1")
+    assert g.live_pos("z") == 224.39
+    now[0] += strain_gauge.POS_MAX_AGE + 0.5
+    assert g.live_pos("z") is None and g.pos["z"] == 224.39

@@ -17,6 +17,7 @@ from gantry_controls import (MotionController, force_guard, home, motionstop, _s
                              disconnect, move_absolute, _quickstop as quickstop, _lock as gantry_lock,
                              home_xy, send_gcode, read_position, bed_up_refusal, busy_text, XY_HOLD_S)
 import dock
+import machine_settings
 from machine_settings import SETTINGS
 from strain_gauge import StrainGauge
 
@@ -303,7 +304,7 @@ class App:
         if kind == "home":
             self.link_home(msg)
             return
-        if kind in ("dock_pickup", "dock_park"):
+        if kind in ("dock_pickup", "dock_park", "dock_home"):
             self.link_dock(kind)
             return
         if kind == "request_position":
@@ -326,7 +327,7 @@ class App:
             self.progress_label.config(text=text)
             self.link.send_goto_done(label, False, text)
             return
-        if self.gauge.pos.get("z") is None:
+        if self.gauge.live_pos("z") is None:
             self.progress_label.config(text="Note: no live position from the printer yet (metrics); moving anyway.")
         feed = self.get_speed() or 1200.0         # mm/min (get_speed converts the mm/s field)
         self.motion.halt()
@@ -396,18 +397,22 @@ class App:
                 gantry_lock.release()      # held since _wait_for_printer
         threading.Thread(target=work, daemon=True).start()
 
-    DOCK_LABELS = {"dock_pickup": "sensor pickup", "dock_park": "park head"}
+    DOCK_LABELS = {"dock_pickup": "sensor pickup", "dock_park": "park head", "dock_home": "home all"}
 
     def link_dock(self, kind):
         """Pick up sensor head (dock_pickup) / park the head right of the holder before a print
         (dock_park); the route is planned in dock.py. No homing: the head is still homed from the
         print (or from this session). Answered with goto_done (label DOCK_LABELS[kind])."""
         label = self.DOCK_LABELS[kind]
+        try:      # read again: the holder X can be changed in the path programmer while this runs
+            dock_cfg = machine_settings.load().dock
+        except machine_settings.SettingsError:
+            dock_cfg = SETTINGS.dock
         self.motion.halt()
         self.progress_label.config(text=f"{label.capitalize()} ...")
 
         def move(x=None, y=None, z=None, speed=None):
-            feed = (speed or SETTINGS.dock.fast_speed) * 60.0
+            feed = (speed or dock_cfg.fast_speed) * 60.0
             move_absolute(x=x, y=y, z=z, XYfeed=feed)
 
         def work():
@@ -417,16 +422,22 @@ class App:
             try:
                 try:
                     here = read_position()
-                    if kind == "dock_pickup":
+                    if kind == "dock_home":
+                        # the sensor is in its holder (home() refuses otherwise) and the head right
+                        # of it: the path programmer parked it there or the user confirmed it
+                        home()                         # G28: Y towards the door, X, then Z
+                        send_gcode(f"M84 S{XY_HOLD_S}")   # keep X/Y homed for the pickup
+                        text = "All axes homed."
+                    elif kind == "dock_pickup":
                         if dock.sensor_on_head():
                             raise ValueError("The sensor is already on the head (according to the app).")
-                        plan = dock.pickup_plan(SETTINGS.dock, here)
+                        plan = dock.pickup_plan(dock_cfg, here)
                         dock.run(plan, move)
                         dock.set_sensor_on_head(True, "picked up from the holder")
                         text = "The sensor head is picked up."
                     else:
-                        dock.run(dock.park_plan(SETTINGS.dock, here), move)
-                        x, y = SETTINGS.dock.park
+                        dock.run(dock.park_plan(dock_cfg, here), move)
+                        x, y = dock_cfg.park
                         text = f"Head parked at X{x:g} Y{y:g}, clear of the sensor holder."
                     ok = True
                 except Exception as e:
@@ -591,11 +602,12 @@ class App:
         def work():
             ok = False
             try:
-                # actual position from the metrics stream (what the "Current" label shows);
-                # M114 only reports the commanded position, which equals it once the head stands still
-                p = self.gauge.pos
-                if None not in (p["x"], p["y"], p["z"]):
-                    x, y, z = p["x"], p["y"], p["z"]
+                # actual position from the metrics stream (what the "Current" label shows), if it is
+                # fresh (it once stopped updating after a print); M114 only reports the commanded
+                # position, which equals it once the head stands still
+                p = [self.gauge.live_pos(k) for k in "xyz"]
+                if None not in p:
+                    x, y, z = p
                 elif self.motion.pending == 0:
                     x, y, z = self.motion.read_position()
                 else:

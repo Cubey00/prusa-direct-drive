@@ -125,8 +125,11 @@ On the first tab:
 
 1. In **Print plates**, choose the **filament** that is loaded in the printer. The printer refuses
    G-code made for another filament type.
-2. Click **Dataset...** and choose a folder with `.stl` / `.3mf` parts (STL in mm), or
-   **Test set** (30 shapes) or **Mini test set** (a 5 mm square and a 5 mm dome).
+2. Click **Dataset...** and choose **Whole folder...** (every `.stl` / `.3mf` part in a folder, STL in
+   mm) or **Single files...** (pick one or more part files; Ctrl/Shift-click for several), or use
+   **Test set** (30 shapes) or **Mini test set** (a 5 mm square and a 5 mm dome). A folder goes to
+   `plates/<folder name>/`, one file to `plates/<file name>/`, several files to
+   `plates/<their folder>_selection/` (a new selection from that folder replaces the previous one).
 3. The program checks every part and lays them out on plates:
    - a fixed raster of **8 × 5 = 40 cells** of 20 mm per plate, filled row by row from the front left;
    - three **cones F1 (front left), F2 (front right), F3 (back left)** on every plate, used to find
@@ -227,6 +230,12 @@ hour, it asks first whether nobody moved the head. The sensor goes back into the
 hand**; the next print question (or HOME AXES) asks you to confirm that. Values: `[dock]` in
 `machine_settings.toml`.
 
+Moved the holder along the front? Click **Holder X...** next to the pickup button and enter the
+head X of the middle of the holder (only X changes; Y and Z stay). It is saved in
+`[dock] pickup` and used by the next pickup, also by a calibrator that is already running. The
+value must lie in `[dock] keepout_x` (the X range in front of the holder); for a holder further
+right, widen that range in `machine_settings.toml` first.
+
 #### Print and measure (everything in one go)
 
 **Print and measure** (Printer box, next to Print this plate) does four buttons in a row by
@@ -242,6 +251,19 @@ the plate to be printed is the open plate, the camera is connected, the cones ar
 at least one part is in reach; otherwise nothing is printed. While it runs the button reads
 **Cancel print and measure**: that stops the automatic steps (a running print goes on; STOP in
 Measure stops the sensor). Keep the app open and the laptop awake for the whole run.
+
+#### Home and measure (a plate that is already on the bed)
+
+**Home and measure** (Printer box, under Print and measure) is Print and measure without the
+print, for a plate that was printed earlier and is still on the bed. Open that plate first (select
+it in Print plates). The app asks you to confirm that the **sensor hangs in its holder** (not on
+the head). Then it homes all axes safely: the printer homes Y towards the door first, at whatever X
+the head is, so the head must be right of the holder. When this session knows where the head is,
+it first drives there itself (`[dock] park`); otherwise the question asks you to check it (push
+the head right by hand if the motors are off). After homing it picks up the sensor, runs
+**Calibrate** on the three cones and the whole measuring procedure, with a phone notification at
+the end, just like Print and measure. Pressed again (**Cancel home and measure**) it stops the
+automatic steps.
 
 Phone notifications use [ntfy](https://ntfy.sh) (free, no account). Set it up once per laptop:
 

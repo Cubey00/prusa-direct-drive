@@ -12,10 +12,11 @@ from PySide6.QtCore import QObject, QPointF, QRectF, QSettings, Qt, QThread, QUr
 from PySide6.QtGui import QColor, QDesktopServices, QPainter, QPen
 from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFileDialog,
                                QFormLayout, QGridLayout, QHBoxLayout, QGroupBox, QLabel, QLineEdit,
-                               QListWidget, QListWidgetItem, QMessageBox, QPlainTextEdit, QPushButton,
+                               QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
                                QSpinBox, QToolTip, QWidget)
 
 from slicing import mnist3d, pipeline
+from slicing.plate import dataset_name
 from slicing import config as slicing_config
 from slicing.config import PROJECT_DIR
 from slicing.filaments import Bundle, FilamentError, printer_suffix
@@ -65,7 +66,9 @@ class PlateWorker(QObject):
         """make_testset: None for a user's dataset, else a function that writes the parts into it.
         filament: PrusaSlicer filament preset to slice with (None = the profile's own)."""
         super().__init__()
-        self.dataset, self.out_dir, self.make_testset = Path(dataset), Path(out_dir), make_testset
+        # a dataset folder, or a list of single model files
+        self.dataset = [Path(f) for f in dataset] if isinstance(dataset, (list, tuple)) else Path(dataset)
+        self.out_dir, self.make_testset = Path(out_dir), make_testset
         self.filament = filament
         self.mnist_options = mnist_options
         self.mnist_setup = mnist_setup
@@ -289,7 +292,12 @@ class PlatesPanel(QGroupBox):
         self.result = None
 
         self.dataset_btn = QPushButton("Dataset...")
-        self.dataset_btn.setToolTip("Folder of .3mf and .stl parts: lay them out on plates and slice them")
+        self.dataset_btn.setToolTip("A folder of .3mf and .stl parts, or single part files: lay them out on "
+                                    "plates and slice them")
+        dataset_menu = QMenu(self.dataset_btn)
+        self.folder_action = dataset_menu.addAction("Whole folder...", self.import_dataset_dialog)
+        self.files_action = dataset_menu.addAction("Single files...", self.import_files_dialog)
+        self.dataset_btn.setMenu(dataset_menu)
         self.mnist_btn = QPushButton("MNIST 3D…")
         self.testset_btn = QPushButton("Test set")
         self.testset_btn.setToolTip(f"Write the 30 simple test parts to {TESTSET_DIR.name}/, "
@@ -346,7 +354,6 @@ class PlatesPanel(QGroupBox):
         g.addWidget(self.log_box, 6, 0, 1, 2)
         self.status.setStyleSheet("font-weight: normal;")
 
-        self.dataset_btn.clicked.connect(self.import_dataset_dialog)
         self.mnist_btn.clicked.connect(self.import_mnist_dialog)
         self.testset_btn.clicked.connect(self.import_testset)
         self.mini_btn.clicked.connect(self.import_mini_testset)
@@ -361,6 +368,14 @@ class PlatesPanel(QGroupBox):
         if folder:
             self.settings.setValue("dataset_folder", folder)
             self.import_dataset(folder)
+
+    def import_files_dialog(self):
+        start = self.settings.value("dataset_folder", str(PROJECT_DIR))
+        files, _ = QFileDialog.getOpenFileNames(self, "Select parts (.3mf / .stl files)", start,
+                                                "Parts (*.3mf *.stl *.3MF *.STL);;All files (*)")
+        if files:
+            self.settings.setValue("dataset_folder", str(Path(files[0]).parent))
+            self.import_files(files)
 
     def import_mnist_dialog(self):
         try:
@@ -392,6 +407,15 @@ class PlatesPanel(QGroupBox):
         folder = Path(folder)
         return self._start(folder, PLATES_DIR / folder.name)
 
+    def import_files(self, files):
+        """Single part files instead of a whole folder. One file: plates/<its name>; more:
+        plates/<their folder>_selection (a new selection from that folder replaces the old one)."""
+        files = [Path(f) for f in files]
+        if not files:
+            return False
+        name = files[0].stem if len(files) == 1 else f"{files[0].parent.name}_selection"
+        return self._start(files, PLATES_DIR / name)
+
     def import_testset(self):
         return self._start(TESTSET_DIR, PLATES_DIR / TESTSET_DIR.name, make_testset=write_testset)
 
@@ -407,7 +431,7 @@ class PlatesPanel(QGroupBox):
         self.preview.set_manifest(None)
         self.result = None
         self.view3d_btn.setEnabled(False)
-        self.status.setText("Setting up and importing MNIST 3D…" if mnist_setup else f"Importing {dataset.name} ...")
+        self.status.setText("Setting up and importing MNIST 3D…" if mnist_setup else f"Importing {dataset_name(dataset)} ...")
         self._set_busy(True)
         self.thread = QThread(self)
         self.worker = PlateWorker(dataset, out_dir, make_testset, self.filament.currentData(), mnist_options,

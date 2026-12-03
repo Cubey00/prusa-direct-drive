@@ -130,9 +130,9 @@ measured = false
 # pixels per mm of head move [[du/dx, du/dy], [dv/dx, dv/dy]] (u right, v down in the image), and
 # when / where (its autocal folder) it was measured. Every Measure run copies it, as rotation,
 # mirroring and scale, into procedure.json ("camera_orientation"). [] = not measured yet.
-px_per_mm_head = []
-orientation_measured_at = ""
-orientation_source = ""
+px_per_mm_head = [[225.522, 42.730], [10.149, -193.073]]
+orientation_measured_at = "2026-12-03T12:33:03"
+orientation_source = "C:\\Users\\Semal\\Desktop\\TU Delft\\BEP\\prusa-direct-drive\\photos\\autocal_2026-12-03_12-33-03"
 
 [forces]
 contact_g = 5.0                    # |force| that counts as contact
@@ -166,9 +166,9 @@ residual_tol = 0.5                 # mm: warn if a point is further than this of
 # Z moved 17.175 mm down for the lower sensor head (contact at Z 50 instead of 67.175). X/Y moved
 # with the cones (inset 10 -> 15: F1 +5/+5, F2 -5/+5 mm); only a first guess for plates printed
 # after that change: the next calibration measures them.
-cone_F1 = [3.981, 109.316, 50.0]
-cone_F2 = [171.959, 109.863, 50.25]
-cone_F3 = []
+cone_F1 = [0.604, 107.020, 52.515]
+cone_F2 = [168.318, 108.086, 53.370]
+cone_F3 = [-0.114, 200.387, 52.287]
 
 [focusfield]
 # Deliberately disabled. Measure the optical fixture independently before enabling.
@@ -191,7 +191,7 @@ motion_safety_verified = false
 camera_pipeline_verified = false
 verified_pixel_format = ""        # native format verified for this camera and pipeline, e.g. "Mono16"
 frame_timing_verified = false
-wd_reference_record = "C:\\Users\\Semal\\Delft University of Technology\\Johannes Cnossen - BEP\\wd_reference.json"
+wd_reference_record = "calibration_records/wd_reference_2026-12-02.json"   # relative: inside this folder
 sfr_reference_verified = false
 sfr_validation_id = ""
 # Nominal lens for the Focus-Field visible field (chart size) until a lens.json is loaded.

@@ -247,3 +247,49 @@ def test_last_plates_come_back_and_open_by_themselves(qtbot, tmp_path):
     assert w.model is not None and w.model_path == tmp_path / "out" / "plate_01.3mf"
     assert all(w.left.cal_points().face[p] is not None for p in ("F1", "F2", "F3"))
     w.server.close()
+
+
+def test_dataset_files_takes_a_selection_of_single_files(tmp_path):
+    from slicing.plate import dataset_files, dataset_name
+
+    for name in ("b.stl", "a.3MF", "notes.txt"):
+        (tmp_path / name).write_bytes(b"")
+    picked = [tmp_path / "b.stl", tmp_path / "notes.txt", tmp_path / "a.3MF"]
+    assert [f.name for f in dataset_files(picked)] == ["a.3MF", "b.stl"]
+    assert [f.name for f in dataset_files(tmp_path / "b.stl")] == ["b.stl"]
+    assert dataset_name(picked) == "3 files" and dataset_name([tmp_path / "b.stl"]) == "b.stl"
+
+
+def test_pipeline_lays_out_only_the_selected_files(tmp_path):
+    src = tmp_path / "set"
+    src.mkdir()
+    for i in range(5):
+        trimesh.creation.box((3, 3, 2)).export(src / f"{i}.3mf")
+    picked = [src / "1.3mf", src / "3.3mf"]
+    s = pipeline.run(picked, tmp_path / "out", do_slice=False, on_status=lambda m: None)
+    assert sorted(p["id"] for m in s["manifests"] for p in m["parts"]) == ["1", "3"]
+    assert s["dataset"] == [str(f) for f in picked]
+
+
+def test_import_single_files_goes_to_its_own_plates_folder(panel, qtbot, tmp_path):
+    src = tmp_path / "parts"
+    src.mkdir()
+    for i in range(3):
+        trimesh.creation.box((3, 3, 2)).export(src / f"p{i}.stl")
+    assert [a.text() for a in panel.dataset_btn.menu().actions()] == ["Whole folder...", "Single files..."]
+    assert panel.import_files([src / "p0.stl", src / "p2.stl"])
+    qtbot.waitUntil(lambda: panel.result is not None, timeout=30000)
+    assert sorted(p["id"] for m in panel.result["manifests"] for p in m["parts"]) == ["p0", "p2"]
+    assert (tmp_path / "plates" / "parts_selection" / "plate_01.json").exists()
+    assert panel.import_files([src / "p1.stl"])
+    qtbot.waitUntil(lambda: panel.result is not None and "p1" in str(panel.result["dataset"]), timeout=30000)
+    assert (tmp_path / "plates" / "p1" / "plate_01.json").exists()
+
+
+def test_import_files_without_models_reports_failure(panel, qtbot, tmp_path, monkeypatch):
+    shown = []
+    monkeypatch.setattr(plates_panel.QMessageBox, "warning", lambda *a: shown.append(a[2]))
+    (tmp_path / "x.txt").write_text("no part")
+    panel.import_files([tmp_path / "x.txt"])
+    qtbot.waitUntil(lambda: bool(shown), timeout=10000)
+    assert "No .3mf or .stl files selected" in shown[0]

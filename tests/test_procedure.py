@@ -73,7 +73,10 @@ def do_steps(w, qtbot, n, first_photo, z0=93.2, steps_before=0):
 
 
 def test_whole_procedure_measures_every_part_into_one_folder(run, qtbot):
+    import machine_settings
     w = run
+    # the copied settings carry the printer's saved camera scale; this run has none
+    machine_settings.save_values("camera", {"px_per_mm_head": []})
     start(w, steps=2)
     # point 1
     reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
