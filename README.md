@@ -360,6 +360,7 @@ The **Measure** box (right column):
 |---|---|
 | **Do whole measuring procedure** | Everything automatically, for **every part on the plate** (see below). |
 | Max force / Down per step / Steps | Settings of the procedure (default 300 g, max 1000 g; 0.1 mm; 10 steps). |
+| Material / Specimen / Sensor / Notes | Free text: what is measured, with which sensor assembly. Saved in every run's `run_manifest.json`; an empty field is recorded as unknown. |
 | Hover height / Fast approach / Slow last part / Slow speed | How the sensor approaches a part (default 3 mm above the top, 2 mm/s, last 1.5 mm at 0.1 mm/s). Less hover height = faster. |
 | **Hover N mm above point 1** | Drive (at a safe height) to the first part and stop just above it. |
 | **Go to next point** | Up to the safe height, to the next part, just above it. |
@@ -384,6 +385,23 @@ Each run gets **one folder**: `photos/<date_start time>/` (e.g. `photos/2026-11-
 - the photos, named `photo_<object>_d<indentation>mm_F<force>g_<date>_<time>.tif` (or ending
   in `_raw.fits` when raw capture is selected);
 - `measurements.csv`: file, time, object, indentation (mm), force (g) per photo;
+- `run_manifest.json`: a snapshot of everything needed to interpret the run later, written once
+  **before the head moves** (if it can't be written, the procedure does not start). Top level:
+  `schema_version` (now 1), `kind`, `run` (id = folder name, local and UTC start), `software`
+  (git `commit`, `branch`, `dirty`), `firmware` (`version`), `calibration` (`load_cell`: the whole
+  `calibration.json` with its scale and sha256; `machine_settings`: the effective `[calibration]`,
+  `[sensor]`, `[camera]`, `[forces]`, `[work_area]` and `[fiducials]` sections and the file's
+  sha256; `source` of the cone positions; `camera_orientation`), `acquisition` (exposure, gain,
+  capture format TIFF or raw FITS, LED ring selected and last applied colour/brightness, photo settle
+  time), `sensor` (`material_id`, `specimen_id`, `sensor_id`, `notes` from the Measure box, and the
+  active Focus-Field sensor `profile`), `plate` (3MF and `plate_NN.json` paths with sha256; the
+  manifest is copied into the run folder as `plate_NN.json`), `procedure` (force, step, hover and
+  speed settings) and `unknown`: the list of every field that is null because it is not known
+  (e.g. the firmware version, which the app does not ask the printer for, the camera model and
+  serial, an LED setting not applied since the app started, empty Material / Specimen / Sensor
+  fields, git when it is not installed). Nothing is ever guessed, and no passwords, API keys or
+  ntfy topic are written (`[prusalink]` is left out);
+- `plate_NN.json`: a copy of the plate manifest the run measured;
 - `procedure.json`: the settings, the result per part, and per photo the file, time, point,
   object, step, indentation, force, head X/Y/Z, contact Z and the part's bed position. It is
   rewritten after every photo, so it is complete even when a run stops halfway.
@@ -391,7 +409,8 @@ Each run gets **one folder**: `photos/<date_start time>/` (e.g. `photos/2026-11-
   `rotation_deg` (counter-clockwise on screen; 0 = bed +X to the right and +Y up, seen from
   above), `mirrored`, the directions of bed +X and +Y in the image, mm per pixel (overall and per
   bed axis), the 2×2 matrices it comes from, and `measured_at` / `source`. `"measured": false`
-  means no automatic calibration has measured it yet.
+  means no automatic calibration has measured it yet. `manifest` names the run's
+  `run_manifest.json` and its `schema_version`.
 
 **How the touch is detected**: the load cell drifts, so contact is a quick **rise** of the force
 (10 g above its level of 1–2 s earlier) that **lasts 0.2 s**; after stopping, the force is checked
@@ -497,7 +516,7 @@ should use it too; a `git pull` can bring in someone else's calibration.
 
 ### Per laptop (not in git)
 
-Remembered automatically: the PrusaLink login, the ntfy topic, filament choice, calibration mode, Measure settings,
+Remembered automatically: the PrusaLink login, the ntfy topic, filament choice, calibration mode, Measure settings (including Material / Specimen / Sensor / Notes),
 camera exposure/gain, photo / runs folders, and which boxes are folded open.
 
 ### Load cell scale
@@ -579,7 +598,7 @@ the press, so the real force stays near each target even when the current scale 
 |---|---|
 | `plates/<dataset>/` | `plate_NN.3mf`, `plate_NN.json` (positions of parts and cones), G-code, slicer logs, `summary.json`. |
 | `photos/` | Single photos (**Take photo**). |
-| `photos/<date_start time>/` | One measuring procedure: photos, `measurements.csv`, `procedure.json`. |
+| `photos/<date_start time>/` | One measuring procedure: photos, `measurements.csv`, `procedure.json`, `run_manifest.json` (provenance snapshot), a copy of `plate_NN.json`. |
 | `photos/autocal_<date_time>/` | One automatic calibration: before / after / difference images per touch, `autocal.json`. |
 | `runs/<run name>/` | Touch programs: `run_log.json`, `images.json`, images, height map. |
 | `runs/repeatability/`, repeatability CSVs | Positioning Repeatability sequences and logs. |
