@@ -152,6 +152,7 @@ class Forces:
     contact_rise_s: float
     contact_hold_s: float
     contact_verify_s: float
+    telemetry_max_age_s: float   # halt force-watched moves when the newest load cell sample is older
 
 
 @dataclass(frozen=True)
@@ -425,6 +426,8 @@ def _check(s, where):
         fail("[forces] needs 0 <= contact_hold_s <= 2")
     if not 0 <= fo.contact_verify_s <= 5:
         fail("[forces] needs 0 <= contact_verify_s <= 5")
+    if not 0.02 <= fo.telemetry_max_age_s <= 2:
+        fail("[forces] needs 0.02 <= telemetry_max_age_s <= 2 (s)")
     if s.camera.mm_per_px < 0:
         fail("[camera] mm_per_px cannot be negative")
     if s.camera.measured and s.camera.mm_per_px == 0:
@@ -492,7 +495,7 @@ def parse(data, where="settings"):
         forces=_build(Forces, data, "forces", where, contact_g=float, max_force_g=float,
                       guard_trip_g=float, guard_release_g=float, jog_stop_g=float,
                       guard_drop_mm=float, contact_rise_g=float, contact_rise_s=float,
-                      contact_hold_s=float, contact_verify_s=float),
+                      contact_hold_s=float, contact_verify_s=float, telemetry_max_age_s=float),
         calibration=_build(Calibration, data, "calibration", where, min_distance=float, scale_tol=float,
                            residual_tol=float, cone_F1="xyz_or_empty", cone_F2="xyz_or_empty",
                            cone_F3="xyz_or_empty"),

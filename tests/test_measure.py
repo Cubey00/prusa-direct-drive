@@ -147,6 +147,12 @@ def test_step_needs_a_first_touch_then_counts_the_indentation(win, plate):
     msg(win, "touch_done", ok=True, status="ok", message="", z=93.1, force_g=18.0)
     msg(win, "force", g=18.4)                                       # live force at the photo moment
     assert win._photo_tag() == {"object": part, "depth_mm": pytest.approx(0.1), "force_g": 18.4}
+    win._live_force_at -= 5.0                                       # the force stream stopped 5 s ago
+    stale = win._photo_tag()                                        # not labelled with the old 18.4 g
+    assert stale["force_g"] != stale["force_g"] and stale["force_stale"] is True    # NaN
+    assert "5.0 s old" in stale["force_note"] and "unknown" in stale["force_note"]
+    msg(win, "force", g=18.2)                                       # fresh again
+    assert win._photo_tag()["force_g"] == 18.2 and "force_stale" not in win._photo_tag()
     assert "indentation 0.100 mm" in win.measure.depth_label.text()
 
     win.measure.step_btn.click()

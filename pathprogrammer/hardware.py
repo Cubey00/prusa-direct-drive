@@ -51,7 +51,10 @@ class PrinterHardware:
             time.sleep(0.1)
         self._guard_stop = gc.force_guard(self.gauge, trip_g=config.GUARD_TRIP_G, release_g=config.GUARD_RELEASE_G,
                                           on_trip=lambda: self.on_status("FORCE LIMIT: bed dropped"),
-                                          max_drop=config.SETTINGS.forces.guard_drop_mm)
+                                          max_drop=config.SETTINGS.forces.guard_drop_mm,
+                                          on_telemetry=lambda p: self.on_status(
+                                              f"LOAD CELL DATA LOST: {p} Motion stopped." if p
+                                              else "Load cell data is back."))
 
     def position(self):
         import gantry_controls as gc

@@ -10,9 +10,13 @@ class StuckGauge:
     def __init__(self, z=100.0, force=600.0):
         self.pos = {"z": z}
         self.force = force
+        self.problem = None          # set from a test: the UDP data stopped (force_g keeps its value)
 
     def force_g(self, window=16):
         return self.force
+
+    def telemetry_problem(self, max_age_s):
+        return self.problem
 
 
 def fake_link(monkeypatch):
@@ -84,3 +88,57 @@ def test_no_second_drop_without_a_new_move(monkeypatch):
     finally:
         stop.set()
         time.sleep(0.05)
+
+
+def test_lost_telemetry_stops_all_motion_once_and_is_reported(monkeypatch):
+    sent = fake_link(monkeypatch)
+    stops, reports = [], []
+    monkeypatch.setattr(gc, "motionstop", lambda: stops.append(1))
+    gauge = StuckGauge(z=100.0, force=20.0)
+    stop = gc.force_guard(gauge, trip_g=500, release_g=50, max_drop=30.0, on_telemetry=reports.append)
+    try:
+        time.sleep(0.1)
+        assert stops == [] and reports == []
+        lost = "Load cell data lost: the last sample is 0.30 s old."
+        gauge.problem = lost
+        gauge.force = 600.0                            # the stale buffer: must not trip a drop
+        time.sleep(0.2)
+        assert stops == [1] and reports == [lost]      # once, not on every check
+        assert not any(c.startswith("G1") for c in sent)
+        gauge.force = 20.0                             # fresh data again (force first: no race)
+        gauge.problem = None
+        time.sleep(0.1)
+        assert reports == [lost, None]
+        assert stops == [1]
+    finally:
+        stop.set()
+        time.sleep(0.05)
+
+
+def test_drop_without_fresh_data_goes_on_to_the_cap(monkeypatch):
+    """A stale low force must not end the drop early: without feedback the bed drops the whole cap."""
+    sent = fake_link(monkeypatch)
+    gauge = StuckGauge(z=100.0, force=0.0)
+    gauge.problem = "Load cell data lost"
+    moves = []
+
+    def move(cmd):
+        sent.append(cmd)
+        moves.append(cmd)
+        gauge.pos["z"] += float(cmd.split()[1][1:])
+    monkeypatch.setattr(gc, "_send_nowait", move)
+    assert gc.emergency_drop(gauge, release_g=50.0, max_drop=30.0) == 30.0
+    assert moves == ["G1 Z30.00 F60000"] and gauge.pos["z"] == 130.0
+
+
+def test_a_gauge_that_cannot_tell_its_age_counts_as_lost():
+    class Old:
+        def force_g(self, n=16):
+            return 0.0
+    assert gc.telemetry_problem(Old()) is not None
+    try:
+        gc.require_fresh(Old())
+    except gc.TelemetryLost as e:
+        assert e.status == "telemetry_lost"
+    else:
+        raise AssertionError("no TelemetryLost")

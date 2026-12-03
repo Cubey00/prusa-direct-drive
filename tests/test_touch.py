@@ -55,16 +55,37 @@ class FakeAxis:
 
 
 class FakeGauge:
+    """lost_at: simulated time from which no new UDP data arrives; like the real StrainGauge,
+    force_g then keeps returning the last (plausible) value. lose_below_z: the data stops as soon
+    as the bed passes that height."""
+
     def __init__(self, axis):
         self.axis = axis
         self.pos = {"x": 0.0, "y": 0.0, "z": None}
         self.peak_true = 0.0
+        self.lost_at = None
+        self.lose_below_z = None
+        self._last = None
+
+    def _lost(self, now):
+        if self.lost_at is None and self.lose_below_z is not None and self.axis.z_at(now) <= self.lose_below_z:
+            self.lost_at = now
+        return self.lost_at is not None and now >= self.lost_at
+
+    def telemetry_problem(self, max_age_s):
+        now = self.axis.clock.monotonic()
+        if self._lost(now) and now - self.lost_at > max_age_s:
+            return f"Load cell data lost: the last sample is {now - self.lost_at:.2f} s old."
+        return None
 
     def force_g(self, n=300):
         now = self.axis.clock.monotonic()
         self.peak_true = max(self.peak_true, self.axis.true_force(now))
+        if self._lost(now) and self._last is not None:
+            return self._last                               # the old buffer: stale but plausible
         self.pos["z"] = self.axis.z_at(now - LATENCY)
-        return -self.axis.true_force(now - LATENCY)        # pressing reads negative
+        self._last = -self.axis.true_force(now - LATENCY)   # pressing reads negative
+        return self._last
 
     def can_tare(self):
         return True
@@ -390,3 +411,85 @@ def test_stopped_z_comes_from_m114_not_a_stale_metric(monkeypatch):
     tracer = touch_mod._Tracer(res, Stale())
     assert touch_mod._stopped_z(Stale(), tracer) == 52.22
     assert res.trace[-1][2:] == [224.39, 52.22]
+
+
+# ---------------- load cell telemetry freshness (S01) ----------------
+
+MAX_AGE = touch_mod.require_fresh.__globals__["TELEMETRY_MAX_AGE_S"]    # [forces] telemetry_max_age_s
+
+
+@pytest.fixture
+def watched(rig, monkeypatch):
+    """The rig, counting the M410 halts and the G1 moves sent."""
+    axis, gauge = rig
+    log = {"halts": 0, "moves": []}
+    halt, nowait = touch_mod.halt_move, touch_mod._send_nowait
+
+    def counting_halt():
+        log["halts"] += 1
+        halt()
+
+    def counting_nowait(cmd):
+        log["moves"].append(cmd)
+        nowait(cmd)
+
+    monkeypatch.setattr(touch_mod, "halt_move", counting_halt)
+    monkeypatch.setattr(touch_mod, "_send_nowait", counting_nowait)
+    return axis, gauge, log
+
+
+def test_stale_data_before_the_creep_refuses_to_move(watched):
+    axis, gauge, log = watched
+    gauge.force_g()                                       # the buffer holds a plausible value
+    gauge.lost_at = axis.clock.monotonic()
+    axis.clock.sleep(MAX_AGE + 0.1)                       # ... that is now too old
+    res = creep(gauge, fast_mm=2.5, max_travel=10.0)
+    assert res.status == "telemetry_lost" and "Load cell data lost" in res.message
+    assert log["moves"] == [] and axis.z_at(axis.clock.monotonic()) == pytest.approx(5.0)
+
+
+def test_stale_data_before_a_press_step_refuses_to_move(watched):
+    axis, gauge, log = watched
+    axis.move(SURFACE, 1.0)
+    axis.clock.sleep(10)
+    gauge.force_g()
+    gauge.lost_at = axis.clock.monotonic()
+    axis.clock.sleep(1.0)
+    res = touch_mod.press_step(gauge, step_mm=0.1, stop_g=300.0)
+    assert res.status == "telemetry_lost" and log["moves"] == []
+    assert axis.z_at(axis.clock.monotonic()) == pytest.approx(SURFACE)
+
+
+def test_loss_during_the_creep_halts_the_move_and_goes_no_further(watched):
+    axis, gauge, log = watched
+    gauge.lose_below_z = 4.0                              # data stops during the fast part
+    res = creep(gauge, fast_mm=2.5, max_travel=10.0)
+    assert res.status == "telemetry_lost", res.message
+    assert "Load cell data lost" in res.message and "stopped" in res.message
+    assert log["halts"] == 1 and len(log["moves"]) == 1   # halted (M410), no further move
+    z = axis.z_at(axis.clock.monotonic())
+    assert z > SURFACE and gauge.peak_true == 0           # stopped in the air, never pressed
+    assert 4.0 - z <= 2.0 * (MAX_AGE + 0.05)              # ~ fast speed x max age past the loss
+    axis.clock.sleep(5)
+    assert axis.z_at(axis.clock.monotonic()) == pytest.approx(z)   # and it stays there
+
+
+def test_loss_while_pressing_stops_the_press_and_records_why(watched):
+    axis, gauge, log = watched
+    gauge.lose_below_z = SURFACE - 0.1                    # data stops at ~10 g while pressing to 200 g
+    res = run(gauge, "force", 200.0, expect_z=SURFACE)
+    assert res.status == "telemetry_lost", res.message
+    assert log["halts"] >= 1 and "Load cell data lost" in res.message
+    assert gauge.peak_true < 10 + STIFFNESS * 0.5 * (MAX_AGE + 0.05)   # touch speed 0.5 mm/s x max age
+    assert res.final_g is None                            # no force reported as the result
+    assert axis.z_at(axis.clock.monotonic()) == pytest.approx(5.0)      # back up, away from the object
+
+
+def test_loss_during_a_press_step(watched):
+    axis, gauge, log = watched
+    axis.move(SURFACE, 1.0)
+    axis.clock.sleep(10)
+    gauge.lose_below_z = SURFACE - 0.02
+    res = touch_mod.press_step(gauge, step_mm=0.5, stop_g=300.0, speed=0.1)
+    assert res.status == "telemetry_lost" and log["halts"] == 1
+    assert SURFACE - axis.z_at(axis.clock.monotonic()) < 0.02 + 0.1 * (MAX_AGE + 0.05)

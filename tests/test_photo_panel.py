@@ -165,6 +165,26 @@ def test_measuring_photo_gets_object_depth_and_force(qtbot, tmp_path):
     assert "indentation 0.200 mm" in panel.saved_label.text()
 
 
+def test_photo_with_a_stale_force_is_not_labelled_with_a_number(qtbot, tmp_path):
+    settings = QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat)
+    settings.setValue("photo_folder", str(tmp_path / "fotos"))
+    panel = PhotoPanel(settings, open_camera=FakeCamera)
+    qtbot.addWidget(panel)
+    panel.tag_provider = lambda: {"object": "mini square", "depth_mm": 0.2, "force_g": float("nan"),
+                                  "force_stale": True, "force_note": "No fresh force from the calibrator."}
+    try:
+        qtbot.waitUntil(panel.photo_btn.isEnabled, timeout=5000)
+        panel.photo_btn.click()
+        qtbot.waitUntil(lambda: panel.count == 1, timeout=5000)
+    finally:
+        panel.shutdown()
+    files = list((tmp_path / "fotos").glob("photo_mini-square_d0.200mm_F-unknown_*.tif"))
+    assert len(files) == 1
+    rows = (tmp_path / "fotos" / photo_panel.LOG_NAME).read_text(encoding="utf-8").splitlines()
+    assert rows[1].endswith(";mini square;0.200;")                  # empty force, not an old number
+    assert "force unknown" in panel.saved_label.text() and "No fresh force" in panel.saved_label.text()
+
+
 @pytest.mark.parametrize("failure", [None, "capture", "write"])
 def test_full_resolution_raw_photo_is_only_reported_after_success(qtbot, tmp_path, monkeypatch, failure):
     settings = QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat)

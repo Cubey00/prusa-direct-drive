@@ -1,5 +1,5 @@
 #strain_gauge
-import re, socket, threading, json, time
+import math, re, socket, threading, json, time
 from collections import deque
 from pathlib import Path
 import numpy as np
@@ -14,6 +14,9 @@ except (OSError, KeyError, ValueError) as e:
 
 _RE = re.compile(r'\bloadcell r=(-?\d+)i,o=(-?\d+)i,s=(-?\d+(?:\.\d+)?(?:e-?\d+)?)')
 _POS_RE = re.compile(r'\bpos_([xyz]) v=(-?\d+(?:\.\d+)?)')
+
+# telemetry() states: no valid sample ever, the last one too old, or recent enough
+MISSING, STALE, FRESH = "missing", "stale", "fresh"
 
 
 POS_MAX_AGE = 1.0     # s: a streamed position older than this is not trusted (live_pos)
@@ -31,6 +34,8 @@ class StrainGauge:
         self.offset = 0.0                      # tare
         self._count = 0                        # samples received in total
         self._seen = 0                         # _count at the last drain()
+        self.last_sample_at = None             # time.monotonic() when the last valid sample arrived
+        self.invalid = 0                       # loadcell lines whose value was not a finite number
         self._stop = threading.Event()
         self._thread = None
 
@@ -110,8 +115,33 @@ class StrainGauge:
             return [SCALE * v for v in value]
         return SCALE * value
 
+    def age_s(self):
+        """Seconds since the last valid load cell sample arrived; None if none ever did."""
+        t = self.last_sample_at
+        return None if t is None else max(0.0, time.monotonic() - t)
+
+    def telemetry(self, max_age_s):
+        """MISSING (no valid sample yet), STALE (the last one is older than max_age_s) or FRESH.
+        force_g() keeps averaging its buffer when the UDP stream stops, so anything that moves
+        on the force must check this first."""
+        age = self.age_s()
+        if age is None:
+            return MISSING
+        return STALE if age > max_age_s else FRESH
+
+    def telemetry_problem(self, max_age_s):
+        """None while the data is fresh, else why not (English, for the user)."""
+        state = self.telemetry(max_age_s)
+        if state == MISSING:
+            return "No load cell data received (UDP metrics from the printer)."
+        if state == STALE:
+            return (f"Load cell data lost: the last sample is {self.age_s():.2f} s old "
+                    f"(limit {max_age_s:g} s). The UDP metrics stream from the printer stopped.")
+        return None
+
     def force_g(self, n=300):
-        """Tared force in grams, averaged over the last n samples. None if no data yet."""
+        """Tared force in grams, averaged over the last n samples. None if no data yet.
+        Does NOT check freshness: see telemetry() / age_s()."""
         s = self.recent(n)
         if not s:
             return None
@@ -151,8 +181,13 @@ class StrainGauge:
             # trip the force guard. Our tare removes the constant part anyway, so the
             # calibration.json scale (fitted on tared readings) still holds.
             raw, scale = int(m.group(1)), float(m.group(3))
-            self.samples.append(raw * scale)
+            value = raw * scale
+            if not math.isfinite(value):
+                self.invalid += 1           # not a valid sample: it does not make the data fresh
+                return
+            self.samples.append(value)
             self._count += 1
+            self.last_sample_at = time.monotonic()
         elif pm := _POS_RE.search(line):
             self.pos[pm.group(1)] = float(pm.group(2))
             self.pos_time[pm.group(1)] = time.monotonic()

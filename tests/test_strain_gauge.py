@@ -1,5 +1,8 @@
 import threading
 import time
+from types import SimpleNamespace
+
+import pytest
 
 from strain_gauge import StrainGauge
 
@@ -46,6 +49,39 @@ def test_firmware_offset_change_does_not_shift_force():
     for _ in range(300):
         g._parse("loadcell r=303000i,o=303000i,s=0.0192 2")
     assert abs(g.force_g()) < 1e-9
+
+
+def test_age_and_telemetry_state(monkeypatch):
+    import strain_gauge as sg
+    now = [100.0]
+    monkeypatch.setattr(sg, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=time.sleep))
+    g = StrainGauge()
+    assert g.age_s() is None and g.telemetry(0.25) == sg.MISSING
+    assert "No load cell data" in g.telemetry_problem(0.25)
+    for _ in range(300):
+        g._parse("loadcell r=303000i,o=302600i,s=0.0192 1")
+    assert g.age_s() == 0.0 and g.telemetry(0.25) == sg.FRESH and g.telemetry_problem(0.25) is None
+    assert g.tare()
+    now[0] += 0.2
+    assert g.age_s() == pytest.approx(0.2) and g.telemetry(0.25) == sg.FRESH
+    now[0] += 0.3                                 # no new UDP data for 0.5 s
+    assert g.telemetry(0.25) == sg.STALE
+    assert "0.50 s old" in g.telemetry_problem(0.25)
+    assert g.force_g() is not None                # the old buffer still gives a plausible value
+    g._parse("loadcell r=303000i,o=302600i,s=0.0192 2")
+    assert g.telemetry(0.25) == sg.FRESH          # a new sample makes it fresh again
+
+
+def test_position_lines_and_invalid_samples_do_not_refresh(monkeypatch):
+    import strain_gauge as sg
+    now = [10.0]
+    monkeypatch.setattr(sg, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=time.sleep))
+    g = StrainGauge()
+    g._parse("loadcell r=303000i,o=302600i,s=0.0192 1")
+    now[0] += 1.0
+    g._parse("pos_z v=21.9 1234")                  # metrics still arrive, but no force
+    g._parse("loadcell r=303000i,o=302600i,s=1e999 3")   # not a finite number
+    assert g.age_s() == pytest.approx(1.0) and g.invalid == 1 and len(g.samples) == 1
 
 
 def test_position_lines():

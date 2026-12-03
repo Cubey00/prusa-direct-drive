@@ -22,6 +22,7 @@ XYFEEDRATE = 1200            # mm/min for nudges
 ZFEEDRATE = 600             # mm/min, kept slow so the bed never slams into anything during normal moves
 
 Z_MAX = SETTINGS.printer.z_max   # mm, lowest bed position before crashing (machine_settings.toml)
+TELEMETRY_MAX_AGE_S = SETTINGS.forces.telemetry_max_age_s   # s: older load cell data = lost
 DROP_FEED = 1200            # mm/min for the emergency drop
 CONNECT_SETTLE = 2.0        # s after opening the port before talking to the printer
 DISCONNECT_WAIT = 2.0       # s disconnect() waits for a running command before closing anyway
@@ -49,6 +50,30 @@ _POS_RE = re.compile(r'X:(-?\d+(?:\.\d+)?)\s+Y:(-?\d+(?:\.\d+)?)\s+Z:(-?\d+(?:\.
 
 class PrinterError(Exception):
     pass
+
+
+class TelemetryLost(PrinterError):
+    """The load cell data is missing or older than [forces] telemetry_max_age_s: a move that is
+    watched by the force must not go on (it has been halted with M410 when this is raised)."""
+    status = "telemetry_lost"
+
+
+def telemetry_problem(gauge, max_age_s=None):
+    """None while the gauge's newest valid sample is at most max_age_s old (default
+    [forces] telemetry_max_age_s), else why not. Fails closed: a gauge that cannot tell how fresh
+    its data is counts as lost."""
+    max_age_s = TELEMETRY_MAX_AGE_S if max_age_s is None else max_age_s
+    check = getattr(gauge, "telemetry_problem", None)
+    if check is None:
+        return "The load cell reader cannot tell how fresh its data is."
+    return check(max_age_s)
+
+
+def require_fresh(gauge, max_age_s=None):
+    """Raise TelemetryLost unless the load cell data is fresh."""
+    problem = telemetry_problem(gauge, max_age_s)
+    if problem:
+        raise TelemetryLost(problem)
 
 
 # ---------------- connection ----------------
@@ -506,7 +531,8 @@ def emergency_drop(gauge, release_g=50.0, window=16, max_drop=30.0):
     """Stop all motion and drop the bed fast until the load cell reads below `release_g` grams,
     but never more than `max_drop` mm (nor past Z_MAX), then stop the drop. Returns the mm asked.
     The cap matters when the force stays high anyway (load cell drift, a stuck reading): the bed
-    must not run all the way to the bottom then."""
+    must not run all the way to the bottom then. Without fresh load cell data there is no feedback:
+    the drop goes on to the cap (lowering the bed is the safe direction)."""
     motionstop()
     live = getattr(gauge, "live_pos", None)
     zpos = (lambda: live("z")) if live is not None else (lambda: gauge.pos.get("z"))   # stale = None
@@ -520,7 +546,7 @@ def emergency_drop(gauge, release_g=50.0, window=16, max_drop=30.0):
             # the G1 'ok' only comes once the move is done: don't wait for it, watch the force instead
             _send_nowait(f"G1 Z{drop:.2f} F{DROP_FEED}")
             t_end = time.monotonic() + drop / (DROP_FEED / 60.0) + 2.0
-            while abs(gauge.force_g(window) or 0) >= release_g:
+            while telemetry_problem(gauge) or abs(gauge.force_g(window) or 0) >= release_g:
                 z = zpos()
                 if (_stop.is_set() or time.monotonic() > t_end
                         or (z is not None and z0 is not None and z >= z0 + drop - 0.05)):
@@ -533,20 +559,44 @@ def emergency_drop(gauge, release_g=50.0, window=16, max_drop=30.0):
 
 
 def force_guard(gauge, trip_g=500.0, release_g=50.0, window=16, on_trip=None, stop_event=None,
-                max_drop=30.0):
+                max_drop=30.0, on_telemetry=None, max_age_s=None):
     """Start a background thread that runs emergency_drop() whenever |force| > trip_g.
     Only start it after the gauge has been tared, or the raw offset trips it.
     One trip drops at most `max_drop` mm, and then the guard waits: it drops again only after a new
     move (by the user or the software, not its own drop) AND once the force has been under trip_g.
     A force that comes and goes while nothing moves (drift, a hand on the sensor) can't be the bed
     pressing, so it must not walk the bed to the bottom 30 mm at a time.
+    Telemetry: once the load cell data is missing or older than max_age_s (default [forces]
+    telemetry_max_age_s) the guard can no longer see the force, so it stops all motion at once
+    (motionstop: M410) and calls on_telemetry(reason); when fresh data is back, on_telemetry(None).
+    A stale force never trips a drop nor counts as "under trip_g". Moves started while the data is
+    lost are not stopped by the guard (lowering the bed must stay possible); the touch functions
+    refuse to move without fresh data.
     Returns the event that ends the guard when set."""
     stop_event = stop_event or threading.Event()
     def loop():
         armed = True
         was_under = True
         moves_at_drop = None
+        lost = None                      # reason while the telemetry is lost
         while not stop_event.is_set():
+            # during G28 the force is ignored (the firmware probes with the load cell itself)
+            problem = None if _homing.is_set() else telemetry_problem(gauge, max_age_s)
+            if problem and lost is None:
+                lost = problem
+                try:
+                    motionstop()
+                except Exception as e:
+                    print(f"Stop on lost load cell data failed: {e}")
+                if on_telemetry:
+                    on_telemetry(problem)
+            elif not problem and lost is not None:
+                lost = None
+                if on_telemetry:
+                    on_telemetry(None)
+            if problem:
+                time.sleep(0.005)
+                continue
             f = abs(gauge.force_g(window) or 0)
             if not armed:
                 was_under = was_under or f <= trip_g
