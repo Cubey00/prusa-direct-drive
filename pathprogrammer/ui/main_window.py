@@ -17,7 +17,7 @@ from .collapsible import CollapsibleBox
 from .led_ring_controls import PENDING_MESSAGE
 from .photo_panel import PhotoPanel
 from .measure_box import MeasureBox
-from .. import acquisition, measure, run_manifest, run_status, tactile_mnist
+from .. import acquisition, measure, run_folder, run_manifest, run_status, tactile_mnist
 from ..mnist_grid import write_grid_contact_sheet
 from .dock_settings import DockXDialog
 from .sensor_offset import SensorOffsetDialog, offset_text
@@ -97,7 +97,7 @@ class MainWindow(QMainWindow):
         self._benchmark_stopped = False
         self._hover_target = None
         self._hovering = False            # the sensor hovers above the point (nothing moved since)
-        self._contact = None              # first touch: {"object", "z0", "depth_mm", "force_g"}
+        self._contact = None              # first touch: {"object", "z0", "depth_mm", "force_g" (None = not reported), "force_at"}
         self._proc = None                 # 'Do whole measuring procedure' under way: its state (dict)
         self._seq = None                  # 'Print and measure' under way: its state (dict)
         self._timeout_token = 0           # only the newest Measure timeout counts
@@ -334,15 +334,22 @@ class MainWindow(QMainWindow):
             self.left.runs_folder_label.setText(f"Runs folder: {path}")
 
     def new_run_dir(self):
-        """(folder, name): the typed name made filesystem-safe, a timestamp if empty, _2, _3... if taken."""
+        """(folder, name): a new folder reserved for this run (run_folder.reserve: created here, never
+        an existing one): the typed name made filesystem-safe, a timestamp if empty, _2, _3... if
+        that name is taken (even by an empty folder). The name is the run id. Raises
+        run_folder.ReserveError."""
         name = re.sub(r'[<>:"/\|?*\x00-\x1f]', "_", self.left.run_name.text()).strip(" .")
         name = name or f"run_{datetime.now():%Y%m%d_%H%M%S}"
-        base, n, d = name, 1, Path(self.runs_folder()) / name
-        while d.exists() and any(d.iterdir()):
-            n += 1
-            name = f"{base}_{n}"
-            d = Path(self.runs_folder()) / name
-        return d, name
+        d = run_folder.reserve(Path(self.runs_folder()), name)
+        return d, d.name
+
+    @staticmethod
+    def _release_run_dir(folder):
+        """A reserved run folder that was not used after all (cancelled): removed only while empty."""
+        try:
+            folder.rmdir()
+        except OSError:
+            pass
 
     def open_model_dialog(self):
         start = self.settings.value("model_folder", str(config.PROJECT_DIR))
@@ -1202,9 +1209,13 @@ class MainWindow(QMainWindow):
             self.measure.set_status(PENDING_MESSAGE, "error")
             return
         start = datetime.now()
-        folder = self.photo.folder() / start.strftime("%Y-%m-%d_%H-%M-%S")
-        if benchmark is not None and folder.exists():
-            folder = self.photo.folder() / start.strftime("%Y-%m-%d_%H-%M-%S-%f")
+        try:    # this run's own new folder (date_time, _2, _3... when taken), before anything is written
+            folder = run_folder.reserve(self.photo.folder(), start.strftime("%Y-%m-%d_%H-%M-%S"))
+        except run_folder.ReserveError as e:
+            self.photo.lighting.end_capture("procedure")
+            self.measure.set_status(f"Cannot create the run folder ({e}): no {run_manifest.FILE_NAME} "
+                                    "written. The procedure did not start.", "error")
+            return
         self._proc = {"stage": "home", "start": start, "travel_z": t.travel_z, "source": t.source,
                       "benchmark": benchmark, "targets": targets,
                       "camera": measure.camera_orientation(settings),
@@ -1267,7 +1278,8 @@ class MainWindow(QMainWindow):
             run_id=p["folder"].name, started=p["start"], settings=settings, plate_path=self.model_path,
             acquisition=acquisition, sensor=self.measure.identity(),
             sensor_profile=run_manifest.sensor_profile(getattr(self, "sensor_profiles", None)),
-            procedure=procedure, calibration_source=p["source"], camera_orientation=p.get("camera"))
+            procedure=procedure, calibration_source=p["source"], camera_orientation=p.get("camera"),
+            folder_reserved=True)                # p["folder"] came from run_folder.reserve
 
     def _legacy_procedure_targets(self, manifest, settings):
         try:
@@ -1405,11 +1417,12 @@ class MainWindow(QMainWindow):
         p["photo_name"], p["last_depth"] = name, tag["depth_mm"]
         c, t = self._contact or {}, self._hover_target
         z0 = c.get("z0")
+        settled = c.get("force_g")              # the touch_done force: None when it was not reported
         p["pending"] = {
             "file": name, "time": datetime.now().isoformat(timespec="milliseconds"),
             "point": p["point"] + 1, "object": tag["object"], "step": p["done"],
             "indentation_mm": round(tag["depth_mm"], 4),
-            "force_g": round(tag["force_g"], 2), "force_settled_g": round(c.get("force_g", 0.0), 2),
+            "force_g": round(tag["force_g"], 2), "force_settled_g": None if settled is None else round(settled, 2),
             "head_x": round(t.x, 3), "head_y": round(t.y, 3),
             "head_z": None if z0 is None else round(z0 - tag["depth_mm"], 4),
             "contact_z": None if z0 is None else round(z0, 4),
@@ -1572,7 +1585,7 @@ class MainWindow(QMainWindow):
         """Rewrite procedure.json and measurements.csv (both from the same photo records, each via a
         temp file + replace). False when it failed; the reason is in p["log_error"]."""
         try:
-            p["folder"].mkdir(parents=True, exist_ok=True)
+            run_folder.require(p["folder"])     # the folder reserved at the start; never made again here
             data = {
                 "start": p["start"].isoformat(timespec="seconds"),
                 "end": datetime.now().isoformat(timespec="seconds"),
@@ -1652,22 +1665,48 @@ class MainWindow(QMainWindow):
             self.measure.depth_label.setText("")
         else:
             self.measure.depth_label.setText(f"{contact['object']}: indentation {contact['depth_mm']:.3f} mm, "
-                                             f"force {contact['force_g']:.1f} g")
+                                             f"force {self._force_text(contact.get('force_g'))}")
+
+    @staticmethod
+    def _force_or_none(value):
+        """A force from a calibrator message as a float, or None when it is missing or not a number
+        (never 0.0 in its place: a real 0.0 g stays 0.0)."""
+        try:
+            f = float(value)
+        except (TypeError, ValueError):
+            return None
+        return f if math.isfinite(f) else None
+
+    @staticmethod
+    def _force_text(value):
+        return "unknown" if value is None or not math.isfinite(value) else f"{value:.1f} g"
+
+    @staticmethod
+    def _contact_force(contact, value):
+        """Store the force of a touch_done answer in the contact record, with when it arrived (the
+        photo tag only uses it while it is as fresh as a live force)."""
+        contact["force_g"] = value
+        contact["force_at"] = time.monotonic() if value is not None else None
+        return contact
 
     # The calibrator streams the force 10x per second and stops once its load cell data is older than
     # [forces] telemetry_max_age_s: a last value older than this is no longer "the force now".
+    # The same limit applies to the contact force (touch_done) used when no live force was streamed.
     LIVE_FORCE_MAX_AGE_S = 1.0
 
     def _photo_tag(self):
         """For 'Take photo' while measuring: object, indentation from the first touch and the force now.
-        A live force that has gone stale is not used: force_g is NaN (not a number, so it can never
-        pass for a measured value; NaN rather than None so every consumer can still format it),
-        force_stale True and force_note says why."""
+        The force is the newest live force, or (when the calibrator never streamed one) the force of
+        the last touch_done; either only while it is at most LIVE_FORCE_MAX_AGE_S old. Otherwise (stale
+        or missing) force_g is NaN (not a number, so it can never pass for a measured value; NaN
+        rather than None so every consumer can still format it), force_stale True and force_note says
+        why; procedure.json stores it as null, the file name says F-unknown, the CSV cell is empty."""
         if self._contact is None:
             return None
         stale = None
+        now = time.monotonic()
         if self._live_force:
-            age = time.monotonic() - getattr(self, "_live_force_at", float("-inf"))
+            age = now - getattr(self, "_live_force_at", float("-inf"))
             if age <= self.LIVE_FORCE_MAX_AGE_S:
                 force = self._live_force[-1]
             else:
@@ -1675,7 +1714,17 @@ class MainWindow(QMainWindow):
                 stale = (f"No fresh force from the calibrator (last value {age:.1f} s old, limit "
                          f"{self.LIVE_FORCE_MAX_AGE_S:g} s): the force of this photo is unknown.")
         else:
-            force = self._contact["force_g"]
+            value, at = self._contact.get("force_g"), self._contact.get("force_at")
+            if value is None or at is None:
+                force = float("nan")
+                stale = ("No force from the calibrator: no live force was streamed and the last touch "
+                         "reported none. The force of this photo is unknown.")
+            elif now - at > self.LIVE_FORCE_MAX_AGE_S:
+                force = float("nan")
+                stale = (f"No live force from the calibrator and the last touch force is {now - at:.1f} s "
+                         f"old (limit {self.LIVE_FORCE_MAX_AGE_S:g} s): the force of this photo is unknown.")
+            else:
+                force = value
         tag = {"object": self._contact["object"], "depth_mm": self._contact["depth_mm"], "force_g": force}
         if stale:
             tag["force_stale"], tag["force_note"] = True, stale
@@ -1760,14 +1809,15 @@ class MainWindow(QMainWindow):
             else:
                 self._measure_done(f"Failed: {msg.get('message', '')}", "error")
         elif kind == "touch_done" and self._measuring == "step":
-            z, force = msg.get("z"), msg.get("force_g")
+            z, force = msg.get("z"), self._force_or_none(msg.get("force_g"))
             c = self._contact
             if z is not None and c is not None:
                 c["depth_mm"] = max(0.0, c["z0"] - float(z))
-            if force is not None and c is not None:
-                c["force_g"] = float(force)
+            if c is not None and (force is not None or z is not None):
+                # the bed moved: the force before the step is no longer this spot's force (None if not sent)
+                self._contact_force(c, force)
             self._set_contact(c)
-            depth = f"Indentation {c['depth_mm']:.3f} mm, force {c['force_g']:.1f} g." if c else ""
+            depth = f"Indentation {c['depth_mm']:.3f} mm, force {self._force_text(c.get('force_g'))}." if c else ""
             status = msg.get("status")
             if status == "ok":
                 self._measure_done(f"{getattr(self, '_step_mm', self.PRESS_STEP_MM):g} mm deeper. {depth}", "ok")
@@ -1780,11 +1830,12 @@ class MainWindow(QMainWindow):
             if msg.get("ok") and msg.get("z") is not None:
                 obj = self._hover_target
                 actual_z = float(msg["z"])
+                contact_force = self._force_or_none(msg.get("force_g"))      # missing: None, never 0.0
                 if obj is not None and obj.contact_floor_z is not None:
                     p = self._proc
                     if p is not None:
                         p["points"][-1].update(contact_z=actual_z if math.isfinite(actual_z) else None,
-                                                contact_force_g=float(msg.get("force_g") or 0.0))
+                                                contact_force_g=contact_force)
                     if not math.isfinite(actual_z) or actual_z < obj.contact_floor_z:
                         self._set_contact(None)
                         self._last_touch_status = "clearance"
@@ -1792,14 +1843,14 @@ class MainWindow(QMainWindow):
                         if p is None:
                             self.hover_above_point(self._point_index)
                         return
-                self._set_contact({"object": obj.part_id if obj is not None else "object",
-                                   "z0": float(msg["z"]), "depth_mm": 0.0,
-                                   "force_g": float(msg.get("force_g") or 0.0)})
+                self._set_contact(self._contact_force(
+                    {"object": obj.part_id if obj is not None else "object",
+                     "z0": float(msg["z"]), "depth_mm": 0.0}, contact_force))
             else:
                 self._set_contact(None)
             if msg.get("ok"):
                 self._measure_done(f"{msg.get('message', '')} Head Z{msg.get('z') or 0:.3f}, "
-                                   f"force {msg.get('force_g') or 0:.1f} g.", "ok")
+                                   f"force {self._force_text(self._force_or_none(msg.get('force_g')))}.", "ok")
             else:
                 self._measure_done(msg.get("message", "") or "Failed.", "error")
                 if (self._benchmark_plate and self._proc is None and self._last_touch_status == "no_contact"
@@ -1958,17 +2009,23 @@ class MainWindow(QMainWindow):
                 return
             self.server.quit_calibrator()
         xs, ys = zip(*(self.transform.face_to_machine(p.x, p.y) for p in prog.points))
-        run_dir, run_name = self.new_run_dir()
+        try:
+            run_dir, run_name = self.new_run_dir()      # reserved now, so the dialog shows the real folder
+        except run_folder.ReserveError as e:
+            QMessageBox.warning(self, "Cannot execute", f"Cannot create the run folder: {e}")
+            return
         n_images = sum(p.n_images() for p in prog.points)
         msg = (f"Run {len(prog.points)} points{' (SIMULATION)' if simulate else ''}?\n\n"
                f"Run folder: {run_dir}\n{n_images} images planned.\n\n"
                f"Machine X {min(xs):.1f} - {max(xs):.1f} mm, Y {min(ys):.1f} - {max(ys):.1f} mm.\n"
                "The bed's CURRENT Z will be the travel height: make sure the head clears the part.")
         if QMessageBox.question(self, "Execute program", msg) != QMessageBox.Yes:
+            self._release_run_dir(run_dir)
             return
 
         use_camera = not simulate and n_images > 0
         if use_camera and self.photo.release() is False:
+            self._release_run_dir(run_dir)
             QMessageBox.warning(self, "Wait for LED ring", PENDING_MESSAGE)
             return
         hw = SimHardware(on_status=print) if simulate else PrinterHardware(on_status=print, use_camera=use_camera)
@@ -1977,7 +2034,7 @@ class MainWindow(QMainWindow):
         self.run.progress.setValue(0)
         self.set_running(True)
         self.thread = QThread(self)
-        self.worker = ExecutorWorker(prog, self.transform, hw, run_dir, self.mesh, run_name)
+        self.worker = ExecutorWorker(prog, self.transform, hw, run_dir, self.mesh, run_name, reserved=True)
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.status.connect(self.run.status.setText)

@@ -12,7 +12,8 @@ FITS photos are checked by their header cards only). Exit code 0 = no errors (wa
 Errors are problems that make (part of) the data unusable or misleading: unreadable/non-standard
 JSON, missing keys, a referenced image that is missing, empty or not a TIFF/FITS, duplicate image
 names, a manifest hash that does not match, non-finite numbers, a force without a unit or reason,
-counts or CSV rows that disagree with the JSON, a run that never finished. Warnings are things to
+counts or CSV rows that disagree with the JSON, a run that never finished, a run id that differs
+from the folder name of a run that reserved its folder (run_folder.py). Warnings are things to
 know before using the data: a run that ended early (partial/aborted/failed), invalid images or
 labels that are correctly marked as such, files from before this check existed, images in the
 folder that no record mentions."""
@@ -208,6 +209,21 @@ def _check_images(entries, folder, report, where, base=""):
     return len(seen), fine
 
 
+def _check_run_id(run_id, reserved, folder, where, report):
+    """The run id must be the folder name. Runs whose folder was reserved exclusively
+    (run_folder.reserve: run_manifest.json `run.folder_reserved`, the executor's `run_id`) got that
+    guarantee at the start, so a difference is an error: the folder was renamed, or another run
+    wrote here. Older runs (no reservation) only get a warning."""
+    if not run_id or run_id == folder.name:
+        return
+    text = f"run id {run_id!r} differs from the folder name {folder.name!r}"
+    if reserved:
+        report.error(where, f"{text}: the run reserved a folder by that name, so this folder was renamed or "
+                            "holds another run's file (rename it back to its run id)")
+    else:
+        report.warn(where, f"{text} (renamed or copied folder?)")
+
+
 # ---------------- run_manifest.json ----------------
 
 def check_manifest(folder, report):
@@ -227,10 +243,8 @@ def check_manifest(folder, report):
     if version not in MANIFEST_SCHEMA_VERSIONS:
         report.error(MANIFEST, f"schema_version {version!r} is not one this checker knows "
                                f"({', '.join(map(str, MANIFEST_SCHEMA_VERSIONS))})")
-    run_id = (data.get("run") or {}).get("id")
-    if run_id and run_id != folder.name:
-        report.warn(MANIFEST, f"run id {run_id!r} differs from the folder name {folder.name!r} "
-                              "(renamed or copied folder?)")
+    run = data.get("run") or {}
+    _check_run_id(run.get("id"), bool(run.get("folder_reserved")), folder, MANIFEST, report)
     plate = data.get("plate") or {}
     copy = plate.get("manifest_copy")
     if copy:
@@ -415,6 +429,7 @@ def check_executor(folder, report):
     images = []
     if isinstance(index, dict):
         _check_finite(index, IMAGES, report)
+        _check_run_id(index.get("run_id"), "run_id" in index, folder, IMAGES, report)
         missing = _missing_keys(index, IMAGES_KEYS)
         if missing:
             report.error(IMAGES, f"missing keys: {', '.join(missing)}")
@@ -440,6 +455,7 @@ def check_executor(folder, report):
         if missing:
             report.error(RUN_LOG, f"missing keys: {', '.join(missing)}")
         status = log.get("status")
+        _check_run_id(log.get("run_id"), "run_id" in log, folder, RUN_LOG, report)
         if log.get("outcome") is None:
             report.error(RUN_LOG, "outcome is null: the run never finished (interrupted)")
         elif status is None:

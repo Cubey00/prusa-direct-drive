@@ -111,10 +111,10 @@ def test_a_complete_run_marks_every_image_valid(tmp_path):
 
 
 def test_run_does_not_start_without_a_run_log(tmp_path):
-    blocker = tmp_path / "run"
-    blocker.write_text("a file where the run folder should be")
+    blocker = tmp_path / "runs"
+    blocker.write_text("a file where the runs folder should be")
     hw = SimHardware(time_scale=0)
-    s = run_program(prog(), T, hw, run_dir=blocker)
+    s = run_program(prog(), T, hw, run_dir=blocker / "run")
     assert s.outcome == "error" and s.status == "failed" and "Cannot write the run log" in s.message
     assert hw.calls == []                          # nothing moved
 
