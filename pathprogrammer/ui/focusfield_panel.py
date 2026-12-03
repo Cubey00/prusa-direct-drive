@@ -1,5 +1,6 @@
 """Optical setup, preview, scan and offline review inside the existing application."""
-from dataclasses import replace
+from contextlib import ExitStack
+from dataclasses import asdict, replace
 import json
 from pathlib import Path
 import sys
@@ -9,17 +10,17 @@ import numpy as np
 from PySide6.QtCore import QObject, QSignalBlocker, QThread, QTimer, Qt, QUrl, Signal, Slot
 from PySide6.QtGui import QDesktopServices
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
-                               QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox,
+                               QGroupBox, QHBoxLayout, QInputDialog, QLabel, QLineEdit, QMessageBox,
                                QProgressBar, QPushButton, QScrollArea, QSpinBox,
                                QSplitter, QTextEdit, QVBoxLayout, QWidget)
 
-from machine_settings import SETTINGS, load as load_settings
+from machine_settings import SETTINGS, check_focus_fixture, load as load_settings
 from focusfield.acquisition import FORMATS, CameraAdapter, check_cancel
 from focusfield.chart import load_chart
 from focusfield.config import (DEFAULT_RECIPE, centered_scan_bounds, load_recipe, nominal_on_grid,
                                simulation_fixture)
 from focusfield.data import storage_required
-from focusfield.calibration import XYCalibration, save_reference, validate_reference
+from focusfield.calibration import XYCalibration, reference_settings, save_reference, validate_reference
 from focusfield.lens import LensCalibration, nominal_field_of_view_mm
 from focusfield.flat_calibration import FlatCalibrationController, checkerboard_corners
 from focusfield.controller import OperatorChecks, RunResult, ScanController
@@ -28,12 +29,14 @@ from focusfield.optical_distance import verify_working_distance
 from focusfield.reports import analyze_run
 from focusfield.setup import CenteringLimits, SetupController, simulation_xy_calibration
 from focusfield.xy_calibration import XYMappingController
+from ..guided_focusfield import motion_identity, reference_identity
 from .collapsible import CollapsibleBox
 from .led_ring_controls import PENDING_MESSAGE
 from .photo_panel import LiveView, to_qimage
 from .printer_box import link_from_settings
 from .optical_setup_dialogs import (fixture_settings_dialog, measured_wd_dialog, scout_recipe_dialog,
                                     xy_mapping_dialog)
+from .sensor_profiles import MACHINE_SETTINGS_LABEL, SweepDefaults
 from .style import ACCENT, ACCENT_DARK, STOP, STOP_DARK, action_button
 
 
@@ -103,6 +106,8 @@ class FocusFieldPanel(QWidget):
     def __init__(self, main_window):
         super().__init__()
         self.main = main_window
+        self.profiles = getattr(main_window, "sensor_profiles", None)
+        self._profile_id = None
         self.thread = self.worker = self.controller = None
         self.hardware_active = False
         self._borrowed_camera = False
@@ -278,12 +283,23 @@ class FocusFieldPanel(QWidget):
         self.fixture_help = QLabel()
         self.fixture_help.setWordWrap(True)
         check_layout.addWidget(self.fixture_help)
+        self.profile_controls = QWidget()
+        profile_form = QFormLayout(self.profile_controls)
+        profile_form.setContentsMargins(0, 0, 0, 0)
+        self.profile_picker = QComboBox()
+        self.profile_picker.currentIndexChanged.connect(self.select_sensor_profile)
+        self.profile_save_btn = QPushButton("Save sensor profile…")
+        self.profile_save_btn.clicked.connect(self.save_sensor_profile)
+        profile_form.addRow("Sensor profile", self.profile_picker)
+        profile_form.addRow(self.profile_save_btn)
+        self.profile_controls.setVisible(self.profiles is not None)
+        check_layout.addWidget(self.profile_controls)
         self.wd_btn = QPushButton("Record measured WD reference… (no motion)")
         self.wd_btn.clicked.connect(self.record_wd_reference)
         check_layout.addWidget(self.wd_btn)
-        self.fixture_btn = QPushButton("Fixture settings… (safe Z range, verified items)")
-        self.fixture_btn.setToolTip("Saves the safe Z range and the items you verified on the printer "
-                                    "in machine_settings.toml. Does not move the printer.")
+        self.fixture_btn = QPushButton("Fixture settings…")
+        self.fixture_btn.setToolTip("Set the safe Z range, minimum working distance, and verified items. "
+                                    "Does not move the printer.")
         self.fixture_btn.clicked.connect(self.edit_fixture_settings)
         check_layout.addWidget(self.fixture_btn)
         self.fixture_state = QLabel()
@@ -431,8 +447,152 @@ class FocusFieldPanel(QWidget):
                 widget.valueChanged.connect(self.update_controls)
         self.apply_recipe(self.recipe)
 
+    def optical_settings(self, *, simulated=False):
+        settings = load_settings()
+        return self.profiles.resolve(settings) if self.profiles and not simulated else settings
+
+    def _set_sweep_defaults(self, sweep):
+        widgets = {
+            self.fields["nominal_wd_mm"]: sweep.nominal_wd_mm,
+            self.fields["step_mm"]: sweep.step_mm,
+            self.fields["wd_start_mm"]: sweep.wd_start_mm,
+            self.fields["wd_end_mm"]: sweep.wd_end_mm,
+            self.half_span: sweep.half_span_mm,
+        }
+        changed = sweep.manual_bounds != self.manual_bounds.isChecked() or any(
+            widget.value() != value for widget, value in widgets.items())
+        if not changed:
+            return
+        with ExitStack() as blockers:
+            for widget in (*widgets, self.manual_bounds):
+                blockers.enter_context(QSignalBlocker(widget))
+            self.manual_bounds.setChecked(sweep.manual_bounds)
+            for widget, value in widgets.items():
+                widget.setValue(value)
+        self.checks["collision_free_dry_run"].setChecked(False)
+        self.invalidate_preview()
+
+    def _restore_sweep_defaults(self, profile=None):
+        if profile is not None:
+            self._set_sweep_defaults(profile.sweep)
+        else:
+            recipe = load_recipe()
+            self._set_sweep_defaults(SweepDefaults(
+                recipe.nominal_wd_mm, recipe.step_mm, (recipe.wd_end_mm - recipe.wd_start_mm) / 2,
+                False, recipe.wd_start_mm, recipe.wd_end_mm))
+
+    def sync_sensor_profile(self, restore_sweep):
+        if not self.profiles:
+            return
+        with QSignalBlocker(self.profile_picker):
+            self.profile_picker.clear()
+            self.profile_picker.addItem(MACHINE_SETTINGS_LABEL, None)
+            for key, profile in self.profiles.entries.items():
+                text = profile.name
+                if key == self.profiles.active_id and self.profiles.draft is not None:
+                    text += " (edited)"
+                self.profile_picker.addItem(text, key)
+            self.profile_picker.setCurrentIndex(self.profile_picker.findData(self.profiles.active_id))
+        if self.simulate.isChecked():
+            return
+        try:
+            self._apply_sensor_fixture(self.optical_settings().focusfield, self.profiles.active_id)
+            if restore_sweep:
+                self._restore_sweep_defaults(self.profiles.active)
+        except (OSError, ValueError, TypeError) as exc:
+            self.status.append(str(exc))
+        self.update_controls()
+
+    def _apply_sensor_fixture(self, fixture, key):
+        selected = self._profile_id != key
+        old = self.fixture_profile
+        self.fixture_profile, self._profile_id = fixture, key
+        if selected or fixture != old:
+            self.sensor_fixture_changed(old, selected)
+
+    def sensor_fixture_changed(self, old, selected):
+        fixture = self.fixture_profile
+        if selected or reference_identity(old) != reference_identity(fixture):
+            self.xy_calibration = None
+            self.xy_label.setText("No optical XY mapping selected")
+            self.panel_positions.clear()
+            self.setup_history.clear()
+            for box in self.checks.values():
+                with QSignalBlocker(box):
+                    box.setChecked(False)
+            if selected or (old.fixture_id, old.camera_serial) != (fixture.fixture_id, fixture.camera_serial):
+                self.recipe = replace(self.recipe, lens_calibration=None, optical_reference=None)
+            if selected:
+                with QSignalBlocker(self.lens_focal), QSignalBlocker(self.pixel_size):
+                    self.lens_focal.setValue(fixture.lens_focal_mm)
+                    self.pixel_size.setValue(fixture.pixel_size_um)
+        elif motion_identity(old) != motion_identity(fixture):
+            self.checks["collision_free_dry_run"].setChecked(False)
+        self.update_lens_label()
+        self.invalidate_preview()
+
+    def _profile_controls_busy(self):
+        return any(panel.thread is not None for panel in self.main._focusfield_panels)
+
+    def select_sensor_profile(self):
+        if not self.profiles:
+            return
+        key = self.profile_picker.currentData()
+        if key == self.profiles.active_id:
+            return
+        if self._profile_controls_busy() or (
+                self.profiles.draft is not None and QMessageBox.question(
+                    self, "Switch sensor profile", "Discard unsaved fixture changes?",
+                    QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes):
+            self.sync_sensor_profile(False)
+            return
+        try:
+            self.profiles.select(key)
+        except (OSError, ValueError, TypeError) as exc:
+            self.sync_sensor_profile(False)
+            QMessageBox.warning(self, "Sensor profiles", str(exc))
+
+    def save_sensor_profile(self):
+        if not self.profiles or self.simulate.isChecked() or self._profile_controls_busy():
+            return
+        active = self.profiles.active
+        update = False
+        if active:
+            choice = QMessageBox(self)
+            choice.setWindowTitle("Save sensor profile")
+            choice.setText(f"Save these fixture and sweep settings to {active.name}?")
+            update_button = choice.addButton(f"Update {active.name}", QMessageBox.AcceptRole)
+            copy_button = choice.addButton("Save as new profile…", QMessageBox.ActionRole)
+            choice.addButton(QMessageBox.Cancel)
+            choice.exec()
+            clicked = choice.clickedButton()
+            if clicked not in (update_button, copy_button):
+                return
+            update = clicked is update_button
+        if update:
+            name = active.name
+        else:
+            name, accepted = QInputDialog.getText(self, "New sensor profile", "Profile name")
+            if not accepted:
+                return
+        try:
+            settings = self.optical_settings()
+            sweep = SweepDefaults(
+                self.fields["nominal_wd_mm"].value(), self.fields["step_mm"].value(),
+                self.half_span.value(), self.manual_bounds.isChecked(),
+                self.fields["wd_start_mm"].value(), self.fields["wd_end_mm"].value())
+            self.profiles.save(name, settings.focusfield, sweep, settings.printer.z_max, update=update)
+        except (OSError, ValueError, TypeError) as exc:
+            QMessageBox.warning(self, "Cannot save sensor profile", str(exc))
+
     def change_mode(self, simulated):
-        if not simulated:
+        if self.profiles:
+            if simulated:
+                if self.profiles.active:
+                    self._restore_sweep_defaults()
+            else:
+                self.sync_sensor_profile(bool(self.profiles.active))
+        elif not simulated:
             try:
                 self.fixture_profile = load_settings().focusfield
             except ValueError as exc:
@@ -580,6 +740,7 @@ class FocusFieldPanel(QWidget):
         self.start_btn.setText("Run dry run…" if dry_run else "Run scan" if simulated else "Review scan…")
         self.preview_btn.setEnabled(idle and not dry_run)
         self.check_group.setVisible(not simulated)
+        self.profile_controls.setEnabled(idle and self.profiles is not None and not self.profiles.error)
         mode = "Motion-only dry run" if dry_run else self.preset.currentText()
         self._number_sections(mode)
         fixture_help = "Confirm the measured fixture and safety checks before allowing motion."
@@ -775,7 +936,7 @@ class FocusFieldPanel(QWidget):
             except (OSError, TypeError, ValueError) as exc:
                 QMessageBox.warning(self, "Lens calibration", str(exc))
 
-    def devices(self, recipe, fixture, *, xy=None, motion_only=False):
+    def devices(self, recipe, fixture, *, settings=None, xy=None, motion_only=False):
         if self.simulate.isChecked():
             if self._sim_stage is None:
                 self._sim_stage = SimStage(fixture)
@@ -785,7 +946,7 @@ class FocusFieldPanel(QWidget):
             camera = SimCamera(self._sim_stage, recipe, load_chart(recipe.chart_path))
             camera.offset_px = np.array([12., -8.])
             return self._sim_stage, camera
-        settings = load_settings()
+        settings = settings or self.optical_settings()
         return (ZStage(fixture, settings.printer.z_max, xy, settings.printer.travel),
                 None if motion_only else CameraAdapter(recipe))
 
@@ -800,36 +961,74 @@ class FocusFieldPanel(QWidget):
         return self.last_camera_serial or (lens.camera_serial if lens else None)
 
     def record_wd_reference(self):
+        if self.profiles and self._profile_controls_busy():
+            return
         try:
-            settings = load_settings()
-            record, safe_z = measured_wd_dialog(self, settings.focusfield, camera_serial=self._known_camera_serial(),
-                                                read_z=self._read_printer_z, z_max=settings.printer.z_max)
+            settings = self.optical_settings()
+            fixture = settings.focusfield
+            profile_draft = self.profiles is not None and self.profiles.active is not None
+            record, safe_z = measured_wd_dialog(
+                self, fixture, camera_serial=self._known_camera_serial(),
+                read_z=self._read_printer_z, z_max=settings.printer.z_max, profile_draft=profile_draft)
             if record is None:
                 return
-            path, _ = QFileDialog.getSaveFileName(self, "Save immutable measured WD reference", "wd_reference.json", "JSON (*.json)")
-            if not path:
+            if (record.calibration_id == fixture.calibration_id
+                    and safe_z == (fixture.safe_z_min_mm, fixture.safe_z_max_mm)):
                 return
-            self.fixture_profile = save_reference(record, path, settings.path, safe_z).focusfield
-            self.invalidate_preview()
-            self.status.append(f"Measured WD reference saved to {path}. Physical motion remains disabled; verify all other calibration and safety checks.")
+            if profile_draft:
+                updates = reference_settings(record, "", safe_z)
+                updates.update(measured=False, motion_safety_verified=False)
+                if (record.fixture_id, record.camera_serial) != (fixture.fixture_id, fixture.camera_serial):
+                    updates.update(camera_pipeline_verified=False, frame_timing_verified=False,
+                                   verified_pixel_format="", sfr_reference_verified=False, sfr_validation_id="")
+                draft = replace(fixture, **updates)
+                check_focus_fixture(draft, settings.printer.z_max)
+                draft = replace(draft, wd_reference_record=self.profiles.reference_copy(asdict(record)))
+                validate_reference(draft)
+                self.profiles.stage(draft)
+            else:
+                path, _ = QFileDialog.getSaveFileName(
+                    self, "Save immutable measured WD reference", "wd_reference.json", "JSON (*.json)")
+                if not path:
+                    return
+                saved = save_reference(record, path, settings.path, safe_z).focusfield
+                self._apply_sensor_fixture(saved, None)
+            self.status.append("Working-distance reference applied. Verify fixture settings before motion.")
         except Exception as exc:
             QMessageBox.warning(self, "WD reference", str(exc))
 
     def edit_fixture_settings(self):
+        if self.profiles and self._profile_controls_busy():
+            return
         try:
-            settings = load_settings()
-            saved = fixture_settings_dialog(self, settings.focusfield, settings.printer.z_max)
+            settings = self.optical_settings()
+            fixture = settings.focusfield
+            if self.profiles and self.profiles.active:
+                def apply(values):
+                    draft = replace(fixture, **values)
+                    check_focus_fixture(draft, settings.printer.z_max)
+                    validate_reference(draft)
+                    return self.profiles.stage(draft)
+
+                fixture_settings_dialog(self, fixture, settings.printer.z_max, save=apply, profile_draft=True)
+            else:
+                saved = fixture_settings_dialog(self, fixture, settings.printer.z_max)
+                if saved is not None:
+                    self._apply_sensor_fixture(saved.focusfield, None)
+                    self.status.append("Fixture settings saved to machine_settings.toml.")
         except Exception as exc:
             QMessageBox.warning(self, "Fixture settings", str(exc))
-            return
-        if saved is not None:
-            self.fixture_profile = saved.focusfield
-            self.invalidate_preview()
-            self.status.append("Fixture settings saved to machine_settings.toml.")
 
     def fixture_state_text(self):
         """One line on what the saved [focusfield] settings still block, for the checks box."""
+        if self.profiles and self.profiles.error:
+            return self.profiles.error
         f = self.fixture_profile
+        if self.profiles and self.profiles.active:
+            try:
+                validate_reference(f)
+            except (OSError, ValueError, TypeError, AttributeError) as exc:
+                return f"Saved reference blocks motion: {exc}"
         off = [flag for flag in (*f.MOTION_FLAGS, *f.IMAGING_FLAGS) if not getattr(f, flag)]
         if not off:
             lo, hi = f.usable_z()
@@ -842,7 +1041,7 @@ class FocusFieldPanel(QWidget):
         if path:
             try:
                 c = XYCalibration.load(path)
-                self.set_xy_calibration(c.validate(load_settings().focusfield))
+                self.set_xy_calibration(c.validate(self.optical_settings().focusfield))
             except Exception as exc:
                 QMessageBox.warning(self, "Optical XY mapping", str(exc))
 
@@ -862,7 +1061,7 @@ class FocusFieldPanel(QWidget):
             QMessageBox.warning(self, "Printer in use", "Finish other printer operations before measuring XY.")
             return
         try:
-            settings = load_settings()
+            settings = self.optical_settings()
             fixture = settings.focusfield
             fixture.validate_physical()
             checks = OperatorChecks(**{key: box.isChecked() for key, box in self.checks.items()})
@@ -907,7 +1106,7 @@ class FocusFieldPanel(QWidget):
             QMessageBox.warning(self, "Printer in use", "Finish other printer/calibrator operations first.")
             return
         try:
-            settings = load_settings()
+            settings = self.optical_settings(simulated=simulated)
             fixture = simulation_fixture() if simulated else settings.focusfield
             recipe = self.current_recipe(fixture=fixture)
             if recipe.pixel_format != self.last_preview.get("pixel_format"):
@@ -938,7 +1137,7 @@ class FocusFieldPanel(QWidget):
                     self, "Approve bounded optical setup motion", description,
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 return
-            stage, camera = self.devices(recipe, fixture, xy=xy)
+            stage, camera = self.devices(recipe, fixture, settings=settings, xy=xy)
             link = link_from_settings(self.main.settings) if not simulated and self.main.printer.configured() else None
             kwargs = dict(operation=operation, operator_confirmed=not simulated, xy_calibration=xy,
                           centering_limits=limits)
@@ -1030,7 +1229,7 @@ class FocusFieldPanel(QWidget):
             QMessageBox.warning(self, "Printer in use", "Finish other printer operations before reading its position.")
             return
         try:
-            settings = load_settings()
+            settings = self.optical_settings()
             fixture = settings.focusfield
             self.xy_calibration.validate(fixture)
             stage = ZStage(fixture, settings.printer.z_max, self.xy_calibration, settings.printer.travel)
@@ -1057,7 +1256,7 @@ class FocusFieldPanel(QWidget):
             QMessageBox.warning(self, "Printer in use", "Finish other printer operations before calibration.")
             return
         try:
-            settings = load_settings()
+            settings = self.optical_settings()
             fixture = settings.focusfield
             if self.checkerboard is None or self.xy_calibration is None or "checkerboard" not in self.panel_positions:
                 raise ValueError("Select the combined layout, load an XY mapping and record the checkerboard position")
@@ -1075,7 +1274,7 @@ class FocusFieldPanel(QWidget):
                     "Confirm clearance along the full XY path and across that Z range.",
                     QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                 return
-            stage, camera = self.devices(recipe, fixture, xy=self.xy_calibration)
+            stage, camera = self.devices(recipe, fixture, settings=settings, xy=self.xy_calibration)
             link = link_from_settings(self.main.settings) if self.main.printer.configured() else None
             self.controller = FlatCalibrationController(
                 recipe, settings, fixture, stage, camera, Path(self.main.runs_folder()) / "focusfield",
@@ -1099,7 +1298,7 @@ class FocusFieldPanel(QWidget):
             if use_scout and not self.scout_proposal:
                 return
             dry_run = self.dry_run.isChecked()
-            settings = load_settings()
+            settings = self.optical_settings(simulated=simulated)
             fixture = simulation_fixture() if simulated else settings.focusfield
             recipe = self.current_recipe(fixture=fixture, use_scout=use_scout)
             chart = load_chart(recipe.chart_path)
@@ -1124,7 +1323,7 @@ class FocusFieldPanel(QWidget):
                         f"Step {recipe.step_mm:g} mm · Absolute WD uncertainty {fixture.wd_uncertainty_mm:g} mm.\n{nominal}",
                         QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
                     return
-            stage, camera = self.devices(recipe, fixture, motion_only=dry_run)
+            stage, camera = self.devices(recipe, fixture, settings=settings, motion_only=dry_run)
             # Construct PrusaLink from QSettings on the GUI thread; only network I/O runs in worker.
             link = link_from_settings(self.main.settings) if not simulated and self.main.printer.configured() else None
             self.controller = ScanController(recipe, settings, fixture, stage, camera,
@@ -1152,7 +1351,7 @@ class FocusFieldPanel(QWidget):
             return
         try:
             if not simulated:
-                self.fixture_profile = load_settings().focusfield
+                self.fixture_profile = self.optical_settings().focusfield
             fixture = self.fixture_profile if not simulated else simulation_fixture()
             recipe = replace(self.recipe, chart_path=self.chart.text(), pixel_format=self.capture_format(fixture),
                              lens_calibration=None if simulated else self.recipe.lens_calibration,

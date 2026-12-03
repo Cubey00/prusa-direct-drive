@@ -210,9 +210,9 @@ class FocusFixture:
     def _require(self, flags, what):
         off = [f"{flag} = true" for flag in flags if not getattr(self, flag)]
         if off:
-            raise ValueError(f"{what} needs in [focusfield] of machine_settings.toml: {', '.join(off)}. "
-                             "Set them with Fixture settings... under Physical fixture and safety checks, "
-                             "only after checking them on the printer.")
+            raise ValueError(f"{what} needs in [focusfield] of machine_settings.toml or the sensor profile: "
+                             f"{', '.join(off)}. Set them with Fixture settings... under Physical fixture and "
+                             "safety checks, only after checking them on the printer.")
 
     def validate_motion_safety(self):
         self._require(self.MOTION_FLAGS, "Physical motion")
@@ -414,12 +414,19 @@ def _check(s, where):
     if jm and not (all(math.isfinite(v) for r in jm for v in r)
                    and abs(jm[0][0] * jm[1][1] - jm[0][1] * jm[1][0]) > 1e-6):
         fail("[camera] px_per_mm_head must be finite and not singular (or [] when not measured)")
-    op = s.focusfield
+    check_focus_fixture(s.focusfield, s.printer.z_max, where)
+
+
+def check_focus_fixture(op, printer_z_max, where="settings"):
+    """Validate the optical configuration from machine settings or a sensor profile."""
+    def fail(msg):
+        raise SettingsError(f"{where}: {msg}")
+
     numeric = (op.safe_z_min_mm, op.safe_z_max_mm, op.reference_z_mm, op.reference_wd_mm,
                op.minimum_wd_mm, op.wd_uncertainty_mm, op.position_tolerance_mm, op.z_speed_mm_s)
     if not all(math.isfinite(x) for x in numeric):
         fail("[focusfield] all distances and speeds must be finite")
-    if not 0 <= op.safe_z_min_mm <= op.reference_z_mm <= op.safe_z_max_mm <= s.printer.z_max:
+    if not 0 <= op.safe_z_min_mm <= op.reference_z_mm <= op.safe_z_max_mm <= printer_z_max:
         fail("[focusfield] safe Z bounds and reference must lie inside 0..printer.z_max")
     if not (0 < op.minimum_wd_mm and op.wd_uncertainty_mm >= 0
             and 0 < op.position_tolerance_mm <= 0.1 and 0 < op.z_speed_mm_s <= 10):

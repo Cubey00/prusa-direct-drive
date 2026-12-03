@@ -157,6 +157,20 @@ An existing OpenCV pinhole calibration can be imported as JSON with `camera_seri
 `image_size_px` as `[width, height]`, a 3×3 `camera_matrix`, and a flat `dist_coeffs`
 array in OpenCV order `[k1, k2, p1, p2, k3]`. The last coefficient is optional.
 
+## Save and reuse a sensor profile
+
+In real mode, both Focus-Field tabs share the same **Sensor profile** selection. Start with
+**Machine settings**, record the two measured Z/WD pairs, set the fixture limits, and enter the
+usual sweep. Click **Save sensor profile…** to give this setup a name. The profile keeps the
+reference record, fixture settings, nominal working distance, step, and centered or manual
+sweep bounds. Profiles are local to the app and the selected machine settings file.
+
+To reuse a setup, select its profile and confirm the mounted setup. The distances stay editable
+for the current run. To retain edits, click **Save sensor profile…** and choose **Update** or
+**Save as new profile…**. Fixture and reference edits on a named profile also require this save
+to persist. A changed reference creates a new calibration record and requires the fixture
+checks again. Switching setups clears the previous setup's session checks.
+
 ## Configure a physical fixture
 
 Physical scans are disabled in the shipped settings. Edit **the existing**
@@ -202,8 +216,9 @@ until the applicable checks and the measured WD record are supplied.
 Setting flags is an operator attestation, not something inferred from a successful software test.
 
 **Fixture settings…** under **Physical fixture and safety checks** sets the safe Z range,
-`firmware_id` and the flags `measured`, `motion_safety_verified`, `camera_pipeline_verified`,
-`frame_timing_verified` and `enabled` in `machine_settings.toml` (you can also edit the file).
+minimum working distance, `firmware_id` and the flags `measured`, `motion_safety_verified`, `camera_pipeline_verified`,
+`frame_timing_verified` and `enabled`. The **Machine settings** selection saves these to
+`machine_settings.toml` (you can also edit the file).
 Save asks for a check box and the word `VERIFIED` typed out, and the window says what still blocks
 **Allow motion** (for example a missing WD reference). These saved flags are separate from the
 tick boxes on the tab, which only count for the current session: motion needs both. Under the
@@ -212,6 +227,9 @@ buttons the tab says which saved flags still block motion. Saving a new WD refer
 The software does not perform those physical verifications or authorize unattended use.
 
 ### Record the physical WD reference (no automatic motion)
+
+The steps below use the **Machine settings** selection. For a named profile, the same dialog
+opens the saved pairs for editing and applies any changes to the current setup.
 
 Use **Record measured WD reference… (no motion)**, with motion disabled. Its **Safe Z range** box
 sets `safe_z_min_mm` / `safe_z_max_mm` in `[focusfield]` (0–0 until set; **Fixture settings…**

@@ -44,6 +44,7 @@ from .run_controls import RunControls
 from .run_settings import RunSettingsBox
 from .focusfield_panel import FocusFieldPanel
 from .guided_focusfield_panel import GuidedFocusFieldPanel
+from .sensor_profiles import SensorProfiles
 from .repeatability_panel import RepeatabilityPanel
 
 PREVIEW_HEIGHT = 130       # px: the model preview under the camera image stays small
@@ -187,10 +188,14 @@ class MainWindow(QMainWindow):
         split.setCollapsible(0, False)
         split.setCollapsible(2, False)
         split.setSizes([430, 760, 430])
+        self.sensor_profiles = SensorProfiles(machine_settings.load().path)
         self.focusfield = FocusFieldPanel(self)
         self.focusfield.hardwareActivityChanged.connect(self._optical_activity)
         self.guided_focusfield = GuidedFocusFieldPanel(self)
         self.guided_focusfield.hardwareActivityChanged.connect(self._optical_activity)
+        for panel in self._focusfield_panels:
+            self.sensor_profiles.changed.connect(panel.sync_sensor_profile)
+            panel.sync_sensor_profile(bool(self.sensor_profiles.active))
         self.repeatability = RepeatabilityPanel(
             self.runs_folder(), self._prepare_repeatability,
             printer_link=lambda: link_from_settings(self.settings) if self.printer.configured() else None,

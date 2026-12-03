@@ -512,7 +512,7 @@ def test_fixture_settings_dialog_saves_the_flags_only_when_confirmed(qtbot, tmp_
 
     path = tmp_path / "machine_settings.toml"
     shutil.copy(DEFAULT_PATH, path)
-    save_values("focusfield", dict(safe_z_max_mm=60.0, reference_z_mm=40.0), path=path)
+    save_values("focusfield", dict(safe_z_max_mm=60.0, reference_z_mm=40.0, camera_serial=""), path=path)
     fixture = replace(load(path).focusfield, fixture_id="mount", calibration_id="wd-1", camera_serial="123",
                       wd_uncertainty_mm=0.05)
     dialog = FixtureSettingsDialog(None, fixture, 270, save=lambda v: save_values("focusfield", v, path=path))
@@ -532,7 +532,7 @@ def test_fixture_settings_dialog_saves_the_flags_only_when_confirmed(qtbot, tmp_
     values = dialog.values()
     assert values["safe_z_min_mm"] == 33 and values["firmware_id"] == "6.10.100"
     assert all(values[key] for key in dialog.flags)
-    # The real file has no WD reference yet, so enabling is refused there and nothing is written.
+    # The file still lacks a configured camera serial, so enabling is refused.
     warnings = []
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[2]))
     dialog.save()

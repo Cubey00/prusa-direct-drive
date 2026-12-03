@@ -1,14 +1,13 @@
 """Operator-entered optical setup records; these dialogs never move hardware."""
+from dataclasses import replace
 import getpass
-import json
-from pathlib import Path
 
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (QApplication, QCheckBox, QComboBox, QDialog, QDialogButtonBox, QDoubleSpinBox,
                                QFormLayout, QFrame, QGridLayout, QGroupBox, QLabel, QLineEdit, QMessageBox,
                                QPushButton, QScrollArea, QStyle, QVBoxLayout, QWidget)
 
-from focusfield.calibration import WDReference, XYClearance
+from focusfield.calibration import WDReference, XYClearance, validate_reference
 from focusfield.setup import ScoutRecipe, suggest_scout
 
 
@@ -20,9 +19,8 @@ DEFAULT_UNCERTAINTY_MM = 0.05  # a caliper depth rod read with care
 def _previous_record(fixture):
     """The last saved WD reference, to offer its descriptions again. Any problem: none."""
     try:
-        path = Path(fixture.wd_reference_record)
-        return json.loads(path.read_text(encoding="utf-8")) if fixture.wd_reference_record and path.is_file() else {}
-    except (OSError, ValueError):
+        return validate_reference(fixture)
+    except (OSError, ValueError, TypeError, AttributeError):
         return {}
 
 
@@ -89,7 +87,7 @@ class WDReferenceDialog(QDialog):
     wrong before Save is allowed. `read_z` (optional) returns the printer's current Z; it only
     reads, it never moves anything."""
 
-    def __init__(self, parent, fixture, *, camera_serial=None, read_z=None, z_max=None):
+    def __init__(self, parent, fixture, *, camera_serial=None, read_z=None, z_max=None, profile_draft=False):
         super().__init__(parent)
         self.fixture = fixture
         self.read_z = read_z
@@ -97,6 +95,9 @@ class WDReferenceDialog(QDialog):
         self.record = None
         self.safe_range = None            # (min, max) entered here; saved together with the record
         previous = _previous_record(fixture)
+        if camera_serial and str(camera_serial) != fixture.camera_serial:
+            previous = {}
+        self.previous = previous
         self.setWindowTitle("Record measured working distance (no motion)")
         body = QWidget()
         layout = QVBoxLayout(body)
@@ -122,9 +123,9 @@ class WDReferenceDialog(QDialog):
         serial = str(camera_serial or fixture.camera_serial or "").strip()
         self.camera_serial = QLineEdit(serial)
         if serial:
-            self.camera_serial.setReadOnly(True)
+            self.camera_serial.setReadOnly(bool(camera_serial))
             serial_hint = ("Read from the camera (last frame or loaded lens calibration)." if camera_serial
-                           else "From the saved settings.")
+                           else "From the saved settings. Edit it if the mounted camera changed.")
         else:
             self.camera_serial.setPlaceholderText("unknown: press Check chart once, then reopen this window")
             serial_hint = ("Not known yet. Press Check chart once so the camera reports its serial, or type the "
@@ -178,8 +179,8 @@ class WDReferenceDialog(QDialog):
             "The printer Z values between which the bed with the chart may stand without the lens or housing "
             "touching it. A smaller Z brings the bed closer. Raise the bed with the printer's menu until the "
             "lens almost touches the chart, and take that Z plus a margin (e.g. 2 mm) as the closest; the "
-            f"farthest is the largest Z you want to use{top}. Saved in machine_settings.toml [focusfield] "
-            "together with this record."), 2, 0, 1, 3)
+            f"farthest is the largest Z you want to use{top}. The range is recorded with both measurements."),
+            2, 0, 1, 3)
         layout.addWidget(limits)
 
         # --- the two measurements ----------------------------------------------------------
@@ -188,12 +189,16 @@ class WDReferenceDialog(QDialog):
         grid.addWidget(QLabel("Printer Z"), 0, 1)
         grid.addWidget(QLabel("Measured WD"), 0, 3)
         start_z = fixture.reference_z_mm or fixture.safe_z_min_mm
+        # A new reference needs two independent measurements. Only prefill a validated record.
+        pairs_to_show = (
+            ("Position 1", previous.get("reference_z_mm", start_z), previous.get("reference_wd_mm", 0)),
+            ("Position 2 (check)", previous.get("check_z_mm", min(start_z + 1, fixture.safe_z_max_mm)),
+             previous.get("check_wd_mm", 0)),
+        )
         self.z, self.wd = [], []
-        # WDs start blank on purpose: a guessed pair would pass the check without anything measured.
-        for row, (name, z) in enumerate((("Position 1", start_z),
-                                         ("Position 2 (check)", min(start_z + 1, fixture.safe_z_max_mm))), start=1):
+        for row, (name, z, wd) in enumerate(pairs_to_show, start=1):
             grid.addWidget(QLabel(name), row, 0)
-            z_box, wd_box = self._mm_box(z), self._mm_box(0)
+            z_box, wd_box = self._mm_box(z), self._mm_box(wd)
             wd_box.setSpecialValueText("measure")
             grid.addWidget(z_box, row, 1)
             read = QPushButton("Read from printer")
@@ -215,6 +220,8 @@ class WDReferenceDialog(QDialog):
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         self.save_button = buttons.button(QDialogButtonBox.Save)
+        if profile_draft:
+            self.save_button.setText("Apply to setup")
         buttons.accepted.connect(self.save)
         buttons.rejected.connect(self.reject)
         self._fit = scrolling_dialog(self, body, buttons)
@@ -318,7 +325,11 @@ class WDReferenceDialog(QDialog):
 
     def save(self):
         try:
-            self.record = WDReference.measured(**self.values())
+            values = self.values()
+            if self.previous and all(self.previous[key] == value for key, value in values.items()):
+                self.record = WDReference(**self.previous)
+            else:
+                self.record = WDReference.measured(**values)
         except ValueError as exc:
             QMessageBox.warning(self, "WD reference", str(exc))
             return
@@ -326,9 +337,10 @@ class WDReferenceDialog(QDialog):
         self.accept()
 
 
-def measured_wd_dialog(parent, fixture, *, camera_serial=None, read_z=None, z_max=None):
+def measured_wd_dialog(parent, fixture, *, camera_serial=None, read_z=None, z_max=None, profile_draft=False):
     """(record, (safe_z_min_mm, safe_z_max_mm)) or (None, None) when cancelled."""
-    dialog = WDReferenceDialog(parent, fixture, camera_serial=camera_serial, read_z=read_z, z_max=z_max)
+    dialog = WDReferenceDialog(parent, fixture, camera_serial=camera_serial, read_z=read_z, z_max=z_max,
+                               profile_draft=profile_draft)
     dialog.exec()
     return dialog.record, dialog.safe_range
 
@@ -495,7 +507,7 @@ class FixtureSettingsDialog(QDialog):
     setup, so Save asks for a check box and the word VERIFIED typed out, like the sensor
     offset. The tick boxes on the tab only count for one session; these stay."""
 
-    def __init__(self, parent, fixture, printer_z_max, save=None):
+    def __init__(self, parent, fixture, printer_z_max, save=None, *, profile_draft=False):
         super().__init__(parent)
         from machine_settings import save_values
         self.fixture, self.saved = fixture, None
@@ -504,10 +516,10 @@ class FixtureSettingsDialog(QDialog):
         body = QWidget()
         layout = QVBoxLayout(body)
         layout.setContentsMargins(0, 0, 0, 0)
-        intro = QLabel(
-            "Saved in [focusfield] of machine_settings.toml and kept after a restart. Tick an item only "
-            "after checking it on the printer yourself: the software cannot check these. The tick boxes "
-            "on the tab are separate and only count for this session.")
+        storage = ("Apply to the current setup, then use Save sensor profile to keep these settings. "
+                   if profile_draft else "Saved in [focusfield] of machine_settings.toml. ")
+        intro = QLabel(storage + "Tick an item only after checking it on the printer yourself. "
+                       "The tick boxes on the tab are separate and only count for this session.")
         intro.setWordWrap(True)
         layout.addWidget(intro)
 
@@ -521,10 +533,15 @@ class FixtureSettingsDialog(QDialog):
             box.setSuffix(" mm")
             box.setValue(value)
         form.addRow("Closest safe Z", self.safe_min)
-        form.addRow("", _hint("The lowest printer Z at which nothing touches (mechanical). Motion also never "
-                              f"brings the chart closer to the lens than {fixture.minimum_wd_mm:g} mm "
-                              "(minimum_wd_mm); the higher of the two limits wins."))
+        form.addRow("", _hint("The lowest printer Z at which nothing touches the sensor, housing, or nozzle."))
         form.addRow("Farthest safe Z", self.safe_max)
+        self.minimum_wd = QDoubleSpinBox()
+        self.minimum_wd.setDecimals(3)
+        self.minimum_wd.setRange(0.001, max(500, fixture.minimum_wd_mm))
+        self.minimum_wd.setSuffix(" mm")
+        self.minimum_wd.setValue(fixture.minimum_wd_mm)
+        form.addRow("Minimum working distance", self.minimum_wd)
+        form.addRow("", _hint("Minimum lens-to-chart clearance. Motion respects both this and the safe Z range."))
         self.firmware = QLineEdit(fixture.firmware_id)
         self.firmware.setPlaceholderText("e.g. 6.10.100")
         form.addRow("Firmware", self.firmware)
@@ -554,10 +571,12 @@ class FixtureSettingsDialog(QDialog):
 
         buttons = QDialogButtonBox(QDialogButtonBox.Save | QDialogButtonBox.Cancel)
         self.save_button = buttons.button(QDialogButtonBox.Save)
+        if profile_draft:
+            self.save_button.setText("Apply to setup")
         buttons.accepted.connect(self.save)
         buttons.rejected.connect(self.reject)
         self._fit = scrolling_dialog(self, body, buttons)
-        for box in (self.safe_min, self.safe_max):
+        for box in (self.safe_min, self.safe_max, self.minimum_wd):
             box.valueChanged.connect(self.update_check)
         for widget in (*self.flags.values(), self.sure):
             widget.toggled.connect(self.update_check)
@@ -574,11 +593,12 @@ class FixtureSettingsDialog(QDialog):
     def values(self):
         values = dict(safe_z_min_mm=round(self.safe_min.value(), 3), safe_z_max_mm=round(self.safe_max.value(), 3),
                       firmware_id=self.firmware.text().strip())
+        if self.minimum_wd.value() != self.fixture.minimum_wd_mm:
+            values["minimum_wd_mm"] = self.minimum_wd.value()
         values.update({key: box.isChecked() for key, box in self.flags.items()})
         return values
 
     def problems(self):
-        from dataclasses import replace
         v = self.values()
         issues = []
         if v["safe_z_min_mm"] >= v["safe_z_max_mm"]:
@@ -608,7 +628,7 @@ class FixtureSettingsDialog(QDialog):
         self.accept()
 
 
-def fixture_settings_dialog(parent, fixture, printer_z_max):
-    dialog = FixtureSettingsDialog(parent, fixture, printer_z_max)
+def fixture_settings_dialog(parent, fixture, printer_z_max, *, save=None, profile_draft=False):
+    dialog = FixtureSettingsDialog(parent, fixture, printer_z_max, save=save, profile_draft=profile_draft)
     dialog.exec()
     return dialog.saved
