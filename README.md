@@ -488,7 +488,7 @@ starts; a wrong value gives a clear error with section and key. Change values he
 | `[raster]`, `[fiducials]` | Cell pitch and margins; cone size and positions (the tip is rounded, radius 1.5 mm in `slicing/config.py`, because a sharp tip prints badly). |
 | `[dock]` | Sensor holder: pickup position, line-up row, approach speeds, keep-out X range in front of the holder, park position. |
 | `[sensor]` | Nozzle → sensor offset (measured by the calibration), hover clearance, size. |
-| `[forces]` | Contact detection, force limits (a touch aborts above 1100 g), force guard (trip 1200 g, drop ≤ 30 mm). |
+| `[forces]` | Contact detection, force limits (a touch aborts above 1100 g), force guard (trip 1200 g, drop ≤ 30 mm), `telemetry_max_age_s` (moves stop when the newest load cell sample is older; 0.25 s, not yet measured). |
 | `[calibration]` | Tolerances and the saved cone positions (`cone_F1..F3`). |
 | `[camera]`, `[focusfield]` | Camera scale and orientation (written by the automatic calibration) and Focus-Field defaults. |
 
@@ -546,6 +546,15 @@ the press, so the real force stays near each target even when the current scale 
   into) the parts. Fix: hang the sensor in its holder, move the head right of the holder, let the printer home all axes, then **Pick up sensor head**.
 - **Force guard**: above 1200 g the bed drops by at most 30 mm, and it drops again only after a new
   move (so drift or a hand on the sensor can't walk the bed to the bottom).
+- **Load cell data lost**: the force arrives over the network (UDP metrics). When the newest valid
+  sample is older than `[forces] telemetry_max_age_s` (0.25 s, a conservative starting value still
+  to be validated on the hardware), every move watched by the force (touch, slow approach, press
+  step, automatic calibration presses) is stopped at once (M410) and does not go on; the result
+  says *Load cell data lost* (status `telemetry_lost`). The force guard then also stops any move
+  that is running and shows *LOAD CELL DATA LOST*. Without fresh data the jogger refuses **Bed up**
+  (lowering the bed still works), and a photo is not labelled with an old force: its name says
+  `F-unknown` and the force column stays empty. A software check is no emergency stop: keep the
+  printer's own stop within reach.
 - **Bed up** is refused in the calibration jogger once the sensor feels more than 100 g.
 - Only **one program** may own the printer and the camera; a refusal names the program and PID
   that holds it.
@@ -563,6 +572,7 @@ the press, so the real force stays near each target even when the current scale 
 | Sensor stops far above the parts / Z values strange | The printer restarted and lost Z. Take the sensor off, home all axes on the printer, put it back. |
 | The procedure stops in the air ("touched" nothing) | A false contact: see the false-alarm check; raise `[forces] contact_hold_s` (e.g. 0.3–0.4). |
 | No force data / empty force graph | Firewall rule for UDP 8514 missing (run `laptop_setup.ps1` again), or confirm the metrics address on the printer's screen. |
+| *Load cell data lost: the last sample is … s old* | The force stream from the printer stopped during or before a move, so the move was stopped. Check the network cable and that the printer still sends metrics (force graph moving), then start the step again. Frequent stops with a good cable: the limit `[forces] telemetry_max_age_s` may be too tight for this network; measure before raising it. |
 | *Printer not reachable* (PrusaLink) | Network cable, fixed address; `ping 192.168.50.2` must answer. |
 | No purge line / poor prints | Plates sliced before the fix: import the dataset again. Check the filament and the nozzle type (the profile assumes a 0.4 HF nozzle). |
 | Program slow to start | Should be ~2 s now even with 40-part plates; if not, update with `git pull`. |
