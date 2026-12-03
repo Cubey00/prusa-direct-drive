@@ -98,7 +98,7 @@ def do_point(w, p, x, y, z=85.2):
 
 
 def test_button_opens_the_wizard_and_asks_for_a_plate_first(win):
-    assert win.left.calib_btn.text() == "Start calibration"
+    assert win.left.calib_btn.text() == "Start manual calibration"
     win.left.calib_btn.click()
     wiz = win.wizard
     assert wiz.isVisible() and "Open a plate first" in wiz.text_label.text()

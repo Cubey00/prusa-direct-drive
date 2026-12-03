@@ -101,6 +101,15 @@ def test_fiducial_tip_height():
     assert fiducial().bounds[1][2] == pytest.approx(cfg.FIDUCIAL_HEIGHT)
 
 
+def test_fiducial_tip_is_rounded():
+    """A sharp tip did not print well: the top is a sphere cap, still watertight, base unchanged."""
+    m = fiducial()
+    assert m.is_watertight
+    assert m.bounds[1][0] - m.bounds[0][0] == pytest.approx(cfg.FIDUCIAL_BASE_D, abs=0.01)
+    near_top = m.vertices[m.vertices[:, 2] > cfg.FIDUCIAL_HEIGHT - 0.3]
+    assert 2 * abs(near_top[:, :2]).max() > 1.0          # a sharp 8/5 cone: 0.48 mm across here
+
+
 def test_overhang_dome_up_ok_dome_down_needs_support():
     dome = half_sphere(10)
     assert overhang_area(dome) == pytest.approx(0, abs=1e-6)

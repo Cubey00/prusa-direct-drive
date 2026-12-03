@@ -160,14 +160,21 @@ def correction_mm(j, contact_px, centre_px):
     return float(d[0]), float(d[1])
 
 
-def broyden(j, dh_mm, dc_px):
+def broyden(j, dh_mm, dc_px, min_mm=0.0, max_change=None):
     """J corrected with one more observation: the head moved dh_mm and the imprint moved dc_px
-    (Broyden's update: the smallest change to J that explains this move)."""
+    (Broyden's update: the smallest change to J that explains this move).
+    The imprint centre is only known to ~0.5 mm on the printer, so a short move (< min_mm) says
+    more about that noise than about J, and an update that would change J by more than max_change
+    (relative, Frobenius) is a bad photo: both leave J as it is. On the printer one 0.8 mm move with
+    a noisy centre once turned dv/dy from -19 to +83 px/mm and sent the next cone the wrong way."""
     dh, dc = np.asarray(dh_mm, float), np.asarray(dc_px, float)
     n = float(dh @ dh)
-    if n < 1e-6:
+    if n < max(1e-6, min_mm ** 2):
         return j
-    new = j + np.outer(dc - j @ dh, dh) / n
+    change = np.outer(dc - j @ dh, dh) / n
+    if max_change is not None and np.linalg.norm(change) > max_change * np.linalg.norm(j):
+        return j
+    new = j + change
     return new if abs(np.linalg.det(new)) > 1e-6 else j
 
 

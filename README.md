@@ -77,8 +77,8 @@ Do this once per laptop. The full step-by-step version with screenshots-in-words
    user `maker`), **Test connection**, **Save**. It is stored on this laptop only.
 
 **Check:** *Printer (PrusaLink)* shows **● Connected**, *Photo control* shows a live image,
-**Mini test set** ends with "All plates sliced", and **Start calibration** opens its window
-without a printer error.
+**Mini test set** ends with "All plates sliced", and **More calibration options > Start manual
+calibration** opens its window without a printer error.
 
 ---
 
@@ -110,7 +110,8 @@ Three tabs:
 On the first tab:
 
 - **Left column**: **Print plates** (import, filament, plates), **Printer (PrusaLink)** (print,
-  status), **Calibration** (sensor offset, **Start calibration**).
+  status), **Calibration** (the blue **Calibrate** button; the rest under **More calibration
+  options**).
 - **Centre**: **Photo control** (live camera image, **Take photo**, exposure, gain, LED ring), a small model
   preview, and the folded **Model control** (rotate the model, add touch points by clicking).
 - **Right column** (scrolls): the folded points list, **Measure** (the measuring buttons and
@@ -259,8 +260,13 @@ still applies. The printer box shows whether the command was sent or skipped.
 
 ### 5.3 Calibrate (find the plate with the sensor)
 
-Put the sensor back on the head and click the blue **Start calibration**. Choose one of three
-modes (the choice is remembered on this laptop):
+Put the sensor back on the head, open a printed plate and click the blue **Calibrate**: the
+automatic calibration on all three cones (see *Automatic calibration* below). That is the only
+button in the Calibration box; everything else is under **More calibration options**: the sensor
+offset, the automatic calibration on two chosen cones, and the manual calibration.
+
+**Start manual calibration** (under More calibration options) puts the sensor on the cones by hand
+with a jogger. Choose one of three modes (the choice is remembered on this laptop):
 
 | Mode | When | What it does |
 |---|---|---|
@@ -283,13 +289,25 @@ Per cone, one step at a time:
 After the last cone the program fits the plate. **Calibration successful! … Position known** saves
 the head position on the cone(s) and the measured **sensor offset** (nozzle → sensor) in
 `machine_settings.toml`. The next calibration drives straight to the saved spot. The offset is
-shown above **Start calibration**; **Adjust...** changes it by hand (only if you are sure).
+shown under **More calibration options**; **Adjust...** changes it by hand (only if you are sure).
 
 #### Automatic calibration
 
-Below **Start calibration** is the **Automatic calibration** heading: choose **two cones** (default
-1 – front left and 2 – front right; far apart gives the best rotation) and click
-**Start automatic calibration**. No jogging by hand; it needs the camera and the LED light on.
+**Calibrate** touches all three cones, compares a photo before and after each touch and moves the
+head towards the cone's centre, then saves all three cones and the sensor offset. No jogging by
+hand; it needs a plate open, the camera and the LED light on. Tactile MNIST plates need all three:
+their bed plane goes through three *measured* cone tips. The saved cones then hold for every later
+print in the same place, so **Print and measure** can start from an empty bed.
+
+It is tolerant: the head does not have to stand exactly on a cone, because the photo says how far
+off it still is and that is added to the saved position. It stops touching a cone within 0.5 mm,
+and when 6 touches are used up, or a retouch leaves no clear imprint, the best estimate so far
+counts (if it was within 2 mm). A cone the head cannot reach (with the lower sensor head cone 1 is
+about 5 mm left of the head's travel) is computed from the photo. The result says which cones were
+a best estimate or computed.
+
+Under **More calibration options**, **Calibrate these two cones only** does the same on two chosen
+cones (a little quicker; the third follows for this session and is saved empty).
 
 **How it works, with all the maths step by step** (the photo subtraction, the contrast check,
 finding the imprint centre, pixels to millimetres, the corrections and the plate fit):
@@ -317,8 +335,9 @@ position is done first; the other cone is then predicted from it and their dista
 (so a not-yet-measured sensor offset can't send the head next to the cone). If the window isn't found
 in the photo it aims at the centre of the frame instead. A cone whose centre lies just beyond the head's reach
 (cones at bed X 10 can be 0.2 mm past the spacer-block limit) gets its exact centre computed from
-the photo. With the two cones the plate's shift and rotation are known; the cone positions and the
-sensor offset are saved like a manual calibration, and Measure uses them. Every before / after /
+the photo. With two cones the plate's shift and rotation are known (the third follows for this
+session); with all three every cone is measured. The measured cone positions and the sensor offset
+(averaged over them) are saved like a manual calibration, and Measure uses them. Every before / after /
 difference image (green dot = centre of the imprint, red cross = the target, the centre of the
 sensor window), one overview per touch (`calibration cone N, try K.png`: before, after,
 difference and the points, with a legend) and `autocal.json` go into
@@ -455,7 +474,7 @@ starts; a wrong value gives a clear error with section and key. Change values he
 | `[prusalink]` | Printer address and user (the password stays in the app). |
 | `[printing]` | Filament, bed probe points, purge line position (`purge_start_x`, `purge_y`). |
 | `[printer]`, `[work_area]` | Bed size, travel limits, usable area, Z max. |
-| `[raster]`, `[fiducials]` | Cell pitch and margins; cone size and positions. |
+| `[raster]`, `[fiducials]` | Cell pitch and margins; cone size and positions (the tip is rounded, radius 1.5 mm in `slicing/config.py`, because a sharp tip prints badly). |
 | `[dock]` | Sensor holder: pickup position, line-up row, approach speeds, keep-out X range in front of the holder, park position. |
 | `[sensor]` | Nozzle → sensor offset (measured by the calibration), hover clearance, size. |
 | `[forces]` | Contact detection, force limits (a touch aborts above 1100 g), force guard (trip 1200 g, drop ≤ 30 mm). |

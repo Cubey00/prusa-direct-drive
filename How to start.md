@@ -169,7 +169,7 @@ by itself as soon as the printer is connected. The top left of the printer box t
 | Printer (PrusaLink) | **● Connected** and the printer status | Cable, fixed address (step 6), password (step 8) |
 | Photo control | Live camera image, **Take photo** is blue | SDK (step 5), camera on USB 3, laptop restarted |
 | Print plates | After **Mini test set**: "All plates sliced" | PrusaSlicer 2.9+ (step 4) |
-| Calibration | With **Start calibration**: the steps in the calibration window, no error about the printer | USB cable to the printer, printer on |
+| Calibration | With **More calibration options > Start manual calibration**: the steps in the calibration window, no error about the printer | USB cable to the printer, printer on |
 
 ---
 
@@ -181,12 +181,12 @@ by itself as soon as the printer is connected. The top left of the printer box t
    away.
 2. **Print.** Take the sensor off the print head. Then click the green **Print this plate** button
    and stay with the printer until the first layer is down.
-3. **Calibrate.** Put the sensor back on the head and click the blue **Start calibration** button.
-   Choose **All 3 cones**, **Only cone 2** or (when the calibration is already right) **Home X and
-   Y only**, and follow the steps: per cone, first **Go to cone N**, then put the sensor exactly on
-   the tip with the jog buttons, and then **Send position of cone N**. Above the button you see the
-   offset between the nozzle and the sensor head. Only change it if you are sure it is wrong; the
-   calibration measures it itself.
+3. **Calibrate.** Put the sensor back on the head and click the blue **Calibrate** button: it
+   finds all three cones by itself with touches and photos (camera and light on) and saves them.
+   Under **More calibration options** are the sensor offset (only change it if you are sure it is
+   wrong; the calibration measures it itself), a two-cone calibration and **Start manual
+   calibration** (per cone **Go to cone N**, jog the sensor onto the tip, **Send position of
+   cone N**).
 4. **Measure.** In **Measure**, **Hover 1 cm above point 1** puts the sensor above the first part,
    **Move very slowly until the sensor touches the object** makes the first touch, **Go 0.1 mm
    down** presses deeper in steps, and **Go to next point** moves on to the next part.

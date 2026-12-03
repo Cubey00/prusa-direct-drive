@@ -208,13 +208,14 @@ class MainWindow(QMainWindow):
         self.left.runs_folder_btn.clicked.connect(self.choose_runs_folder)
         self.left.calib_btn.clicked.connect(self.start_calibration)
         self.autocal = AutoCalibration(self)
-        self.left.auto_btn.clicked.connect(self.start_auto_calibration)
+        self.left.auto_btn.clicked.connect(lambda: self.start_auto_calibration(all_three=True))
+        self.left.auto_two_btn.clicked.connect(lambda: self.start_auto_calibration(all_three=False))
         self.autocal.statusChanged.connect(self._auto_status)
         self.autocal.finished.connect(self._auto_finished)
         self.photo.frameGrabbed.connect(self.autocal.on_frame)
         for box in (self.left.auto_cone_a, self.left.auto_cone_b):
             box.currentIndexChanged.connect(lambda *_: self.settings.setValue(
-                "calibration/auto_cones", ",".join(self.left.auto_cones())))
+                "calibration/auto_cones", f"{self.left.auto_cone_a.currentData()},{self.left.auto_cone_b.currentData()}"))
         saved = str(self.settings.value("calibration/auto_cones", "F1,F2")).split(",")
         for box, name in zip((self.left.auto_cone_a, self.left.auto_cone_b), saved):
             i = box.findData(name)
@@ -377,7 +378,7 @@ class MainWindow(QMainWindow):
         cal.face.update(face)
         self.left.set_cal_points(cal)
         self.left.link_label.setText(f"Plate loaded ({Path(model_path).with_suffix('.json').name}); "
-                                     "click Start calibration")
+                                     "click Calibrate")
         return True
 
     def update_face(self):
@@ -423,8 +424,9 @@ class MainWindow(QMainWindow):
         self.left.set_diagnostics(text, "warning" if issues else "ok")
 
     # ---------------- automatic calibration ----------------
-    def start_auto_calibration(self):
-        """'Start automatic calibration': two cones touched and centred with photos (auto_calibration.py)."""
+    def start_auto_calibration(self, all_three=True):
+        """'Calibrate': all three cones touched and centred with photos (auto_calibration.py); the
+        two-cone 'Calibrate' under More calibration options: the two chosen cones."""
         if self.focusfield.hardware_active or self.thread is not None or self._measuring or self._proc:
             self._auto_status("The printer is in use (a run, a scan or Measure): wait until it is done.", "error")
             return
@@ -436,10 +438,11 @@ class MainWindow(QMainWindow):
             self._auto_status(PENDING_MESSAGE, "error")
             return
         self._invalidate_benchmark_plan()
-        for b in (self.left.auto_btn, self.left.calib_btn, self.measure.proc_btn, self.measure.hover_btn):
+        for b in (self.left.auto_btn, self.left.auto_two_btn, self.left.calib_btn, self.measure.proc_btn,
+                  self.measure.hover_btn):
             b.setEnabled(False)
         try:
-            self.autocal.start(self.left.auto_cones())
+            self.autocal.start(list(calibration.POINTS) if all_three else self.left.auto_cones())
         finally:
             if not self.autocal.active:
                 self._auto_finished(False)
@@ -452,6 +455,7 @@ class MainWindow(QMainWindow):
     def _auto_finished(self, ok):
         self.photo.lighting.end_capture("calibration")
         self.left.auto_btn.setEnabled(True)
+        self.left.auto_two_btn.setEnabled(True)
         self.left.calib_btn.setEnabled(True)
         self._set_measure_buttons(self._measuring is None)
         if ok:
@@ -737,8 +741,20 @@ class MainWindow(QMainWindow):
                         errors.append(str(e))
                 else:
                     return f"No part of this plate can be measured: {errors[0]}"
-        except (machine_settings.SettingsError, measure.MeasureError) as e:
+        except machine_settings.SettingsError as e:
             return str(e)
+        except measure.MeasureError as e:
+            text = str(e)
+            missing = [p[1] for p in ("F1", "F2", "F3") if not settings.calibration.cone_position(p)]
+            if self._benchmark_plate and missing:
+                # The bed is empty before the print; what is missing is a SAVED cone position.
+                text = (f"Tactile MNIST plates are measured against a plane through all three cone tips, and "
+                        f"the saved calibration has no position for cone {', '.join(missing)} yet. The "
+                        "saved positions are reused for every new print in the same place, so this is needed "
+                        "only once: print a plate with Print this plate, then press Calibrate in the "
+                        "Calibration box (it measures all three cones). After that, "
+                        "Print and measure works from an empty bed.")
+            return "Nothing was printed, because measuring this plate after the print would fail.\n\n" + text
         if self.measure.max_force.value() >= settings.forces.max_force_g:
             return f"Max force must stay below {settings.forces.max_force_g:g} g ([forces] max_force_g)."
         return None

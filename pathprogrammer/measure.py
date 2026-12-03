@@ -68,7 +68,7 @@ def machine_points(session_cal, settings, manifest=None):
         b2 = fids[SINGLE_POINT]
         return ({p: (f2[0] + fids[p]["x"] - b2["x"], f2[1] + fids[p]["y"] - b2["y"]) for p in calibration.POINTS},
                 "saved position of cone 2")
-    return None, "Calibrate first (Start calibration): the printer does not know where the cones are yet."
+    return None, "Calibrate first (Calibrate, in the Calibration box): the printer does not know where the cones are yet."
 
 
 def camera_orientation(settings):
@@ -108,7 +108,7 @@ def hover_target(manifest, settings, session_cal=None, part_index=0, hover=HOVER
         raise MeasureError(f"Point {part_index + 1} does not exist: the plate has {len(manifest['parts'])} parts.")
     if not settings.sensor.measured and not any(settings.calibration.cone_position(p) for p in calibration.POINTS):
         raise MeasureError("The sensor height has not been measured yet: no successful calibration has been "
-                           "saved. Calibrate first until 'Calibration successful!' (Start calibration), otherwise the "
+                           "saved. Calibrate first (Calibrate, in the Calibration box), otherwise the "
                            "sensor can crash into the part.")
     machine, source = machine_points(session_cal, settings, manifest)
     if machine is None:

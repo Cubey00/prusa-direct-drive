@@ -29,6 +29,9 @@ MIN_GAP = SETTINGS.raster.min_gap
 FIDUCIAL_INSET = SETTINGS.fiducials.inset
 FIDUCIAL_BASE_D = SETTINGS.fiducials.base_diameter
 FIDUCIAL_HEIGHT = SETTINGS.fiducials.height
+# The tip is rounded (a sphere cap of this radius, tangent to the flanks): a sharp 5 mm tip did not
+# print well. The top stays at FIDUCIAL_HEIGHT, so the calibrated tip height is unchanged.
+FIDUCIAL_TIP_RADIUS = 1.5
 
 # ---------------- checks ----------------
 OVERHANG_ANGLE = 45.0          # degrees from vertical; steeper downward faces need support

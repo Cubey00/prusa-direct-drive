@@ -147,3 +147,22 @@ def test_notify_publishes_json_and_reports_problems():
     notify.send_async(None, "bep-printer-abcdefgh", "x", opener=offline, done=errors.append).join(5)
     assert errors and "internet" in errors[0]
     assert notify.TOPIC_RE.fullmatch(notify.new_topic())
+
+
+def test_a_benchmark_plate_without_three_saved_cones_explains_what_to_do(seq, monkeypatch):
+    """Before the print the bed is empty: what is missing is a SAVED cone position, and the message
+    must say so instead of asking to calibrate cones that are not printed yet."""
+    from pathprogrammer import measure
+    import machine_settings
+    w = seq
+    w._benchmark_plate = True
+    machine_settings.save_values("calibration", {"cone_F3": []})     # as on the printer: F1, F2 saved only
+
+    def refuse(*a):
+        raise measure.MeasureError("Calibrate all three cones to establish the benchmark bed plane.")
+    monkeypatch.setattr(w, "_plan_benchmark", refuse)
+    warned = []
+    monkeypatch.setattr(main_window.QMessageBox, "warning", staticmethod(lambda *a: warned.append(a[2])))
+    w.print_and_measure()
+    assert not w._prints and w._seq is None
+    assert "Nothing was printed" in warned[0] and "only once" in warned[0] and "press Calibrate" in warned[0]

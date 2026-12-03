@@ -94,6 +94,17 @@ def test_broyden_learns_the_true_scale():
     assert j @ np.array([1.0, 0.0]) == pytest.approx(J_TRUE[:, 0], rel=0.2)
 
 
+def test_broyden_ignores_short_moves_and_wild_photos():
+    """On the printer a 0.8 mm move with a noisy imprint centre turned the scale upside down."""
+    j = J_TRUE.copy()
+    noisy = J_TRUE @ np.array([0.0, -0.77]) + np.array([-20.0, -80.0])
+    assert autocal.broyden(j, (0.0, -0.77), noisy, min_mm=1.0) is j
+    wild = J_TRUE @ np.array([2.0, 0.0]) + np.array([150.0, -200.0])
+    assert autocal.broyden(j, (2.0, 0.0), wild, min_mm=1.0, max_change=0.3) is j
+    ok = autocal.broyden(j, (2.0, 0.0), J_TRUE @ np.array([2.0, 0.0]) + 5.0, min_mm=1.0, max_change=0.3)
+    assert ok is not j and ok == pytest.approx(J_TRUE, abs=3.0)
+
+
 def test_no_imprint_is_refused():
     rng = np.random.default_rng(1)
     with pytest.raises(autocal.AutoCalError, match="No imprint"):
@@ -180,7 +191,7 @@ def run(w, qtbot, cones=("F1", "F2")):
     a, b = w.left.auto_cone_a, w.left.auto_cone_b
     a.setCurrentIndex(a.findData(cones[0]))
     b.setCurrentIndex(b.findData(cones[1]))
-    w.left.auto_btn.click()
+    w.left.auto_two_btn.click()
     qtbot.waitUntil(lambda: not w.autocal.active, timeout=20000)
 
 
@@ -225,6 +236,63 @@ def test_a_cone_just_out_of_reach_is_computed_from_the_photo(sim, qtbot):
     assert "successful" in w.left.auto_status.text(), w.left.auto_status.text()
     assert machine_settings.load().calibration.cone_position("F1")[0] == pytest.approx(-2.17, abs=0.05)
     assert min(g[1] for g in w.server.gotos) >= -2.0             # never sent past the travel
+
+
+def test_a_cone_well_out_of_reach_is_still_saved(sim, qtbot, monkeypatch):
+    """The lower sensor head: cone 1 lies ~5 mm past X -2 on the printer (the run that said 'done but
+    not saved': the limit was 2 mm). 2.2 mm here, with 1 mm scale steps: the simulated camera window
+    is much smaller than the real one, so the imprint would leave it."""
+    w, truth, fids = sim
+    monkeypatch.setattr(auto_mod, "SCALE_STEP_MM", 1.0)
+    machine_settings.save_values("calibration", {"cone_F1": [-2.0, fids["F1"]["y"] + 40, 85.0]})
+    truth["F1"] = (-4.2, fids["F1"]["y"] + 40 - 0.3)
+    truth["F2"] = (truth["F1"][0] + fids["F2"]["x"] - fids["F1"]["x"] + 0.1, truth["F1"][1] + 0.2)
+    run(w, qtbot)
+    assert "successful" in w.left.auto_status.text(), w.left.auto_status.text()
+    assert "out of the head's reach" in w.left.auto_status.text()
+    assert machine_settings.load().calibration.cone_position("F1")[:2] == pytest.approx(truth["F1"], abs=0.1)
+    assert min(g[1] for g in w.server.gotos) >= -2.0
+    f1_touches = [t for t in json.loads((w.autocal.folder / "autocal.json").read_text())["touches"]
+                  if t["cone"] == "F1"]
+    assert len(f1_touches) <= 5            # 3 scale touches + at most 2: no retouching against the stop
+
+
+def test_touches_used_up_keep_the_best_estimate(sim, qtbot, monkeypatch):
+    """Not perfectly centred is no reason to throw the run away."""
+    w, truth, fids = sim
+    monkeypatch.setattr(auto_mod, "TOL_MM", 1e-6)          # never 'centred'
+    monkeypatch.setattr(auto_mod, "MAX_TOUCHES", 2)
+    truth["F1"] = (fids["F1"]["x"] + 0.42, fids["F1"]["y"] + 40 - 0.31)
+    truth["F2"] = (fids["F2"]["x"] + 0.35, fids["F2"]["y"] + 40 - 0.12)
+    run(w, qtbot)
+    text = w.left.auto_status.text()
+    assert "successful" in text and "best estimate" in text, text
+    s = machine_settings.load()
+    for p in ("F1", "F2"):
+        assert s.calibration.cone_position(p)[:2] == pytest.approx(truth[p], abs=0.1)
+
+
+def test_a_retouch_without_imprint_keeps_the_earlier_estimate(sim, qtbot, monkeypatch):
+    """The gel gets tired: a later touch of a cone without a clear imprint uses the earlier one."""
+    w, truth, fids = sim
+    monkeypatch.setattr(auto_mod, "TOL_MM", 1e-6)          # keeps retouching cone 1
+    truth["F1"] = (fids["F1"]["x"] + 0.42, fids["F1"]["y"] + 40 - 0.31)
+    truth["F2"] = (fids["F2"]["x"] + 0.35, fids["F2"]["y"] + 40 - 0.12)
+    grab = w.photo.grab
+    afters = {"n": 0}
+
+    def tired(tag):
+        if tag[1] == "after":
+            afters["n"] += 1
+            if afters["n"] == 5:                             # cone 1, second touch after the scale
+                QTimer.singleShot(0, lambda: w.photo.frameGrabbed.emit(tag, frame(np.random.default_rng(9))))
+                return True
+        return grab(tag)
+    w.photo.grab = tired
+    run(w, qtbot)
+    text = w.left.auto_status.text()
+    assert "successful" in text and "best estimate" in text, text
+    assert machine_settings.load().calibration.cone_position("F1")[:2] == pytest.approx(truth["F1"], abs=0.1)
 
 
 def test_no_imprint_stops_with_a_reason(sim, qtbot):
@@ -310,3 +378,23 @@ def test_star_shaped_imprint_gives_its_centre_not_its_brightest_lobe():
         after += amp * np.exp(-((XX - centre[0] - dx) ** 2 + (YY - centre[1] - dy) ** 2) / (2 * 16.0 ** 2))
     c = autocal.contact_centre(before, after.astype(np.float32), disc=autocal.Disc(*DISC))
     assert np.hypot(c.x - centre[0], c.y - centre[1]) < 10          # the old detector: ~45 px off
+
+
+def test_all_three_cones_are_measured_and_saved(sim, qtbot):
+    """'Calibrate': every cone touched and centred, all three saved (the Tactile MNIST bed plane only
+    accepts measured cone tips)."""
+    from pathprogrammer import tactile_mnist
+    w, truth, fids = sim
+    for p, (dx, dy) in {"F1": (0.42, -0.31), "F2": (0.35, -0.12), "F3": (0.30, -0.40)}.items():
+        truth[p] = (fids[p]["x"] + dx, fids[p]["y"] + 40 + dy)
+    assert not w.left.more_box.is_expanded()              # everything else is folded away
+    w.left.auto_btn.click()                               # the one visible button: all three cones
+    qtbot.waitUntil(lambda: not w.autocal.active, timeout=30000)
+    assert "successful" in w.left.auto_status.text(), w.left.auto_status.text()
+    s = machine_settings.load()
+    for p in ("F1", "F2", "F3"):
+        assert s.calibration.cone_position(p)[:2] == pytest.approx(truth[p], abs=0.05)
+    assert {g[0] for g in w.server.gotos} >= {"auto F1", "auto F2", "auto F3"}
+    manifest = json.loads(w.model_path.with_suffix(".json").read_text())
+    assert measure.machine_points(None, s, manifest)[1] == "saved cone positions"
+    tactile_mnist._bed_plane(manifest, s)                 # no "Calibrate all three cones" any more

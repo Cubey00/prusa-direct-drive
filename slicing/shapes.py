@@ -56,8 +56,29 @@ def wedge(width, height):
     return _hull([[-s, -s, 0], [s, -s, 0], [s, s, 0], [-s, s, 0], [s, -s, height], [s, s, height]])
 
 
+def rounded_cone(base_d, height, tip_r, n=64, rings=8):
+    """Cone whose tip is a sphere cap of radius tip_r, tangent to the flanks, its top still on the
+    axis at z = height (so the tip height everything is calibrated on stays the same)."""
+    if tip_r <= 0:
+        return cone(base_d, height, n)
+    big_r = base_d / 2
+    apex = height                               # apex of the sharp cone the flanks belong to
+    for _ in range(50):                         # the flank slope depends on the apex: iterate
+        sin_a = big_r / math.hypot(big_r, apex)
+        apex = height - tip_r + tip_r / sin_a
+    zc = height - tip_r                         # sphere centre
+    pts = [_circle(big_r, n), [[0, 0, height]]]
+    # the cap: rings from the circle where it touches the flanks (polar angle 90 deg minus the
+    # cone's half angle) up to the top
+    top_angle = math.pi / 2 - math.asin(sin_a)
+    for k in range(rings):
+        t = top_angle * (1 - k / rings)
+        pts.append(_circle(tip_r * math.sin(t), n, zc + tip_r * math.cos(t)))
+    return _hull(np.vstack(pts))
+
+
 def fiducial():
-    return cone(cfg.FIDUCIAL_BASE_D, cfg.FIDUCIAL_HEIGHT)
+    return rounded_cone(cfg.FIDUCIAL_BASE_D, cfg.FIDUCIAL_HEIGHT, cfg.FIDUCIAL_TIP_RADIUS)
 
 
 # ---------------- test set ----------------

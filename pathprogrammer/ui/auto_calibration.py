@@ -1,4 +1,4 @@
-"""Automatic calibration: find two cones with touches and photos, no jogging by hand.
+"""Automatic calibration: find two (or all three) cones with touches and photos, no jogging by hand.
 
 Per cone (driven through the calibrator over IPC, photos from the Photo control camera):
   1. To the cone: bed to the travel height, then X/Y (homed before the first cone), then down to
@@ -10,12 +10,15 @@ Per cone (driven through the calibrator over IPC, photos from the Photo control 
      head correction (autocal.contact_centre / correction_mm).
   5. Lift to RETOUCH_HOVER_MM, move by the correction, touch again, until the cone is in the centre
      within TOL_MM (at most MAX_TOUCHES touches). A centre the head can't reach (the spacer blocks)
-     is computed from the last photo instead.
+     is computed from the last photo instead. Not perfect is fine: when the touches run out, or a
+     retouch leaves no clear imprint, the best estimate so far counts if it was within ACCEPT_MM.
 The camera scale (pixels per mm, and how the image is turned) is measured on the first cone with
 two extra touches SCALE_STEP_MM apart in X and in Y.
-With both cones the plate is known (shift and rotation); the head positions on them and the
-sensor offset are saved in machine_settings.toml as by the manual calibration, so Measure uses
-them. Every photo, difference image and a log go into <photo folder>/autocal_<date_time>/.
+With two cones the plate is known (shift and rotation; the third cone follows from them for this
+session and is saved empty); with all three ("All three cones") every cone is measured and all three
+are saved, which the Tactile MNIST bed plane needs (it only accepts measured cone tips). The head
+positions and the sensor offset (averaged over the measured cones) are saved in machine_settings.toml
+as by the manual calibration, so Measure uses them. Every photo, difference image and a log go into <photo folder>/autocal_<date_time>/.
 """
 import json
 from datetime import datetime
@@ -34,10 +37,18 @@ FAST_SPEED = 3.0          # mm/s over the known-free part
 SLOW_SPEED = 0.5          # mm/s near the tip: quick, Z accuracy is not important here
 PRESS_MM = 0.3            # deeper after the contact, for a clear imprint
 PRESS_G = 150.0           # ...but stop at this force
-TOL_MM = 0.3              # centred when the correction is smaller than this (0.1 was too strict on the printer)
-MAX_TOUCHES = 8           # touches per cone before giving up (scale touches not counted)
+# The saved position is the head position PLUS the correction the last photo gives, so the head
+# need not stand exactly on the centre: the result's error is about the scale's error times the
+# remaining correction (~10 % of 0.5 mm = 0.05 mm).
+TOL_MM = 0.5              # centred enough when the correction is smaller than this (0.3, 0.1 cost touches)
+ACCEPT_MM = 2.0           # no centred touch (touches used up, or no imprint any more): the best estimate
+                          # of the cone still counts when its correction was below this, with a note
+MAX_TOUCHES = 6           # touches per cone (scale touches not counted); then the best estimate counts
 DAMP = 0.85               # move this part of the computed correction: no overshoot, no swinging
-SCALE_STEP_MM = 1.0       # head shift for measuring the camera scale
+SCALE_STEP_MM = 2.0       # head shift for measuring the camera scale (1 mm: the ~0.5 mm noise of the
+                          # imprint centre gave scales 50 % apart between runs)
+BROYDEN_MIN_MM = 1.0      # refine the scale only from moves at least this long...
+BROYDEN_MAX_CHANGE = 0.3  # ...that change it by at most this part (else the photo was bad)
 SETTLE_MS = 400           # bed standing still before a photo
 ANSWER_MS = 120000        # no answer from the calibrator within this: stop
 LABEL = "auto "           # goto labels: "auto F2"
@@ -55,13 +66,13 @@ class AutoCalibration(QObject):
 
     # ---------------- start / stop ----------------
     def start(self, cones):
-        """Calibrate on the two cones (names like "F1", "F2")."""
+        """Calibrate on two cones (names like "F1", "F2"), or on all three."""
         if self.active:
             return
         m = self.main
         cones = [c for c in cones if c in calibration.POINTS]
-        if len(set(cones)) != 2:
-            return self._say("Choose two different cones.", "error")
+        if len(set(cones)) != len(cones) or len(cones) not in (2, 3):
+            return self._say("Choose two different cones, or all three.", "error")
         if not m.photo.feed.connected:
             return self._say("No camera connected: the automatic calibration works with photos.", "error")
         manifest = calibration.manifest_for(m.model_path) if m.model_path else None
@@ -76,6 +87,7 @@ class AutoCalibration(QObject):
         self.queue = sorted(cones, key=lambda c: self.settings.calibration.cone_position(c) is None)
         self.results = {}                 # cone -> dict(x, y, z, touches, reached)
         self.j = None                     # pixels per mm of head movement (2x2)
+        self.j0 = None                    # ...as measured on the first cone (J is refined later)
         self.disc = None                  # the sensor window in the photos (its centre = the target)
         self.centre = None
         self.polarity = None              # does an imprint brighten (+1) or darken (-1) the image
@@ -155,6 +167,8 @@ class AutoCalibration(QObject):
         self.scale = 0 if self.j is None else None   # 0, 1, 2: measuring the camera scale
         self.c0 = self.origin = None
         self.prev = None                  # (head xy, imprint px) of the last touch on this cone
+        self.prev_err = None              # how far off the last touch on this cone was (mm)
+        self.best = None                  # (mm off, x, y): the best estimate of this cone so far
         self._goto(self.target, travel=True, hover=HOVER_MM)
 
     def _goto(self, xy, travel, hover):
@@ -264,6 +278,12 @@ class AutoCalibration(QObject):
             c = autocal.contact_centre(self.before, after, disc=self.disc, polarity=self.polarity)
         except autocal.AutoCalError as e:
             self._save_images(k, after, None)
+            if self.scale is None and self.best is not None and self.best[0] < ACCEPT_MM:
+                # a retouch left no clear imprint (the gel is getting tired): an earlier touch of this
+                # cone already says where it is, good enough
+                self.log["touches"].append({"cone": self.cone, "head_x": self.at[0], "head_y": self.at[1],
+                                            "error": str(e)})
+                return self._cone_done(self.best[1], self.best[2], reached=True, approx=self.best[0])
             return self._end(False, f"Automatic calibration stopped at cone {self.cone[1]}: {e}", "error")
         if self.polarity is None:
             self.polarity = c.polarity            # learned on a clean gel: the first touch
@@ -279,20 +299,34 @@ class AutoCalibration(QObject):
         self.touches += 1
         if self.prev is not None:                 # learn from this move: the scale gets better each touch
             (hx, hy), (px, py) = self.prev
-            self.j = autocal.broyden(self.j, (self.at[0] - hx, self.at[1] - hy), (c.x - px, c.y - py))
+            self.j = autocal.broyden(self.j, (self.at[0] - hx, self.at[1] - hy), (c.x - px, c.y - py),
+                                     min_mm=BROYDEN_MIN_MM, max_change=BROYDEN_MAX_CHANGE)
         self.prev = (self.at, (c.x, c.y))
         dx, dy = autocal.correction_mm(self.j, (c.x, c.y), centre)
+        err = float(np.hypot(dx, dy))
+        if self.prev_err is not None and err > 1.5 * self.prev_err and err >= TOL_MM and self.j0 is not None:
+            # further off than before: the refined scale went wrong, back to the measured one
+            self.j = self.j0.copy()
+            dx, dy = autocal.correction_mm(self.j, (c.x, c.y), centre)
+            err = float(np.hypot(dx, dy))
+            entry["scale_reset"] = True
+        self.prev_err = err
         entry["correction_mm"] = [round(dx, 4), round(dy, 4)]
-        if np.hypot(dx, dy) < TOL_MM:
+        if self.best is None or err < self.best[0]:
+            self.best = (err, self.at[0] + dx, self.at[1] + dy)
+        if err < TOL_MM:
             # close enough to stop touching; the photo still says exactly where the centre is
             return self._cone_done(self.at[0] + dx, self.at[1] + dy, reached=True)
-        if not self._reachable(self.at[0] + dx, self.at[1] + dy) and self.touches >= 3:
+        nx, ny = self._clamp(self.at[0] + DAMP * dx, self.at[1] + DAMP * dy)
+        if not self._reachable(self.at[0] + dx, self.at[1] + dy) and (
+                self.touches >= 3 or np.hypot(nx - self.at[0], ny - self.at[1]) < 0.1):
             # the head can't go there (spacer blocks): the photo gives the centre all the same
             return self._cone_done(self.at[0] + dx, self.at[1] + dy, reached=False)
-        nx, ny = self._clamp(self.at[0] + DAMP * dx, self.at[1] + DAMP * dy)
         if self.touches >= MAX_TOUCHES:
-            return self._end(False, f"Automatic calibration stopped: cone {self.cone[1]} not centred after "
-                                    f"{MAX_TOUCHES} touches (still {np.hypot(dx, dy):.2f} mm off).", "error")
+            if self.best[0] < ACCEPT_MM:          # not perfect, but no reason to throw the run away
+                return self._cone_done(self.best[1], self.best[2], reached=True, approx=self.best[0])
+            return self._end(False, f"Automatic calibration stopped: cone {self.cone[1]} not found after "
+                                    f"{MAX_TOUCHES} touches (still {self.best[0]:.2f} mm off at best).", "error")
         self._say(f"Automatic calibration, cone {self.cone[1]}: {np.hypot(dx, dy):.2f} mm off, correcting...",
                   "busy")
         self._goto((nx, ny), travel=False, hover=RETOUCH_HOVER_MM)
@@ -317,20 +351,27 @@ class AutoCalibration(QObject):
         except autocal.AutoCalError as e:
             return self._end(False, f"Automatic calibration stopped: {e}", "error")
         self.scale = None
+        self.j0 = self.j.copy()                  # the measured scale, to fall back on
         self.log["camera_px_per_mm_first"] = self.j.round(3).tolist()
         # correct from the last touch (the gel there is the freshest), learning from it next time
         self.touches = 1
         self.prev = (self.at, (c.x, c.y))
         dx, dy = autocal.correction_mm(self.j, (c.x, c.y), centre)
+        self.prev_err = float(np.hypot(dx, dy))
+        self.best = (self.prev_err, self.at[0] + dx, self.at[1] + dy)
         if np.hypot(dx, dy) < TOL_MM:
             return self._cone_done(self.at[0] + dx, self.at[1] + dy, reached=True)
         nx, ny = self._clamp(self.at[0] + DAMP * dx, self.at[1] + DAMP * dy)
         self._goto((nx, ny), travel=False, hover=RETOUCH_HOVER_MM)
 
-    def _cone_done(self, x, y, reached):
+    def _cone_done(self, x, y, reached, approx=None):
         self.results[self.cone] = {"x": round(x, 3), "y": round(y, 3), "z": round(self.contact_z, 3),
                                    "touches": self.touches, "reached": reached}
-        how = "centred" if reached else "centre computed from the photo (out of the head's reach)"
+        if approx is not None:
+            self.results[self.cone]["approx_mm"] = round(approx, 2)
+        how = ("centred" if reached and approx is None else
+               f"best estimate, last correction {approx:.2f} mm" if reached else
+               "centre computed from the photo (out of the head's reach)")
         self._say(f"Automatic calibration: cone {self.cone[1]} at X{x:.3f} Y{y:.3f} ({how}).", "busy")
         self._next_cone()
 
@@ -340,8 +381,10 @@ class AutoCalibration(QObject):
         names = list(self.results)
         bed = {p: (self.fids[p]["x"], self.fids[p]["y"]) for p in calibration.POINTS}
         head = {p: (self.results[p]["x"], self.results[p]["y"]) for p in names}
-        (c,) = [p for p in calibration.POINTS if p not in names]
-        head[c] = autocal.third_from_two(bed[names[0]], head[names[0]], bed[names[1]], head[names[1]], bed[c])
+        c = None                                             # the cone not measured (two-cone run)
+        if len(names) == 2:
+            (c,) = [p for p in calibration.POINTS if p not in names]
+            head[c] = autocal.third_from_two(bed[names[0]], head[names[0]], bed[names[1]], head[names[1]], bed[c])
         for p in calibration.POINTS:
             m.left.set_machine_point(p, *head[p])            # this session's calibration is complete
         cones = {f"cone_{p}": ([self.results[p]["x"], self.results[p]["y"], self.results[p]["z"]]
@@ -356,9 +399,10 @@ class AutoCalibration(QObject):
                 self.settings = machine_settings.save_values(
                     "sensor", {"offset_x": off_x, "offset_y": off_y, "offset_z": off_z, "measured": True})
                 saved = f" Sensor offset X {off_x:+.2f}, Y {off_y:+.2f}, Z {off_z:+.2f} mm saved."
-            except machine_settings.SettingsError:
+            except machine_settings.SettingsError as e:
                 self.settings = machine_settings.save_values("sensor", {"offset_z": off_z})
-                saved = f" Sensor height Z {off_z:+.2f} mm saved."
+                saved = (f" Sensor height Z {off_z:+.2f} mm saved; the measured X/Y offset ({off_x:+.2f}, "
+                         f"{off_y:+.2f}) was not ({e}).")
         except machine_settings.SettingsError as e:
             return self._end(False, f"Automatic calibration done but not saved: {e}", "error")
         self.log.update(result=self.results, third=c, offset=[off_x, off_y, off_z])
@@ -383,7 +427,11 @@ class AutoCalibration(QObject):
             rot = f" Plate rotation {calibration.fit(cal).rotation_deg:.2f}°."
         except Exception:                     # noqa: BLE001  report only
             pass
-        parts = ", ".join(f"cone {p[1]} X{v['x']:.3f} Y{v['y']:.3f}" for p, v in self.results.items())
+        def note(v):
+            if not v["reached"]:
+                return " (computed from the photo: out of the head's reach)"
+            return f" (best estimate, ~{v['approx_mm']:.1f} mm off centre)" if "approx_mm" in v else ""
+        parts = ", ".join(f"cone {p[1]} X{v['x']:.3f} Y{v['y']:.3f}{note(v)}" for p, v in self.results.items())
         self._end(True, f"Automatic calibration successful: {parts}.{rot}{saved} Photos in {self.folder}.", "ok")
 
     def _save_images(self, k, after, contact, centre=None):

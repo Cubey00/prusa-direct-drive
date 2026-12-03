@@ -1,10 +1,11 @@
 """Model files and outer dimensions (this widget), plus the calibration box (`cal_box`), which the
 main window places on its own: calibration points and the visual calibrator link."""
 from PySide6.QtCore import QTimer, Signal
-from PySide6.QtWidgets import (QAbstractSpinBox, QCheckBox, QComboBox, QDoubleSpinBox, QFrame, QGridLayout, QGroupBox, QHBoxLayout,
+from PySide6.QtWidgets import (QAbstractSpinBox, QCheckBox, QComboBox, QDoubleSpinBox, QGridLayout, QGroupBox, QHBoxLayout,
                                QLabel, QLineEdit, QPushButton, QVBoxLayout, QWidget)
 
 from ..calibration import LABELS, POINTS, CalPoints
+from .collapsible import CollapsibleBox
 from .style import ACCENT, ACCENT_DARK, action_button
 
 
@@ -84,9 +85,26 @@ class LeftPanel(QWidget):
         self.dim_y.valueChanged.connect(lambda: self.faceSizeChanged.emit())
         lay.addWidget(dim_box)
 
-        # --- calibration ---
+        # --- calibration: one button (automatic, all three cones); the rest folded away ---
         self.cal_box = cal_box = QGroupBox("Calibration")
         cv = QVBoxLayout(cal_box)
+        self.auto_btn = QPushButton("Calibrate")
+        self.auto_btn.setToolTip("Automatic calibration on all three cones: touches each cone, compares a photo "
+                                 "before and after each touch and moves towards its centre; then saves the "
+                                 "calibration. Needs a plate open, the camera and the light on.")
+        action_button(self.auto_btn, ACCENT, ACCENT_DARK)
+        cv.addWidget(self.auto_btn)
+        self.auto_status = QLabel("Finds all three cones with touches and photos, without jogging by hand.")
+        self.auto_status.setWordWrap(True)
+        self.auto_status.setStyleSheet("color: #64748b; font-weight: normal;")
+        cv.addWidget(self.auto_status)
+        self.diag_label = QLabel("")
+        self.diag_label.setWordWrap(True)
+        cv.addWidget(self.diag_label)
+
+        more = QWidget()
+        mv = QVBoxLayout(more)
+        mv.setContentsMargins(0, 0, 0, 0)
         orow = QHBoxLayout()
         self.offset_label = QLabel("")
         self.offset_label.setWordWrap(True)
@@ -96,27 +114,7 @@ class LeftPanel(QWidget):
         self.offset_btn.setStyleSheet("QPushButton { font-size: 11px; padding: 2px 6px; color: #64748b; }")
         orow.addWidget(self.offset_label, 1)
         orow.addWidget(self.offset_btn)
-        cv.addLayout(orow)
-        self.calib_btn = QPushButton("Start calibration")
-        self.calib_btn.setToolTip("Put the sensor on cone 1, 2 and 3 step by step; also starts the calibrator")
-        action_button(self.calib_btn, ACCENT, ACCENT_DARK)
-        cv.addWidget(self.calib_btn)
-        self.link_label = QLabel("Calibrator not running")
-        self.link_label.setWordWrap(True)
-        self.link_label.setStyleSheet("color: gray; font-weight: normal;")
-        cv.addWidget(self.link_label)
-        self.diag_label = QLabel("")
-        self.diag_label.setWordWrap(True)
-        cv.addWidget(self.diag_label)
-
-        # --- automatic calibration: touch two cones, photo before / after, centre the imprint ---
-        line = QFrame()
-        line.setFrameShape(QFrame.HLine)
-        line.setStyleSheet("color: #dde2ea;")
-        cv.addWidget(line)
-        head = QLabel("Automatic calibration")
-        head.setStyleSheet("font-weight: bold;")
-        cv.addWidget(head)
+        mv.addLayout(orow)
         arow = QHBoxLayout()
         arow.addWidget(QLabel("Cones"))
         self.auto_cone_a, self.auto_cone_b = QComboBox(), QComboBox()
@@ -126,17 +124,21 @@ class LeftPanel(QWidget):
             box.setCurrentIndex(POINTS.index(default))
             arow.addWidget(box)
         arow.addStretch()
-        cv.addLayout(arow)
-        self.auto_btn = QPushButton("Start automatic calibration")
-        self.auto_btn.setToolTip("Touches the two cones, compares a photo before and after each touch and "
-                                 "moves until each cone is exactly in the centre of the sensor; then saves "
-                                 "the calibration. Needs the camera and the light on.")
-        action_button(self.auto_btn, ACCENT, ACCENT_DARK)
-        cv.addWidget(self.auto_btn)
-        self.auto_status = QLabel("Touches two cones and centres them using photos, without jogging by hand.")
-        self.auto_status.setWordWrap(True)
-        self.auto_status.setStyleSheet("color: #64748b; font-weight: normal;")
-        cv.addWidget(self.auto_status)
+        mv.addLayout(arow)
+        self.auto_two_btn = QPushButton("Calibrate these two cones only")
+        self.auto_two_btn.setToolTip("Automatic calibration on these two cones only (a little quicker; the third "
+                                     "follows for this session and is saved empty, which Tactile MNIST refuses)")
+        mv.addWidget(self.auto_two_btn)
+        self.calib_btn = QPushButton("Start manual calibration")
+        self.calib_btn.setToolTip("Put the sensor on cone 1, 2 and 3 step by step with a jogger; also starts "
+                                  "the calibrator")
+        mv.addWidget(self.calib_btn)
+        self.link_label = QLabel("Calibrator not running")
+        self.link_label.setWordWrap(True)
+        self.link_label.setStyleSheet("color: gray; font-weight: normal;")
+        mv.addWidget(self.link_label)
+        self.more_box = CollapsibleBox("More calibration options", more, expanded=False)
+        cv.addWidget(self.more_box)
         # The fiducial coordinates themselves (face from the plate manifest, machine from the
         # calibration) are kept here but not shown: the wizard fills them.
         self.points_box = QWidget()
@@ -154,7 +156,7 @@ class LeftPanel(QWidget):
         lay.addStretch()
 
     def auto_cones(self):
-        """The two cones chosen for the automatic calibration."""
+        """The two cones chosen under "More calibration options" (Calibrate itself uses all three)."""
         return [self.auto_cone_a.currentData(), self.auto_cone_b.currentData()]
 
     def _xy_row(self, grid, r):

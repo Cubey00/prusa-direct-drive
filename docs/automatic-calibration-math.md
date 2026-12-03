@@ -190,9 +190,12 @@ so it also captures how the image is turned or mirrored:
 $$\Delta\mathbf c \approx J\,\Delta\mathbf h,\qquad J=\begin{pmatrix}\partial c_x/\partial h_x & \partial c_x/\partial h_y\\ \partial c_y/\partial h_x & \partial c_y/\partial h_y\end{pmatrix}$$
 
 On the first cone it is measured with three touches: at $\mathbf h_0$, at
-$\mathbf h_0 + (1, 0)$ mm and at $\mathbf h_0 + (0, 1)$ mm:
+$\mathbf h_0 + (s, 0)$ and at $\mathbf h_0 + (0, s)$, with $s$ = 2 mm:
 
-$$J=\big(\,\mathbf c_x-\mathbf c_0\;\;\big|\;\;\mathbf c_y-\mathbf c_0\,\big)\quad(\text{per mm})$$
+$$J=\big(\,\mathbf c_x-\mathbf c_0\;\;\big|\;\;\mathbf c_y-\mathbf c_0\,\big)/s$$
+
+The imprint centre is only known to about 0.5 mm on the printer; with $s$ = 1 mm two runs gave
+scales 50 % apart, so the step is 2 mm (the noise counts half as much).
 
 ![Real run: where the imprint moved when the head moved 1 mm in X (blue) and 1 mm in Y (green). These two arrows are the columns of J; the camera is turned about 90° relative to the head axes.](images/autocal/11_jacobian.png)
 
@@ -218,18 +221,38 @@ $$J \leftarrow J+\frac{(\Delta\mathbf c-J\,\Delta\mathbf h)\,\Delta\mathbf h^{\m
 A wrong first estimate therefore corrects itself. On the printer the first X scale came out at half
 its real value, and without this update the head swung ±1.5 mm around the cone.
 
+The same noise can also spoil $J$: a 0.8 mm move with a centre 0.5 mm off once turned
+$\partial c_y/\partial h_y$ from −19 into +83 px/mm, and the next cone was sent the wrong way. So
+the update is skipped for moves shorter than 1 mm (`BROYDEN_MIN_MM`) and when it would change $J$ by
+more than 30 % (`BROYDEN_MAX_CHANGE`, Frobenius norm). And when a touch ends further off than 1.5 ×
+the previous one, $J$ goes back to the measured one.
+
 ![Simulation starting with a J whose X scale is half the real one (as happened on the printer). Full steps swing around the cone; damping alone converges slowly; damping + Broyden reaches 0.3 mm in a few touches.](images/autocal/12_corrections.png)
 
 *Simulation starting with a J whose X scale is half the real one (as happened on the printer). Full steps swing around the cone; damping alone converges slowly; damping + Broyden reaches 0.3 mm in a few touches.*
 
 ## 14. Done, and what is saved
 
-When $\|\boldsymbol\delta\| < 0.3$ mm the touching stops (at most 8 touches per cone). What is saved
-is the head position **plus** that last correction, so it is the real centre:
+When $\|\boldsymbol\delta\| < 0.5$ mm the touching stops. What is saved is the head position
+**plus** that last correction, so it is the real centre:
 
 $$\mathbf h_\text{cone}=\mathbf h+\boldsymbol\delta$$
 
-A centre just past the head's reach (the spacer blocks) is computed from the photo the same way.
+The head therefore need not stand exactly on the cone: the error of $\mathbf h_\text{cone}$ is about
+the error of $J$ times $\|\boldsymbol\delta\|$ (10 % of 0.5 mm = 0.05 mm). That is why the run is
+tolerant instead of strict:
+
+- **Touches used up** (6 per cone): the best estimate so far ($\mathbf h+\boldsymbol\delta$ of the
+  touch with the smallest $\|\boldsymbol\delta\|$) counts if that was below 2 mm (`ACCEPT_MM`).
+- **No clear imprint on a retouch** (the gel gets tired after a few touches): the same best
+  estimate counts.
+- **A centre the head can't reach** (the spacer blocks, or the sensor sitting further right): it is
+  computed from the photo the same way, as soon as the head stands against its limit. With the lower
+  sensor head cone 1 lies about 5 mm past X −2; saved cones may lie up to 10 mm outside the travel
+  (`CONE_REACH_TOL` in `machine_settings.py`, it was 2 mm, which threw such a run away with "done
+  but not saved").
+
+The result names every cone that is a best estimate or computed from the photo.
 
 ## 15. The plate from two cones (similarity transform)
 
@@ -240,6 +263,11 @@ $$k=\frac{h_B-h_A}{b_B-b_A},\qquad h_C=h_A+k\,(b_C-b_A)$$
 
 $|k|$ is the scale, $\arg k$ the rotation of the plate, and $h_C$ the computed third cone. Measure
 uses the same transform to find every part on the plate.
+
+With **Calibrate** (all three cones, the normal way), cone C is touched and centred like A and B, so $h_C$ is
+measured, not computed, and all three are saved; Measure then fits the plate through three points
+(least squares). Tactile MNIST plates need this: their bed plane goes through the three measured
+contact heights, and a computed cone has no measured height.
 
 ![Two measured cones (green) fix shift, rotation and scale (rotation exaggerated here); the third cone (blue) is computed from its bed position (grey).](images/autocal/15_plate_fit.png)
 
@@ -259,9 +287,12 @@ uses the same transform to find every part on the plate.
 | `MIN_STRENGTH` | 10 | minimum contrast $S$ for an imprint |
 | inner mask | 0.85 $r$ | part of the window searched |
 | `DAMP` | 0.85 | part of the correction moved |
-| `TOL_MM` | 0.3 mm | accept when the correction is smaller |
-| `MAX_TOUCHES` | 8 | touches per cone before giving up |
-| `SCALE_STEP_MM` | 1 mm | head shift for measuring $J$ |
+| `TOL_MM` | 0.5 mm | accept when the correction is smaller |
+| `MAX_TOUCHES` | 6 | touches per cone; then the best estimate counts |
+| `ACCEPT_MM` | 2 mm | a best estimate counts when its correction was below this |
+| `SCALE_STEP_MM` | 2 mm | head shift for measuring $J$ |
+| `BROYDEN_MIN_MM` | 1 mm | shortest move that refines $J$ |
+| `BROYDEN_MAX_CHANGE` | 0.3 | largest relative change of $J$ per touch |
 
 Every touch is recorded in `photos/autocal_<date_time>/`: the photos, the difference image and an
 overview `calibration cone N, try K.png` (before, after, difference, and the difference with the
