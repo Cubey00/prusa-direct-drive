@@ -453,11 +453,26 @@ Repository references are pinned to the reviewed revision where possible:
 | 3 Dec 2026 | S08 | Final `status` + valid/invalid counts, per-photo `valid`/`label_valid`, `failed_photos`, CSV derived from the JSON records, every log write failure ends the run; executor marks failed saves invalid and fails the run; `python -m pathprogrammer.validate_run` | `feat/s08-dataset-integrity` | fsync, disk-full test on hardware, per-image IDs (S12), validator for Focus-Field/repeatability folders |
 | 3 Dec 2026 | S06 | Photo settle time configurable (`measure/settle_ms`), recorded in `procedure.json` and `run_manifest.json` | `feat/s07-force-exposure-association` | — |
 | 3 Dec 2026 | S07 (software) | Shared `acquisition` record per image (procedure + executor): request/completion bounds, settle, force before/after/window, commanded/reported/contact Z, validity with explicit reasons; fresh-frame capture; IPC force sample times | `feat/s07-force-exposure-association` | Hardware relaxation experiment (timing error, label uncertainty, label limits), raw force trace per photo, camera clock mapping |
+| 3 Dec 2026 | S07 + S08 integration | `label_valid` (and `samples_valid`, the CSV and the validator) now also require a valid `acquisition` record when a photo has one, so a photo whose force changed during the capture is never counted as a usable sample | `development-bep-groep` | On the printer: how often the 10 Hz force stream leaves no sample after a capture (each such photo is an invalid label) |
 
 Test suite after the merges: all new tests pass. Known environment failures unrelated to these
 changes: six camera-decoder tests (`test_focusfield_camera`, `test_macos_camera`) and two modules
 that need `astropy`, which is missing from the project `.venv`.
 
-**Next recommended items:** V02 (agree tolerances with the clients), V01 (supervised fault
-injection for S01/S02), then S06 (configurable settle time), S08 (fail-safe logging and dataset
-validator) and S09 (units and coordinate frames).
+### 14.1 Follow-up review (3 Dec 2026, on `ad37494`)
+
+An external follow-up review proposed five findings; an internal check against the code agreed
+with this assessment of them. Open items, in recommended order:
+
+| # | Finding | Verdict | I | E | Effort | Status |
+|---|---|---|---:|---:|---|---|
+| 5 | Run settings can change during a normal (non-benchmark) run: exposure/gain spin boxes stay enabled, the calibration wizard can start and send gotos, `edit_sensor_offset` writes the TOML, and `open_model` can switch the plate mid-run (the next points then come from another plate's manifest). Approach settings and calibration points are re-read per point. | Confirmed defect | 5 | 4 | 3–6 h | Open: freeze a snapshot (settings, cal points, plate manifest, approach values) at start and lock these controls during `_proc`, as benchmark runs already do; or record every change per photo/point |
+| 2 | `_photo_tag` falls back to `_contact["force_g"]` without an age check (rare in a procedure, minutes old for a manual Take photo); a missing contact force is stored as `0.0` (`or 0.0`, `get(..., 0.0)`) instead of null | Partly agree | 4 | 5 | 0.5–2 h | Open (S07's acquisition record already invalidates such labels in the procedure; the `force_g` field, file name and CSV still show the fallback) |
+| 3 | Run folders have 1 s resolution; only benchmark runs get a suffix, and that check-then-create is not exclusive; a collision overwrites `run_manifest.json`/`procedure.json` and mixes `measurements.csv` | Partly agree (unlikely within one app) | 3 | 5 | 0.5–1.5 h | Open: reserve with `mkdir(exist_ok=False)` + retry suffix, `run.id` = folder name |
+| 1 | A `procedure.json` write failure only stopped benchmark runs | Agree | 5 | 5 | — | **Done by S08** (every write, incl. at start; the retract after a failure stays allowed) |
+| 4 | Reusable structured material/sensor-layer profiles (polymer, batch, thickness, cure, polariser, coating, wear) with id + version snapshot in the manifest | Feature request | 3 | 3 | 8–16 h | Open, P2: extend `sensor_profiles.py` (v2) and bump the manifest schema |
+
+**Next recommended items:** V02 (agree tolerances with the clients) and V01 (supervised fault
+injection for S01/S02) remain the most important. In software: follow-up #5, then #2 and #3,
+then S09 (units and coordinate frames) and S12 (IDs and ML export). The S07 hardware relaxation
+experiment belongs with V03.
