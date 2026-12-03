@@ -128,7 +128,7 @@ class Recipe:
 
     def validate_fixture(self, fixture, printer_z_max, *, simulation=False, dry_run=False):
         if not simulation and not (fixture.enabled and fixture.measured):
-            raise ValueError("Optical fixture is disabled or unmeasured in machine_settings.toml")
+            raise ValueError("Optical fixture is disabled or unmeasured. Check Fixture settings.")
         if not simulation:
             if dry_run:
                 fixture.validate_motion_safety()

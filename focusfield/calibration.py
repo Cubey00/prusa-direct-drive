@@ -65,6 +65,18 @@ def validate_reference(fixture):
     return asdict(record)
 
 
+def reference_settings(record, path, safe_z=None):
+    # A new reference never enables motion or attests a safe mechanical envelope.
+    values = dict(enabled=False, fixture_id=record.fixture_id,
+                  camera_serial=record.camera_serial, calibration_id=record.calibration_id,
+                  reference_z_mm=record.reference_z_mm, reference_wd_mm=record.reference_wd_mm,
+                  wd_uncertainty_mm=record.uncertainty_mm, wd_reference_record=str(path))
+    if safe_z is not None:
+        lo, hi = map(float, safe_z)
+        values.update(safe_z_min_mm=lo, safe_z_max_mm=hi)
+    return values
+
+
 def save_reference(record, output, settings_path, safe_z=None):
     """Write the record (immutable) and point [focusfield] at it. safe_z = (min, max): the safe Z
     range entered with it, saved in the same settings write (the range must contain the record's Z,
@@ -83,13 +95,7 @@ def save_reference(record, output, settings_path, safe_z=None):
         if not lo <= z <= hi:
             raise ValueError(f"Z {z:g} mm is outside the safe Z range {lo:g}–{hi:g} mm in [focusfield]; "
                              "set that range first")
-    # A new reference never enables motion or attests a safe mechanical envelope.
-    values = dict(enabled=False, fixture_id=record.fixture_id,
-                  camera_serial=record.camera_serial, calibration_id=record.calibration_id,
-                  reference_z_mm=record.reference_z_mm, reference_wd_mm=record.reference_wd_mm,
-                  wd_uncertainty_mm=record.uncertainty_mm, wd_reference_record=str(path))
-    if safe_z is not None:
-        values.update(safe_z_min_mm=lo, safe_z_max_mm=hi)
+    values = reference_settings(record, path, (lo, hi) if safe_z is not None else None)
     save_values("focusfield", values, path=settings_path, dry_run=True)   # all settings checks, before the record exists
     atomic_json(path, asdict(record))
     return save_values("focusfield", values, path=settings_path)

@@ -60,7 +60,7 @@ def test_optional_profile_backwards_compatibility_and_invalid_settings():
     del data["focusfield"]
     assert not parse(data).focusfield.enabled
     data = tomllib.loads(DEFAULT_PATH.read_text())
-    data["focusfield"]["enabled"] = True
+    data["focusfield"].update(enabled=True, camera_serial="")
     with pytest.raises(SettingsError, match=r"enabled = true still needs: measured = true; camera_serial \(empty\); firmware_id \(empty\)"):
         parse(data)
     data["focusfield"]["enabled"] = False

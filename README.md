@@ -444,6 +444,13 @@ GUI: `python -m focusfield simulate --quick`, `python -m focusfield analyze <run
 Chart: `python generate_focus_chart.py --output focus_field_chart.svg --field-width 60 --field-height 45`.
 Read [docs/focusfield.md](docs/focusfield.md) before using it on hardware.
 
+**Sensor profiles** (both Focus-Field tabs, real mode): once the WD reference (both measured Z/WD
+pairs), the fixture settings and the sweep distances are entered for a sensor/camera setup,
+**Save sensor profile…** stores them under a name (new, update, or save as a copy). Selecting the
+profile later restores everything without measuring again; the values stay editable, and edits only
+persist after another save. **Machine settings** uses `[focusfield]` of `machine_settings.toml` as
+before. Profiles are kept on this laptop, per machine settings file.
+
 ### Positioning Repeatability
 
 In **Dial gauges**, build a sequence of **Move**, **Home X/Y** and **Measure**

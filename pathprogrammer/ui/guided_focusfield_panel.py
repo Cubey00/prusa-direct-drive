@@ -63,6 +63,7 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         self.pages = {}
         self.heading = _note()
         self.layout().addWidget(self.heading)
+        self.layout().addWidget(self.profile_controls)
         body.addWidget(self.steps, 3)
         body.addWidget(self.preview, 2)
         self.layout().addLayout(body, 1)
@@ -280,6 +281,7 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         route = self._route()
         index = route.index(self.step)
         busy = self.thread is not None
+        self.profile_controls.setVisible(self.profiles is not None and not self.simulate.isChecked())
         self.heading.setText(f"{index + 1} of {len(route)} · {self.step.value}")
         self.steps.setEnabled(not busy)
         self.back_btn.setVisible(index > 0 and not busy)
@@ -460,54 +462,37 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         if not self._guided_ready or self.simulate.isChecked() or self.thread:
             return True
         try:
-            refreshed = load_settings().focusfield
-        except (OSError, ValueError) as exc:
+            settings = load_settings()
+            if self.profiles:
+                settings = self.profiles.resolve(settings)
+        except (OSError, ValueError, TypeError) as exc:
             self.notice.setText(str(exc))
             return False
-        old = self.fixture_profile
-        self.fixture_profile = refreshed
-        target = self._chart_identity()
-        if self._target != target:
+        if self._target != self._chart_identity():
             self.chart_changed()
-        if reference_identity(refreshed) != reference_identity(old):
+        self._apply_sensor_fixture(settings.focusfield, self.profiles.active_id if self.profiles else None)
+        return True
+
+    def sensor_fixture_changed(self, old, selected):
+        super().sensor_fixture_changed(old, selected)
+        if not self._guided_ready:
+            return
+        fixture = self.fixture_profile
+        if selected or reference_identity(fixture) != reference_identity(old):
             self._reference = None
             self.reference_ok.setChecked(False)
-            if (refreshed.fixture_id, refreshed.camera_serial) != (old.fixture_id, old.camera_serial):
-                self.set_lens_calibration(None)
-                self.xy_calibration = None
-                self.xy_label.setText("No optical XY mapping selected")
-            self.reset_target_setup("The saved WD reference changed. Confirm the reference and repeat setup checks.")
+            message = ("Sensor profile changed. Confirm the reference and repeat setup checks." if selected
+                       else "The WD reference changed. Confirm it and repeat setup checks.")
+            self.reset_target_setup(message)
             if self.step is not Step.MODE:
                 self._show_step(Step.REFERENCE)
-        elif motion_identity(refreshed) != motion_identity(old):
+        elif motion_identity(fixture) != motion_identity(old):
             self._dry_run = None
             self.motion_ok.setChecked(False)
             self._setup_note = "Fixture limits or verification changed. Repeat the motion check."
-            self.update_controls()
-        elif refreshed != old:
-            self.invalidate_preview()
+        else:
             self._setup_note = "Camera or fixture settings changed. Check the chart again."
-            self.update_controls()
-        return True
-
-    def record_wd_reference(self):
-        if not self._guided_ready:
-            return
-        old = reference_identity(self.fixture_profile)
-        super().record_wd_reference()
-        if old != reference_identity(self.fixture_profile):
-            self._reference = None
-            self.reference_ok.setChecked(False)
-            self.reset_target_setup("Reference recorded. Confirm it, then verify the fixture before motion.")
-
-    def edit_fixture_settings(self):
-        old = self.fixture_profile
-        super().edit_fixture_settings()
-        if motion_identity(old) != motion_identity(self.fixture_profile):
-            self._dry_run = None
-            self.motion_ok.setChecked(False)
-            self._setup_note = "Fixture settings changed. Run the motion-only check."
-            self.update_controls()
+        self.update_controls()
 
     def read_camera_serial(self):
         if self.thread or self.simulate.isChecked() or not self.refresh_profile() or self.step is not Step.REFERENCE:
