@@ -47,7 +47,7 @@ def test_photo_frame_is_exposed_after_the_request(tmp_path, monkeypatch):
         deadline = time.monotonic() + 5
         while not feed.connected and time.monotonic() < deadline:
             time.sleep(0.01)
-        before = time.monotonic()
+        before = camera_feed.acq_now()
         assert feed.take_photo(tmp_path, "p.tif")
         assert saved.wait(5) and result["error"] is None
     finally:

@@ -76,3 +76,20 @@ def test_limits_come_from_the_settings():
     lim = Limits.from_forces(s.forces)
     assert lim == Limits(s.forces.label_max_force_gap_s, s.forces.label_max_capture_s,
                          s.forces.label_force_tolerance_g)
+
+
+def test_the_acquisition_clock_is_fine_grained():
+    """time.monotonic() ticks every ~15.6 ms on Windows with Python 3.12: a force sample just before
+    a capture then got the capture's own time and counted as 'after' it. The acquisition clock must
+    resolve well below a millisecond on every platform."""
+    import time as _time
+    t0 = acq.now()
+    steps = []
+    while len(steps) < 20 and acq.now() - t0 < 1.0:
+        a = acq.now()
+        b = acq.now()
+        while b == a:
+            b = acq.now()
+        steps.append(b - a)
+    assert min(steps) < 0.001
+    assert _time.get_clock_info("perf_counter").monotonic

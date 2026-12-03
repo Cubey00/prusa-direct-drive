@@ -54,7 +54,7 @@ def test_firmware_offset_change_does_not_shift_force():
 def test_age_and_telemetry_state(monkeypatch):
     import strain_gauge as sg
     now = [100.0]
-    monkeypatch.setattr(sg, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=time.sleep))
+    monkeypatch.setattr(sg, "time", SimpleNamespace(monotonic=lambda: now[0], perf_counter=lambda: now[0], sleep=time.sleep))
     g = StrainGauge()
     assert g.age_s() is None and g.telemetry(0.25) == sg.MISSING
     assert "No load cell data" in g.telemetry_problem(0.25)
@@ -75,7 +75,7 @@ def test_age_and_telemetry_state(monkeypatch):
 def test_position_lines_and_invalid_samples_do_not_refresh(monkeypatch):
     import strain_gauge as sg
     now = [10.0]
-    monkeypatch.setattr(sg, "time", SimpleNamespace(monotonic=lambda: now[0], sleep=time.sleep))
+    monkeypatch.setattr(sg, "time", SimpleNamespace(monotonic=lambda: now[0], perf_counter=lambda: now[0], sleep=time.sleep))
     g = StrainGauge()
     g._parse("loadcell r=303000i,o=302600i,s=0.0192 1")
     now[0] += 1.0

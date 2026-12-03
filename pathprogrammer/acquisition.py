@@ -5,9 +5,12 @@ Measure procedure (procedure.json, key "acquisition" of every photo) and by the 
 
 What the times mean (all host times; nothing here is a hardware exposure time):
 
-- Clock: `time.monotonic()` in seconds ("mono_s") plus local wall time ("wall"). The calibrator
-  and the path programmer run on the same computer and the monotonic clock is system-wide, so
-  their monotonic times can be compared; a sample time that is not plausible (in the future or
+- Clock: `acquisition.now()` = `time.perf_counter()` in seconds (key "mono_s", a monotonic
+  clock) plus local wall time ("wall"). Not `time.monotonic()`: on Windows with Python 3.12 that
+  ticks only every ~15.6 ms, so a force sample taken just before a capture got the same time as
+  the capture and counted as "after" it. perf_counter is high resolution and system-wide on
+  Windows (QueryPerformanceCounter), macOS and Linux, and the calibrator and the path programmer
+  run on the same computer, so their times can be compared; a sample time that is not plausible (in the future or
   far in the past) is replaced by the host receive time and the record says so.
 - requested: when the software asked for the image.
 - completed: when the image data was back on the host (the camera driver returned the frame),
@@ -56,6 +59,11 @@ FORCE_MODE_NOTE = ("stop-at-target: the press stops (M410) when the target is re
 PLAUSIBLE_SAMPLE_LAG_S = 5.0
 
 
+
+def now():
+    """The acquisition clock (see the module docstring): high resolution, monotonic, system-wide."""
+    return time.perf_counter()
+
 @dataclass(frozen=True)
 class Limits:
     """When a label counts as valid. Defaults = [forces] label_* in machine_settings.toml."""
@@ -85,7 +93,7 @@ class Sample:
 
 def stamp(mono=None):
     """{"mono_s", "wall"} for now (or for the given monotonic time, wall time estimated from now)."""
-    now_mono = time.monotonic()
+    now_mono = now()
     mono = now_mono if mono is None else float(mono)
     wall = datetime.fromtimestamp(time.time() - (now_mono - mono))
     return {"mono_s": round(mono, 6), "wall": wall.isoformat(timespec="milliseconds")}
@@ -198,7 +206,7 @@ def record(*, source, requested, completed, completed_event, limits, force_befor
         drift = _num(force_after.g - force_before.g, 3)
     return {
         "schema": SCHEMA, "schema_version": SCHEMA_VERSION, "source": source,
-        "clock": "host time.monotonic() s (shared by both processes on this computer); wall = local time",
+        "clock": "host time.perf_counter() s (high resolution, shared by both processes on this computer); wall = local time",
         "requested": stamp(requested),
         "completed": None if completed is None else dict(stamp(completed), event=completed_event),
         "capture_s": None if completed is None else _num(completed - requested, 4),

@@ -82,7 +82,7 @@ class MainWindow(QMainWindow):
         self.graph = ForceGraph()
         self._live_force = deque(maxlen=300)   # calibrator's force stream: 30 s at 10/s
         self._force_samples = deque(maxlen=300)    # the same with host times (acquisition.Sample)
-        self._move_ended_at = None        # time.monotonic() when the last touch_done / goto_done came
+        self._move_ended_at = None        # acquisition.now() when the last touch_done / goto_done came
         self._last_touch_z = None         # z of the last touch_done (the calibrator's M114 after the stop)
         self.graph.set_source(self._live_source)
         self.photo = PhotoPanel(self.settings)
@@ -1397,7 +1397,7 @@ class MainWindow(QMainWindow):
         if p is None or p["stage"] != "photo":
             return
         tag = self._photo_tag()
-        requested = time.monotonic()            # S07: the photo is asked for now (acquisition record)
+        requested = acquisition.now()           # S07: the photo is asked for now (acquisition record)
         name = self.photo.take_tagged(p["folder"], tag, raw=p["raw_photos"]) if tag else None
         if name is None:
             self._procedure_finish("No camera connected: photo not taken.", "error")
@@ -1462,7 +1462,7 @@ class MainWindow(QMainWindow):
         if Path(path) != p["folder"] / p["photo_name"] or "pending" not in p or "acq" not in p:
             return
         a = p.pop("acq")
-        saved = time.monotonic()
+        saved = acquisition.now()
         info = self.photo.feed.capture_info(path) if hasattr(self.photo.feed, "capture_info") else None
         completed, event = (info["frame_mono_s"], "frame_received") if info else (saved, "file_saved")
         samples = list(self._force_samples)
@@ -1667,7 +1667,7 @@ class MainWindow(QMainWindow):
             return None
         stale = None
         if self._live_force:
-            age = time.monotonic() - getattr(self, "_live_force_at", float("-inf"))
+            age = acquisition.now() - getattr(self, "_live_force_at", float("-inf"))
             if age <= self.LIVE_FORCE_MAX_AGE_S:
                 force = self._live_force[-1]
             else:
@@ -1725,7 +1725,7 @@ class MainWindow(QMainWindow):
             self._last_touch_status = msg.get("status")
             self._last_touch_z = msg.get("z")       # the calibrator's M114 after the stop
         if kind in ("touch_done", "goto_done"):
-            self._move_ended_at = time.monotonic()  # the move ended at or before this (acquisition record)
+            self._move_ended_at = acquisition.now()  # the move ended at or before this (acquisition record)
         if kind == "hello" and self._proc is not None and self._proc.get("wait_hello"):
             self._proc["wait_hello"] = False
             self._procedure_send_home()
@@ -1829,7 +1829,7 @@ class MainWindow(QMainWindow):
             try:
                 g = float(msg["g"])
                 self._live_force.append(g)
-                self._live_force_at = time.monotonic()      # _photo_tag: is the live force fresh?
+                self._live_force_at = acquisition.now()     # _photo_tag: is the live force fresh?
                 t, _basis = acquisition.sample_time(self._live_force_at, msg.get("t"))
                 self._force_samples.append(acquisition.Sample(g, t))
             except (KeyError, TypeError, ValueError):
