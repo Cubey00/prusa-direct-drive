@@ -38,7 +38,7 @@ def save_photo(w, qtbot, n):
     """Wait for photo n to be asked for, then let the 'camera' save it."""
     wait(qtbot, lambda: len(w._shots) >= n)
     path = w._shots[n - 1]
-    path.write_bytes(b"tif")
+    path.write_bytes(b"II*\x00" + bytes(16))                 # a TIFF header, enough for validate_run
     w.photo.photoSaved.emit(path, None)
     return path
 
@@ -343,3 +343,172 @@ def test_procedure_does_not_start_when_the_manifest_cannot_be_written(run):
     assert "run_manifest.json" in w.measure.status.text() and "did not start" in w.measure.status.text()
     assert not w.server.home_only and not w.server.gotos and w._proc is None
     assert w.measure.proc_btn.isEnabled() and not w.photo.lighting._captures
+
+
+# ---------------- S08: final status, invalid photos, log write failures ----------------
+
+def _validate(folder):
+    from pathprogrammer import validate_run
+    return validate_run.validate(folder)
+
+
+def test_a_complete_run_says_complete_and_csv_matches_procedure_json(run, qtbot):
+    w = run
+    start(w, steps=1)
+    reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
+    folder = save_photo(w, qtbot, 1).parent
+    assert json.loads((folder / "procedure.json").read_text())["status"] == "running"
+    do_steps(w, qtbot, 1, first_photo=1)
+    reach_and_touch(w, qtbot, "point 2", n_gotos=2, n_creeps=2)
+    save_photo(w, qtbot, 3)
+    do_steps(w, qtbot, 1, first_photo=3, steps_before=1)
+    wait(qtbot, lambda: len(w.server.gotos) == 3)
+    msg(w, "goto_done", label="point 2", ok=True, message="")
+    wait(qtbot, lambda: w._proc is None)
+    data = json.loads((folder / "procedure.json").read_text())
+    assert data["status"] == "complete" and "[complete]" in w.measure.status.text()
+    assert (data["photos_valid"], data["photos_invalid"], data["labels_invalid"], data["samples_valid"]) == (4, 0, 0, 4)
+    assert data["failed_photos"] == [] and all(p["valid"] and p["label_valid"] for p in data["photos"])
+    lines = (folder / "measurements.csv").read_text().splitlines()
+    assert lines[0].split(";")[:5] == ["file", "time", "object", "indentation_mm", "force_g"]   # old columns first
+    assert [ln.split(";")[0] for ln in lines[1:]] == [p["file"] for p in data["photos"]]
+    report = _validate(folder)
+    assert report.ok and not report.warnings, report.text()
+    assert folder not in w.photo.log_owned
+
+
+def test_a_failed_photo_save_is_invalid_and_fails_the_run(run, qtbot):
+    w = run
+    start(w, steps=2)
+    reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
+    folder = save_photo(w, qtbot, 1).parent
+    wait(qtbot, lambda: len(w.server.steps) == 1)
+    msg(w, "touch_done", ok=True, status="ok", message="", z=93.1, force_g=40.0)
+    msg(w, "force", g=40.5)
+    wait(qtbot, lambda: len(w._shots) == 2)
+    w.photo.photoSaved.emit(w._shots[1], "No space left on device")   # the camera could not write it
+    wait(qtbot, lambda: len(w.server.gotos) == 2)                      # lifts back above the part
+    msg(w, "goto_done", label="point 1", ok=True, message="")
+    wait(qtbot, lambda: w._proc is None)
+    data = json.loads((folder / "procedure.json").read_text())
+    assert data["status"] == "failed" and "NOT saved" in w.measure.status.text()
+    assert [p["file"] for p in data["photos"]] == [w._shots[0].name]            # only the photo on disk
+    (bad,) = data["failed_photos"]
+    assert bad["file"] == w._shots[1].name and bad["valid"] is False
+    assert "No space left" in bad["invalid_reason"] and bad["indentation_mm"] == pytest.approx(0.1)
+    assert (data["photos_valid"], data["photos_invalid"], data["samples_valid"]) == (1, 1, 1)
+    assert w._shots[1].name not in (folder / "measurements.csv").read_text()
+    report = _validate(folder)
+    assert report.ok, report.text()                        # marked correctly: only warnings
+    assert report.summary["photos_invalid"] == 1 and report.summary["status"] == "failed"
+
+
+def test_an_empty_photo_file_is_not_a_valid_photo(run, qtbot):
+    w = run
+    start(w, steps=1)
+    reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
+    wait(qtbot, lambda: len(w._shots) == 1)
+    w._shots[0].write_bytes(b"")
+    w.photo.photoSaved.emit(w._shots[0], None)
+    data = json.loads((w._shots[0].parent / "procedure.json").read_text())
+    assert data["photos"] == [] and data["failed_photos"][0]["invalid_reason"].endswith("is empty")
+    assert data["status"] == "failed"
+
+
+def test_a_stale_force_photo_is_a_valid_image_with_an_invalid_label(run, qtbot):
+    w = run
+    start(w, steps=1)
+    reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
+    folder = save_photo(w, qtbot, 1).parent
+    wait(qtbot, lambda: len(w.server.steps) == 1)
+    msg(w, "touch_done", ok=True, status="ok", message="", z=93.1, force_g=40.0)
+    w._live_force_at -= 5.0                                 # the force stream stopped 5 s ago
+    save_photo(w, qtbot, 2)
+    w._procedure_finish("All parts measured.", "ok", retract=False)
+    data = json.loads((folder / "procedure.json").read_text())
+    stale = data["photos"][1]
+    assert stale["valid"] is True and stale["label_valid"] is False and "5.0 s old" in stale["label_invalid_reason"]
+    assert (data["photos_valid"], data["labels_invalid"], data["samples_valid"]) == (2, 1, 1)
+    assert data["status"] == "partial"                      # ended normally, but one label is missing
+    row = (folder / "measurements.csv").read_text().splitlines()[2].split(";")
+    assert row[4] == "" and row[9] == "0" and "5.0 s old" in row[10]
+    report = _validate(folder)
+    assert report.ok and any("no valid force label" in x["message"] for x in report.warnings), report.text()
+
+
+def test_a_failed_log_write_ends_the_run_visibly(run, qtbot):
+    w = run
+    start(w, steps=2)
+    reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
+    folder = save_photo(w, qtbot, 1).parent
+    wait(qtbot, lambda: len(w.server.steps) == 1)
+    msg(w, "touch_done", ok=True, status="ok", message="", z=93.1, force_g=40.0)
+    wait(qtbot, lambda: len(w._shots) == 2)
+    w._shots[1].write_bytes(b"II*\x00" + bytes(16))
+    folder.chmod(0o555)                                     # disk full / read-only: procedure.json can't change
+    try:
+        w.photo.photoSaved.emit(w._shots[1], None)
+        wait(qtbot, lambda: len(w.server.gotos) == 2)       # the sensor is still lifted clear
+        assert len(w.server.steps) == 1                     # no further step
+        msg(w, "goto_done", label="point 1", ok=True, message="")
+        wait(qtbot, lambda: w._proc is None)
+        text = w.measure.status.text()
+        assert "procedure.json could NOT be written" in text and "[failed]" in text
+    finally:
+        folder.chmod(0o755)
+    data = json.loads((folder / "procedure.json").read_text())
+    assert data["status"] == "running" and len(data["photos"]) == 1     # the last good write
+    report = _validate(folder)
+    assert not report.ok and any("never finished" in e["message"] for e in report.errors)
+    assert any(w._shots[1].name in x["message"] for x in report.warnings)   # on disk, in no record
+
+
+def test_a_log_write_that_fails_once_is_recorded_and_fails_the_run(run, qtbot, monkeypatch):
+    from pathprogrammer import run_status
+    w = run
+    start(w, steps=1)
+    reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
+    real, calls = run_status.csv_text, []
+
+    def once(photos):
+        calls.append(1)
+        if len(calls) == 1:
+            raise OSError(28, "No space left on device")
+        return real(photos)
+
+    monkeypatch.setattr(run_status, "csv_text", once)
+    folder = save_photo(w, qtbot, 1).parent
+    wait(qtbot, lambda: len(w.server.gotos) == 2)
+    msg(w, "goto_done", label="point 1", ok=True, message="")
+    wait(qtbot, lambda: w._proc is None)
+    data = json.loads((folder / "procedure.json").read_text())
+    assert data["status"] == "failed" and "No space left" in data["log_error"]
+    assert "Cannot update procedure.json" in data["result"]
+    assert not _validate(folder).ok
+
+
+def test_the_procedure_does_not_start_when_procedure_json_cannot_be_written(run, monkeypatch):
+    from pathprogrammer import run_status
+
+    def broken(photos):
+        raise OSError(30, "Read-only file system")
+
+    monkeypatch.setattr(run_status, "csv_text", broken)
+    w = run
+    w.measure.proc_btn.click()
+    assert "Cannot write procedure.json" in w.measure.status.text() and "did not start" in w.measure.status.text()
+    assert not w.server.home_only and w._proc is None and not w.photo.lighting._captures
+
+
+def test_stop_is_aborted_and_an_unfinished_run_is_flagged(run, qtbot):
+    w = run
+    start(w, steps=3)
+    reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
+    folder = save_photo(w, qtbot, 1).parent
+    report = _validate(folder)                               # as a crash right now would leave it
+    assert not report.ok and report.summary["status"] == "running"
+    w.stop()
+    data = json.loads((folder / "procedure.json").read_text())
+    assert data["status"] == "aborted" and data["photos_valid"] == 1
+    report = _validate(folder)
+    assert report.ok and any("aborted" in x["message"] for x in report.warnings), report.text()
