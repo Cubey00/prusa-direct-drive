@@ -176,7 +176,24 @@ def test_stale_force_label(tmp_path):
     assert report.ok and report.summary["labels_invalid"] == 1 and report.summary["samples_valid"] == 1
     # a label that claims to be valid without a force is an error
     edit(d, lambda data: data["photos"][1].update(label_valid=True))
-    assert "label_valid is True but the force says False" in errors(d)
+    assert "label_valid is True but the force and acquisition say False" in errors(d)
+
+
+def test_an_invalid_acquisition_record_makes_the_label_invalid(tmp_path):
+    """S07 + S08: a photo whose force changed too much during the exposure keeps its numeric
+    force_g, but it must not count as a valid sample."""
+    bad = {"valid": False, "invalid_reason": "force changed 8.0 g during the capture (limit 5 g)"}
+    moved = _photo("b.tif", step=1, depth=0.1, force=40.0, acquisition=bad)
+    assert moved["valid"] is True and moved["label_valid"] is False
+    assert "8.0 g" in moved["label_invalid_reason"]
+    ok = _photo("a.tif", acquisition={"valid": True, "invalid_reason": None})
+    assert ok["label_valid"] is True
+    d = make_run(tmp_path / "run", photos=[ok, moved], status="partial")
+    report = validate_run.validate(d)
+    assert report.ok, report.text()
+    assert report.summary["labels_invalid"] == 1 and report.summary["samples_valid"] == 1
+    edit(d, lambda data: data["photos"][1].update(label_valid=True))   # claiming otherwise is an error
+    assert "label_valid is True" in errors(d)
 
 
 def test_null_force_without_a_reason(tmp_path):

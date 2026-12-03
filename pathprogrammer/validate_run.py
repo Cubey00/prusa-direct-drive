@@ -360,7 +360,7 @@ def check_procedure(folder, report):
         if p.get("force_g") is None and not p.get("force_stale"):
             report.error(PROCEDURE, f"{name}: force_g is null without force_stale and a force_note")
         if "label_valid" in p and p["label_valid"] != label_ok:
-            report.error(PROCEDURE, f"{name}: label_valid is {p['label_valid']} but the force says {label_ok}")
+            report.error(PROCEDURE, f"{name}: label_valid is {p['label_valid']} but the force and acquisition say {label_ok}")
         if not label_ok and p.get("label_valid", False) is False and not (p.get("label_invalid_reason") or why):
             report.error(PROCEDURE, f"{name}: invalid force label without a reason")
         for k in ("indentation_mm", "head_x", "head_y", "head_z", "contact_z", "bed_x", "bed_y"):

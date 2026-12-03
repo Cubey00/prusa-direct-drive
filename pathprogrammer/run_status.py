@@ -38,11 +38,19 @@ def finite(value):
 
 def label_validity(photo):
     """(label_valid, reason) for one photo record: the force label needs a finite force_g that is
-    not marked stale."""
+    not marked stale and, when the photo has an S07 `acquisition` record (pathprogrammer/
+    acquisition.py), that record must be valid too (force fresh before and after, capture time and
+    force change within the [forces] label limits)."""
     if photo.get("force_stale"):
         return False, photo.get("force_note") or "The live force was stale when the photo was taken."
     if not finite(photo.get("force_g")):
         return False, "No force value for this photo."
+    acq = photo.get("acquisition")
+    if isinstance(acq, dict) and acq.get("valid") is False:
+        reasons = acq.get("invalid_reason")
+        if isinstance(reasons, (list, tuple)):
+            reasons = "; ".join(str(r) for r in reasons)
+        return False, f"Acquisition record not valid: {reasons or 'no reason given'}"
     return True, None
 
 

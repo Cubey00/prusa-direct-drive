@@ -34,10 +34,20 @@ def wait(qtbot, cond):
     qtbot.waitUntil(lambda: bool(cond()), timeout=3000)
 
 
-def save_photo(w, qtbot, n):
-    """Wait for photo n to be asked for, then let the 'camera' save it."""
+def save_photo(w, qtbot, n, steady=True):
+    """Wait for photo n to be asked for, then let the 'camera' save it. steady: the camera returns its
+    frame right at the request and the calibrator then streams the same force again, so the S07
+    acquisition record has a fresh, unchanged force before and after the capture (a valid label).
+    steady=False: nothing is streamed after the request (for tests of a stale force)."""
+    import time
     wait(qtbot, lambda: len(w._shots) >= n)
     path = w._shots[n - 1]
+    p = w._proc
+    if steady and p is not None and "acq" in p and w._live_force:
+        requested = p["acq"]["requested"]
+        w.photo.feed._captures[str(path)] = {"requested_mono_s": requested, "frame_mono_s": requested,
+                                             "start_after_request": True}
+        msg(w, "force", g=w._live_force[-1], t=time.monotonic())
     path.write_bytes(b"II*\x00" + bytes(16))                 # a TIFF header, enough for validate_run
     w.photo.photoSaved.emit(path, None)
     return path
@@ -116,7 +126,7 @@ def test_a_stale_live_force_is_null_with_its_reason_in_procedure_json(run, qtbot
     wait(qtbot, lambda: len(w.server.steps) == 1)
     msg(w, "touch_done", ok=True, status="ok", message="", z=93.1, force_g=40.0)
     w._live_force_at -= 5.0                                 # the force stream stopped 5 s ago
-    folder = save_photo(w, qtbot, 2).parent
+    folder = save_photo(w, qtbot, 2, steady=False).parent
     text = (folder / "procedure.json").read_text()
     assert "NaN" not in text                                # strict JSON
     photo = json.loads(text)["photos"][1]
@@ -423,7 +433,7 @@ def test_a_stale_force_photo_is_a_valid_image_with_an_invalid_label(run, qtbot):
     wait(qtbot, lambda: len(w.server.steps) == 1)
     msg(w, "touch_done", ok=True, status="ok", message="", z=93.1, force_g=40.0)
     w._live_force_at -= 5.0                                 # the force stream stopped 5 s ago
-    save_photo(w, qtbot, 2)
+    save_photo(w, qtbot, 2, steady=False)
     w._procedure_finish("All parts measured.", "ok", retract=False)
     data = json.loads((folder / "procedure.json").read_text())
     stale = data["photos"][1]
