@@ -3,6 +3,7 @@
 import json
 import math
 import re
+import time
 from datetime import datetime
 from collections import deque
 from pathlib import Path
@@ -1368,12 +1369,31 @@ class MainWindow(QMainWindow):
             self.measure.depth_label.setText(f"{contact['object']}: indentation {contact['depth_mm']:.3f} mm, "
                                              f"force {contact['force_g']:.1f} g")
 
+    # The calibrator streams the force 10x per second and stops once its load cell data is older than
+    # [forces] telemetry_max_age_s: a last value older than this is no longer "the force now".
+    LIVE_FORCE_MAX_AGE_S = 1.0
+
     def _photo_tag(self):
-        """For 'Take photo' while measuring: object, indentation from the first touch and the force now."""
+        """For 'Take photo' while measuring: object, indentation from the first touch and the force now.
+        A live force that has gone stale is not used: force_g is NaN (not a number, so it can never
+        pass for a measured value; NaN rather than None so every consumer can still format it),
+        force_stale True and force_note says why."""
         if self._contact is None:
             return None
-        force = self._live_force[-1] if self._live_force else self._contact["force_g"]
+        stale = None
+        if self._live_force:
+            age = time.monotonic() - getattr(self, "_live_force_at", float("-inf"))
+            if age <= self.LIVE_FORCE_MAX_AGE_S:
+                force = self._live_force[-1]
+            else:
+                force = float("nan")
+                stale = (f"No fresh force from the calibrator (last value {age:.1f} s old, limit "
+                         f"{self.LIVE_FORCE_MAX_AGE_S:g} s): the force of this photo is unknown.")
+        else:
+            force = self._contact["force_g"]
         tag = {"object": self._contact["object"], "depth_mm": self._contact["depth_mm"], "force_g": force}
+        if stale:
+            tag["force_stale"], tag["force_note"] = True, stale
         if self._hover_target is not None and self._hover_target.touch_id is not None:
             tag["touch_id"] = self._hover_target.touch_id
         return tag
@@ -1519,6 +1539,7 @@ class MainWindow(QMainWindow):
         if kind == "force":
             try:
                 self._live_force.append(float(msg["g"]))
+                self._live_force_at = time.monotonic()      # _photo_tag: is the live force fresh?
             except (KeyError, TypeError, ValueError):
                 pass
             return

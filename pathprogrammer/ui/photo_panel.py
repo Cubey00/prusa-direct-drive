@@ -23,13 +23,20 @@ LOG_NAME = "measurements.csv"
 LOG_HEADER = ["file", "time", "object", "indentation_mm", "force_g"]
 
 
+def force_known(tag):
+    """False when the tag's force is not known (None or NaN: the live force data had gone stale)."""
+    f = tag.get("force_g")
+    return f is not None and f == f
+
+
 def tagged_name(tag, when=None):
-    """photo_<object>_d0.300mm_F123.4g_<time>.tif"""
+    """photo_<object>_d0.300mm_F123.4g_<time>.tif (F-unknown when the force is not known)"""
     obj = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(tag.get("object") or "object")).strip("-") or "object"
     touch = tag.get("touch_id")
     if touch:
         obj = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(touch)).strip("-")
-    return (f"photo_{obj}_d{tag['depth_mm']:.3f}mm_F{tag['force_g']:.1f}g_"
+    force = f"{tag['force_g']:.1f}g" if force_known(tag) else "-unknown"
+    return (f"photo_{obj}_d{tag['depth_mm']:.3f}mm_F{force}_"
             + photo_name(when).removeprefix("photo_"))
 EXPOSURE_MS_RANGE = (0.05, 2000.0)
 GAIN_RANGE = (1.0, 16.0)
@@ -223,7 +230,7 @@ class PhotoPanel(QGroupBox):
             if new:
                 w.writerow(LOG_HEADER)
             w.writerow([Path(path).name, datetime.now().isoformat(timespec="seconds"), tag.get("object", ""),
-                        f"{tag['depth_mm']:.3f}", f"{tag['force_g']:.1f}"])
+                        f"{tag['depth_mm']:.3f}", f"{tag['force_g']:.1f}" if force_known(tag) else ""])
 
     def release(self):
         """Close the camera for a run once any pending light update has finished."""
@@ -264,8 +271,11 @@ class PhotoPanel(QGroupBox):
         if tag:
             try:
                 self._log(path, tag)
+                force = f"{tag['force_g']:.1f} g" if force_known(tag) else "unknown"
                 extra = (f" ({tag.get('object')}, indentation {tag['depth_mm']:.3f} mm, "
-                         f"force {tag['force_g']:.1f} g; also in {LOG_NAME})")
+                         f"force {force}; also in {LOG_NAME})")
+                if tag.get("force_stale"):
+                    extra += f" {tag.get('force_note', '')}"
             except OSError as e:
                 extra = f" ({LOG_NAME} not updated: {e})"
         self.saved_label.setText(f"Photo {self.count} saved: {path}{extra}")
