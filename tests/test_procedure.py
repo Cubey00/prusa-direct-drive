@@ -108,6 +108,22 @@ def test_whole_procedure_measures_every_part_into_one_folder(run, qtbot):
     assert data["camera_orientation"]["measured"] is False      # no Automatic calibration yet
 
 
+def test_a_stale_live_force_is_null_with_its_reason_in_procedure_json(run, qtbot):
+    w = run
+    start(w, steps=1)
+    reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
+    save_photo(w, qtbot, 1)
+    wait(qtbot, lambda: len(w.server.steps) == 1)
+    msg(w, "touch_done", ok=True, status="ok", message="", z=93.1, force_g=40.0)
+    w._live_force_at -= 5.0                                 # the force stream stopped 5 s ago
+    folder = save_photo(w, qtbot, 2).parent
+    text = (folder / "procedure.json").read_text()
+    assert "NaN" not in text                                # strict JSON
+    photo = json.loads(text)["photos"][1]
+    assert photo["force_g"] is None and photo["force_stale"] is True
+    assert "5.0 s old" in photo["force_note"]
+
+
 def test_procedure_records_the_camera_orientation(run, qtbot):
     import machine_settings
     machine_settings.save_values("camera", {"px_per_mm_head": [[-50.0, 0.0], [0.0, 50.0]],

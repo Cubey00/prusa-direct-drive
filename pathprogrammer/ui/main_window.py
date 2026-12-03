@@ -1389,6 +1389,9 @@ class MainWindow(QMainWindow):
             "contact_z": None if z0 is None else round(z0, 4),
             "bed_x": t.bed_x, "bed_y": t.bed_y, "part_top_z": t.top_z,
             "at_max_force": bool(p["at_limit"])}
+        if tag.get("force_stale"):              # no fresh live force: null (not NaN, invalid JSON) + why
+            p["pending"]["force_g"] = None
+            p["pending"]["force_stale"], p["pending"]["force_note"] = True, tag.get("force_note", "")
         if t.touch_id is not None:
             p["pending"]["touch_id"] = t.touch_id
         token = self._timeout_token = self._timeout_token + 1
