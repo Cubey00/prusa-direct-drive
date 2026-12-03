@@ -322,6 +322,13 @@ The following are proposed experiments; results have not been obtained in this r
 | ID | Validation | Evidence to deliver | Gate |
 |---|---|---|---|
 | V01 | STOP, overload, stale telemetry, failed pickup and safe recovery | Observed stopping behaviour, force peaks, failure-state log and recovery checklist | No unattended acquisition without satisfactory evidence |
+| V02 | Agree force range and permissible XY, Z, force, drift and optical errors | Signed-off requirement/tolerance table and measurement methods | Before declaring accuracy acceptable |
+| V03 | Load-cell comparison against a suitable independent force reference at multiple loads; repeat and measure drift/noise/latency | Calibration residuals, repeatability, uncertainty and valid force range | Before labelling force as reliable ground truth |
+| V04 | Independent XY/Z checks across usable area; remount sensor repeatedly; assess structural compliance and contact-zero variation | Bias, RMSE, spread, worst-case error and required recalibration interval | Before claiming known contact location/indentation |
+| V05 | Full print–pickup–calibrate–measure pilot | Portable dataset, completeness report, sampled independent label checks and valid images/hour | Before final project acceptance |
+| V06 | Long acquisition with periodic reference object and free-load/tare checks | Drift curves, wear observations, reference deviation and recalibration policy | Before long research campaigns |
+| V07 | Optical tests on real assembly, before/after remount; compare focus and illumination repeatability | Optical maps, sharpness evidence, reference images, uncertainty and limitations | Before claiming optical repeatability |
+| V08 | Independent operator installs and executes documented workflow; researcher loads export on another computer | Handover checklist, issues found and dataset validation result | Before researcher handover |
 
 **V01 checks added by the S01/S02 implementation (3 Dec 2026, all open):**
 
@@ -334,13 +341,6 @@ The following are proposed experiments; results have not been obtained in this r
 - Y-first homing from the park position and in "Home and measure" clears the holder.
 - The *Where is the sensor?* dialog reads clearly on Windows.
 - An independent emergency stop is within reach for all of the above.
-| V02 | Agree force range and permissible XY, Z, force, drift and optical errors | Signed-off requirement/tolerance table and measurement methods | Before declaring accuracy acceptable |
-| V03 | Load-cell comparison against a suitable independent force reference at multiple loads; repeat and measure drift/noise/latency | Calibration residuals, repeatability, uncertainty and valid force range | Before labelling force as reliable ground truth |
-| V04 | Independent XY/Z checks across usable area; remount sensor repeatedly; assess structural compliance and contact-zero variation | Bias, RMSE, spread, worst-case error and required recalibration interval | Before claiming known contact location/indentation |
-| V05 | Full print–pickup–calibrate–measure pilot | Portable dataset, completeness report, sampled independent label checks and valid images/hour | Before final project acceptance |
-| V06 | Long acquisition with periodic reference object and free-load/tare checks | Drift curves, wear observations, reference deviation and recalibration policy | Before long research campaigns |
-| V07 | Optical tests on real assembly, before/after remount; compare focus and illumination repeatability | Optical maps, sharpness evidence, reference images, uncertainty and limitations | Before claiming optical repeatability |
-| V08 | Independent operator installs and executes documented workflow; researcher loads export on another computer | Handover checklist, issues found and dataset validation result | Before researcher handover |
 
 ### Numerical acceptance criteria to agree
 
