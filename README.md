@@ -229,10 +229,14 @@ hand**; the next print question (or HOME AXES) asks you to confirm that. Values:
 
 #### Print and measure (everything in one go)
 
-**Print and measure** (Printer box, next to Print this plate) does the three buttons in a row by
+**Print and measure** (Printer box, next to Print this plate) does four buttons in a row by
 itself: **Print this plate**, then, as soon as that print is finished, **Pick up sensor head**
-(no homing), and then **Do whole measuring procedure** with the settings in the Measure box (max
-force, down per step, steps; or the Tactile MNIST protocol). When it is done, or when a step
+(no homing), **Calibrate** (all three cones of this print), and then **Do whole measuring
+procedure** with the settings in the Measure box (max force, down per step, steps; or the Tactile
+MNIST protocol). It does not home again after the pickup: the printer always homes Y towards the
+door first, which would drive the sensor into the front. It needs no homing either: the head is
+still homed from the print, and the calibration measures the cones in the head's coordinates of
+that moment, so a small shift from the pickup is calibrated away. When it is done, or when a step
 fails, your phone gets a notification. Before printing it checks that the measuring can work:
 the plate to be printed is the open plate, the camera is connected, the cones are calibrated and
 at least one part is in reach; otherwise nothing is printed. While it runs the button reads

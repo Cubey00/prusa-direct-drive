@@ -1,5 +1,6 @@
-"""'Print and measure': print -> wait for FINISHED -> sensor pickup (no homing) -> whole measuring
-procedure -> phone notification (ntfy). Plus notify.py itself."""
+"""'Print and measure': print -> wait for FINISHED -> sensor pickup (no homing) -> automatic
+calibration on all three cones -> whole measuring procedure -> phone notification (ntfy). Plus
+notify.py itself."""
 import json
 import time
 from types import SimpleNamespace
@@ -26,6 +27,9 @@ def seq(run, plate, monkeypatch):
     s.pickups = []
     s.dock_pickup = lambda: s.pickups.append(True) or True
     w._prints = []
+    w._cals = []                                   # Calibrate (auto_calibration.py has its own tests)
+    monkeypatch.setattr(w, "start_auto_calibration", lambda all_three=True: w._cals.append(all_three))
+    w.autocal.settings = None
 
     def print_plate():
         w._prints.append(gcode)
@@ -60,6 +64,9 @@ def test_prints_picks_up_measures_everything_and_notifies(seq, qtbot):
     wait(qtbot, lambda: w.server.pickups)                       # the sensor pickup, without questions
     assert not w.server.home_only
     msg(w, "goto_done", label="sensor pickup", ok=True, message="Sensor picked up.")
+    wait(qtbot, lambda: w._cals)                                # then Calibrate on all three cones
+    assert w._cals == [True] and w._seq["stage"] == "calibrate" and not w.server.home_only
+    w._auto_finished(True)
     wait(qtbot, lambda: w.server.home_only)                     # the procedure starts by itself
     msg(w, "goto_done", label="home", ok=True, message="X and Y homed (sensor on: kept).")
     reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
@@ -104,6 +111,20 @@ def test_a_failed_pickup_ends_it_with_a_notification(seq, qtbot):
     wait(qtbot, lambda: w._seq is None)
     assert w._sent[0][0] == "Print and measure stopped" and "head position" in w._sent[0][1]
     assert not w.server.home_only
+
+
+def test_a_failed_calibration_ends_it_without_measuring(seq, qtbot):
+    w = seq
+    w.print_and_measure()
+    printer_says(w, "FINISHED", finished=True)
+    wait(qtbot, lambda: w.server.pickups)
+    msg(w, "goto_done", label="sensor pickup", ok=True, message="Sensor picked up.")
+    wait(qtbot, lambda: w._cals)
+    w.left.auto_status.setText("Automatic calibration stopped: no cone under the sensor.")
+    w._auto_finished(False)
+    wait(qtbot, lambda: w._seq is None)
+    assert w._sent[0][0] == "Print and measure stopped" and "no cone under the sensor" in w._sent[0][1]
+    assert not w.server.home_only and w._proc is None
 
 
 def test_nothing_is_printed_when_it_could_not_measure(seq, monkeypatch):

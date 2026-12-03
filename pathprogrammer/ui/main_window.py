@@ -465,6 +465,12 @@ class MainWindow(QMainWindow):
         self._set_measure_buttons(self._measuring is None)
         if ok:
             self.show_sensor_offset(self.autocal.settings)
+        if self._seq is not None and self._seq["stage"] == "calibrate":
+            if ok:
+                QTimer.singleShot(0, self, self._seq_measure)
+            else:
+                text = self.left.auto_status.text()
+                QTimer.singleShot(0, self, lambda: self._seq_fail(f"The calibration failed: {text}"))
 
     def show_sensor_offset(self, settings=None):
         """Nozzle -> sensor offset from machine_settings.toml above the calibration button."""
@@ -688,7 +694,10 @@ class MainWindow(QMainWindow):
 
     def print_and_measure(self):
         """'Print and measure': print the selected plate, wait until it is finished, pick up the
-        sensor head without homing, then the whole measuring procedure as set in Measure; a phone
+        sensor head without homing, calibrate on all three cones (Calibrate: the cones of THIS print,
+        in the head's coordinates of now, so no homing is needed: the printer cannot home with the
+        sensor on, it homes Y towards the door first), then the whole measuring procedure as set in
+        Measure; a phone
         notification (ntfy, notify.py) at the end or when a step fails. Pressed again: cancel."""
         if self._seq is not None:
             self._seq_cancel()
@@ -776,8 +785,8 @@ class MainWindow(QMainWindow):
             return
         import time
         self._seq.update(stage="printing", uploaded_at=time.time())
-        self.measure.set_status("Print and measure: printing. The sensor pickup and the measuring follow "
-                                "by themselves.", "busy")
+        self.measure.set_status("Print and measure: printing. The sensor pickup, the calibration and the "
+                                "measuring follow by themselves.", "busy")
 
     def _seq_status(self, st):
         """Printer status (every 2 s): on to the pickup once THIS print has finished."""
@@ -788,12 +797,12 @@ class MainWindow(QMainWindow):
             q["seen_printing"] = True
             if st.progress is not None:
                 self.measure.set_status(f"Print and measure: printing ({st.progress:.0f} %). Then the sensor "
-                                        "pickup and the measuring.", "busy")
+                                        "pickup, the calibration and the measuring.", "busy")
         finished = self.printer.finished_at
         if finished is not None and finished >= q["uploaded_at"]:
             q["stage"] = "settle"
             self.measure.set_status("Print and measure: the print is finished; picking up the sensor head "
-                                    "in a moment...", "busy")
+                                    "in a moment, then calibrating and measuring...", "busy")
             QTimer.singleShot(self.SEQ_SETTLE_MS, self, self._seq_pickup)
         elif q["seen_printing"] and st.state in ("STOPPED", "ERROR", "ATTENTION"):
             self._seq_fail(f"The print ended as {st.state}; nothing was measured.")
@@ -805,8 +814,15 @@ class MainWindow(QMainWindow):
         if not self.pickup_sensor(ask=False):
             self._seq_fail("The sensor pickup could not start: the printer was busy.")
 
-    def _seq_measure(self):
+    def _seq_calibrate(self):
         if self._seq is None or self._seq["stage"] != "pickup":
+            return
+        self._seq["stage"] = "calibrate"
+        self.measure.set_status("Print and measure: calibrating on the three cones of this print...", "busy")
+        self.start_auto_calibration(all_three=True)      # failing to start ends in _auto_finished(False)
+
+    def _seq_measure(self):
+        if self._seq is None or self._seq["stage"] != "calibrate":
             return
         self._seq["stage"] = "measure"
         self.start_procedure()
@@ -837,7 +853,7 @@ class MainWindow(QMainWindow):
 
     def _seq_cancel(self):
         q = self._seq
-        running = q["stage"] in ("pickup", "measure")
+        running = q["stage"] in ("pickup", "calibrate", "measure")
         if QMessageBox.question(
                 self, "Print and measure",
                 "Stop the automatic steps of Print and measure? A running print goes on"
@@ -846,6 +862,8 @@ class MainWindow(QMainWindow):
             return
         self._seq = None
         self._seq_buttons()
+        if q["stage"] == "calibrate" and self.autocal.active:
+            self.autocal.abort("Stopped (Print and measure cancelled).")
         self.measure.set_status("Print and measure cancelled.", "info")
 
     def _park_before_print(self, start):
@@ -881,7 +899,7 @@ class MainWindow(QMainWindow):
         self._needs_home = False           # still homed from the print; never home with the sensor on
         self._measure_done(text, "ok")
         if self._seq is not None and self._seq["stage"] == "pickup":
-            QTimer.singleShot(0, self, self._seq_measure)
+            QTimer.singleShot(0, self, self._seq_calibrate)
             return
         if self.model_path and calibration.manifest_for(self.model_path):
             QTimer.singleShot(0, self, lambda: self.hover_above_point(0))

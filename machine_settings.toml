@@ -71,7 +71,10 @@ max_part_height = 50.0             # taller parts are refused
 
 [fiducials]
 # Cones printed on every plate: F1 front-left, F2 front-right, F3 back-left of the usable area.
-inset = 10.0                       # mm from the usable area's edges to the cone axis
+# mm from the usable area's edges to the cone axis. 15 (was 10): the head stops at X -2 (firmware
+# software limit) and with the lower sensor head cone 1 at bed X 10 lay ~5 mm past it. Not more:
+# the first Tactile MNIST part sits at bed X 31 and the 22 mm active sensor area must clear the cone.
+inset = 15.0
 base_diameter = 8.0
 height = 5.0                       # tip height above the bed
 
@@ -160,10 +163,11 @@ residual_tol = 0.5                 # mm: warn if a point is further than this of
 # next calibration drives straight there, [sensor] hover_clearance higher, instead of predicting
 # it from the offset. [] = not known yet. They hold as long as the cones stay where they are
 # ([work_area], [fiducials]); clear them after changing those.
-# Z moved 17.175 mm down for the lower sensor head (contact at Z 50 instead of 67.175); X/Y kept
-# until the next calibration measures them with the new head.
-cone_F1 = [-1.019, 104.316, 50.0]
-cone_F2 = [176.959, 104.863, 50.25]
+# Z moved 17.175 mm down for the lower sensor head (contact at Z 50 instead of 67.175). X/Y moved
+# with the cones (inset 10 -> 15: F1 +5/+5, F2 -5/+5 mm); only a first guess for plates printed
+# after that change: the next calibration measures them.
+cone_F1 = [3.981, 109.316, 50.0]
+cone_F2 = [171.959, 109.863, 50.25]
 cone_F3 = []
 
 [focusfield]
