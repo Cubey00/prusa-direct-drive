@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from . import config, heightmap
+from . import acquisition, config, heightmap
 from . import program as prog_mod
 from .imagesave import ImageSaver
 
@@ -74,6 +74,9 @@ class ImageIndex(_JsonFile):
             "coordinates": "x, y = gantry position in print (face) coordinates, mm: origin back-left "
                            "corner of the touched face, x right, y toward the front. machine = printer X, Y.",
             "naming": "images/point_<point>_<increment>.tiff; increment k = k-th image target of the point",
+            "force_g": "mean of force_before_g and force_after_g (|force|, g), whether or not it is a valid "
+                       "label: use label_valid / acquisition (pathprogrammer/acquisition.py)",
+            "acquisition_schema": acquisition.SCHEMA_VERSION,
             "images": []})
 
     def add(self, records):
@@ -170,6 +173,8 @@ def run_program(program, transform, hw, on_event=lambda *a: None, should_abort=l
                 name = image_name(i + 1, k, n_img)
                 saver.put(hw.snap(), run_dir / "images" / name)
                 files[k] = name
+                info = getattr(hw, "last_capture_info", None)      # S07: for the acquisition record
+                return info() if info is not None else None
 
             on_event("status", f"Point {i + 1}/{len(pts)}: touching ({p.describe()}, {p.speed:g} mm/s)")
             res = hw.touch(p, program.settings, capture if n_img else None)
@@ -180,7 +185,9 @@ def run_program(program, transform, hw, on_event=lambda *a: None, should_abort=l
                         "force_before_g": im["force_before_g"], "force_after_g": im["force_after_g"],
                         "x": round(fx, 3), "y": round(fy, 3),
                         "machine": [round(pos[0], 3), round(pos[1], 3)],
-                        "z_machine": im["z"], "time": im["t"]}
+                        "z_machine": im["z"], "time": im["t"],
+                        **({"acquisition": im["acquisition"], "label_valid": im["acquisition"]["valid"]}
+                           if "acquisition" in im else {})}
                        for im in res.images if im["increment"] in files]
             for r in records:       # a failed save is an invalid entry, never a valid record
                 problem = _image_problem(run_dir / r["file"], save_errors.get(Path(r["file"]).name))

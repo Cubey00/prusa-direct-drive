@@ -50,7 +50,8 @@ def test_mnist_measure_has_help_for_each_input(qtbot):
         "About Protocol", "About Random touch count", "About Random seed", "About Grid rows", "About Grid columns",
         "About Bed clearance margin", "About Z uncertainty", "About XY uncertainty", "About Max force",
         "About Down per step", "About Steps", "About Hover height", "About Fast approach", "About Slow last part",
-        "About Slow speed", "About Material", "About Specimen", "About Sensor", "About Notes",
+        "About Slow speed", "About Photo settle time", "About Material", "About Specimen", "About Sensor",
+        "About Notes",
     }
     assert not box.grid_rows.isEnabled()
     assert help_buttons["About Grid rows"].isEnabled()

@@ -17,7 +17,7 @@ from .collapsible import CollapsibleBox
 from .led_ring_controls import PENDING_MESSAGE
 from .photo_panel import PhotoPanel
 from .measure_box import MeasureBox
-from .. import measure, run_manifest, run_status, tactile_mnist
+from .. import acquisition, measure, run_manifest, run_status, tactile_mnist
 from ..mnist_grid import write_grid_contact_sheet
 from .dock_settings import DockXDialog
 from .sensor_offset import SensorOffsetDialog, offset_text
@@ -81,6 +81,9 @@ class MainWindow(QMainWindow):
         self.run_settings = RunSettingsBox()
         self.graph = ForceGraph()
         self._live_force = deque(maxlen=300)   # calibrator's force stream: 30 s at 10/s
+        self._force_samples = deque(maxlen=300)    # the same with host times (acquisition.Sample)
+        self._move_ended_at = None        # time.monotonic() when the last touch_done / goto_done came
+        self._last_touch_z = None         # z of the last touch_done (the calibrator's M114 after the stop)
         self.graph.set_source(self._live_source)
         self.photo = PhotoPanel(self.settings)
         self.measure = MeasureBox()
@@ -258,10 +261,12 @@ class MainWindow(QMainWindow):
         self.printer.home_measure_btn.clicked.connect(self.home_and_measure)
         self.printer.printUploaded.connect(self._seq_uploaded)
         self.printer.statusReady.connect(self._seq_status)
+        self.photo.photoSaved.connect(self._procedure_capture_done)   # before _on_procedure_photo
         self.photo.photoSaved.connect(self._on_procedure_photo)
         self._load_procedure_settings()
         for w in (self.measure.max_force, self.measure.step_mm, self.measure.n_steps, self.measure.hover_mm,
-                  self.measure.fast_speed, self.measure.slow_zone, self.measure.slow_speed):
+                  self.measure.fast_speed, self.measure.slow_zone, self.measure.slow_speed,
+                  self.measure.settle_ms):
             w.valueChanged.connect(self._save_procedure_settings)
         for attr in self.measure.IDENTITY:
             getattr(self.measure, attr).textChanged.connect(self._save_identity)
@@ -1108,13 +1113,14 @@ class MainWindow(QMainWindow):
         return True
 
     # ---------------- whole measuring procedure ----------------
-    PROC_SETTLE_MS = 500                  # after a move: let the bed stand still before the photo
+    PROC_SETTLE_MS = 500                  # default photo settle time (measure/settle_ms, Measure box)
     PHOTO_ANSWER_MS = 20000
     PROC_KEYS = (("measure/max_force_g", "max_force", 300.0), ("measure/step_mm", "step_mm", 0.1),
                  ("measure/steps", "n_steps", 10), ("measure/hover_mm", "hover_mm", measure.HOVER_MM),
                  ("measure/fast_speed", "fast_speed", measure.FAST_SPEED),
                  ("measure/slow_zone_mm", "slow_zone", measure.CREEP_SAFE_MM),
-                 ("measure/slow_speed", "slow_speed", measure.SLOW_SPEED))
+                 ("measure/slow_speed", "slow_speed", measure.SLOW_SPEED),
+                 ("measure/settle_ms", "settle_ms", float(PROC_SETTLE_MS)))
 
     def _load_procedure_settings(self):
         for key, attr, default in self.PROC_KEYS:
@@ -1138,6 +1144,13 @@ class MainWindow(QMainWindow):
 
     def _hover_mm(self):
         return float(self.measure.hover_mm.value())
+
+    def _settle_ms(self):
+        """Photo settle time of the procedure (ms): the run's own value once it has started."""
+        p = self._proc
+        if p is not None and p.get("settle_ms") is not None:
+            return p["settle_ms"]
+        return int(round(self.measure.settle_ms.value()))
 
     def _hover_text(self):
         return f"{self._hover_mm():g} mm"
@@ -1197,6 +1210,8 @@ class MainWindow(QMainWindow):
                       "camera": measure.camera_orientation(settings),
                       "folder": folder,
                       "stop_g": stop_g, "step_mm": self.measure.step_mm.value(),
+                      "settle_ms": int(round(self.measure.settle_ms.value())),
+                      "label_limits": acquisition.Limits.from_forces(settings.forces),
                       "raw_photos": self.photo.raw_photos.isChecked(),
                       "steps": self.measure.n_steps.value(), "queue": points, "n_points": len(points),
                       "point": None, "done": 0, "photos": [], "points": list(skipped),
@@ -1239,7 +1254,7 @@ class MainWindow(QMainWindow):
                        "exposure_ms": ph.exposure.value(), "gain": ph.gain.value()},
             "capture_format": "FITS (full-resolution 12-bit raw Bayer)" if p["raw_photos"] else "TIFF",
             "led_ring": ph.lighting.state(),
-            "photo_settle_ms": self.PROC_SETTLE_MS,
+            "photo_settle_ms": p["settle_ms"],
         }
         procedure = {
             "max_force_g": p["stop_g"], "step_mm": p["step_mm"], "steps_per_part": p["steps"],
@@ -1369,13 +1384,20 @@ class MainWindow(QMainWindow):
 
     def _procedure_photo(self):
         self._proc["stage"] = "photo"
-        QTimer.singleShot(self.PROC_SETTLE_MS, self, self._procedure_snap)
+        timer = getattr(self, "_settle_timer", None)
+        if timer is None:               # precise: a coarse timer may fire up to 5 % early
+            timer = self._settle_timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setTimerType(Qt.TimerType.PreciseTimer)
+            timer.timeout.connect(self._procedure_snap)
+        timer.start(self._settle_ms())
 
     def _procedure_snap(self):
         p = self._proc
         if p is None or p["stage"] != "photo":
             return
         tag = self._photo_tag()
+        requested = time.monotonic()            # S07: the photo is asked for now (acquisition record)
         name = self.photo.take_tagged(p["folder"], tag, raw=p["raw_photos"]) if tag else None
         if name is None:
             self._procedure_finish("No camera connected: photo not taken.", "error")
@@ -1398,6 +1420,13 @@ class MainWindow(QMainWindow):
             p["pending"]["force_stale"], p["pending"]["force_note"] = True, tag.get("force_note", "")
         if t.touch_id is not None:
             p["pending"]["touch_id"] = t.touch_id
+        reported = self._last_touch_z
+        p["acq"] = {"requested": requested, "move_ended": self._move_ended_at, "z_reported": reported,
+                    # press_step commands its start Z (= the previous reported Z) - step_mm
+                    "z_commanded": (p["prev_z"] - p["step_mm"]) if p["done"] > 0 and p.get("prev_z") is not None
+                    else None,
+                    "contact_z": z0, "force_stale": tag.get("force_note") if tag.get("force_stale") else None}
+        p["prev_z"] = reported
         token = self._timeout_token = self._timeout_token + 1
         QTimer.singleShot(self.PHOTO_ANSWER_MS, self, lambda: self._procedure_photo_timed_out(token))
 
@@ -1418,6 +1447,43 @@ class MainWindow(QMainWindow):
     def _procedure_log_failed(self):
         self._procedure_finish(f"Cannot update procedure.json / {run_status.CSV_NAME}: "
                                f"{self._proc.get('log_error')}", "error")
+
+    FORCE_STREAM_BASIS = ("calibrator's 10 Hz force stream over IPC: each value is the mean of the newest "
+                          "load cell samples (GUI.GUARD_WINDOW, ~50 ms); t = when its newest sample reached the "
+                          "calibrator (else when the path programmer received it). Coarse: at most one value "
+                          "per 0.1 s; the printer's metrics latency is not included")
+
+    def _procedure_capture_done(self, path, error):
+        """S07: the acquisition record (pathprogrammer/acquisition.py) of the procedure photo that was
+        just saved; runs before _on_procedure_photo, which files p["pending"] into procedure.json."""
+        p = self._proc
+        if p is None or p["stage"] != "photo" or p["photo_name"] is None or error or path is None:
+            return
+        if Path(path) != p["folder"] / p["photo_name"] or "pending" not in p or "acq" not in p:
+            return
+        a = p.pop("acq")
+        saved = time.monotonic()
+        info = self.photo.feed.capture_info(path) if hasattr(self.photo.feed, "capture_info") else None
+        completed, event = (info["frame_mono_s"], "frame_received") if info else (saved, "file_saved")
+        samples = list(self._force_samples)
+        extra = [f"live force stale at the request: {a['force_stale']}"] if a["force_stale"] else []
+        rec = acquisition.record(
+            source="measure_procedure", requested=a["requested"], completed=completed, completed_event=event,
+            limits=p["label_limits"], force_before=acquisition.before(samples, a["requested"]),
+            force_after=acquisition.after(samples, completed), force_basis=self.FORCE_STREAM_BASIS,
+            force_window=acquisition.window(samples, a["requested"], completed,
+                                            "calibrator stream values between request and completion"),
+            move_ended=a["move_ended"], move_ended_basis="the calibrator's touch_done / goto_done arrived",
+            settle_configured_s=p["settle_ms"] / 1000.0,
+            start_after_request=bool(info and info.get("start_after_request")),
+            camera=None if not info else {"exposure_us": info.get("exposure_us"), **(info.get("camera") or {})},
+            z_commanded=a["z_commanded"], z_reported=a["z_reported"],
+            z_reported_source="calibrator touch_done z (printer M114 after the stop)",
+            contact_z=a["contact_z"], contact_z_source="first touch of this part (creep, touch_done z)",
+            extra_reasons=extra)
+        rec["file_saved"] = acquisition.stamp(saved)
+        p["pending"]["acquisition"] = rec
+        p["pending"]["label_valid"] = rec["valid"]
 
     def _on_procedure_photo(self, path, error):
         p = self._proc
@@ -1515,6 +1581,7 @@ class MainWindow(QMainWindow):
                 "manifest": run_manifest.reference(),
                 "max_force_g": p["stop_g"], "step_mm": p["step_mm"],
                 "steps_per_part": p["steps"], "raw_photos": p["raw_photos"], "result": result,
+                "photo_settle_ms": p.get("settle_ms"), "acquisition_schema": acquisition.SCHEMA_VERSION,
                 "points": sorted(p["points"], key=lambda r: r["point"]),
                 "photos": p["photos"],
                 "status": p.get("status", "running"),
@@ -1541,7 +1608,8 @@ class MainWindow(QMainWindow):
         self.measure.benchmark.setEnabled(on)
         if self._benchmark_plate:
             for w in (self.measure.max_force, self.measure.n_steps, self.measure.step_mm, self.measure.hover_mm,
-                      self.measure.fast_speed, self.measure.slow_zone, self.measure.slow_speed):
+                      self.measure.fast_speed, self.measure.slow_zone, self.measure.slow_speed,
+                      self.measure.settle_ms):
                 w.setEnabled(on)
         for b in (self.measure.hover_btn, self.measure.touch_btn, self.measure.step_btn, self.measure.proc_btn,
                   self.measure.pickup_btn, self.measure.dock_x_btn):
@@ -1655,6 +1723,9 @@ class MainWindow(QMainWindow):
             return
         if kind == "touch_done":
             self._last_touch_status = msg.get("status")
+            self._last_touch_z = msg.get("z")       # the calibrator's M114 after the stop
+        if kind in ("touch_done", "goto_done"):
+            self._move_ended_at = time.monotonic()  # the move ended at or before this (acquisition record)
         if kind == "hello" and self._proc is not None and self._proc.get("wait_hello"):
             self._proc["wait_hello"] = False
             self._procedure_send_home()
@@ -1756,13 +1827,17 @@ class MainWindow(QMainWindow):
         kind = msg.get("type")
         if kind == "force":
             try:
-                self._live_force.append(float(msg["g"]))
+                g = float(msg["g"])
+                self._live_force.append(g)
                 self._live_force_at = time.monotonic()      # _photo_tag: is the live force fresh?
+                t, _basis = acquisition.sample_time(self._live_force_at, msg.get("t"))
+                self._force_samples.append(acquisition.Sample(g, t))
             except (KeyError, TypeError, ValueError):
                 pass
             return
         if kind == "bye":
             self._live_force.clear()
+            self._force_samples.clear()
         if kind == "hello":
             self.left.link_label.setText("Calibrator connected: follow the steps in the calibration window")
         elif kind == "bye":

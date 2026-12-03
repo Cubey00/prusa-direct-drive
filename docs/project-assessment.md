@@ -143,8 +143,8 @@ All effort estimates are provisional, in person-hours, and include basic testing
 | S03 | Save run-level machine, calibration and software snapshots | Software / **Done** (firmware version open) | P1 | 5 | 4 | 20 | 3–8 |
 | S04 | Add sensor/material configuration and specimen identity | Software / **Done** (experiment/operator ID open) | P1 | 5 | 4 | 20 | 3–8 |
 | S05 | Package plate manifest, models and experiment provenance | Software / **Partial** (manifest copied + hashes; models, relative paths open) | P1 | 4 | 4 | 16 | 3–8 |
-| S06 | Make settling time configurable and store acquisition settings | Software / Proposed | P1 | 4 | 4 | 16 | 3–8 |
-| S07 | Synchronise force samples and image exposure; reject stale labels | Software / Open | P1 | 5 | 2 | 10 | 16–32 |
+| S06 | Make settling time configurable and store acquisition settings | Software / **Done** | P1 | 4 | 4 | 16 | 3–8 |
+| S07 | Synchronise force samples and image exposure; reject stale labels | Software / **Done (software)**, relaxation experiment open | P1 | 5 | 2 | 10 | 16–32 |
 | S08 | Fail on acquisition/logging errors and validate saved datasets | Software / **Done (software)**, durable fsync and per-sample IDs open | P1 | 5 | 3 | 15 | 8–16 |
 | S09 | Explicit label units, coordinate frames and measured/commanded distinction | Software + docs / Open | P1 | 4 | 4 | 16 | 3–8 |
 | S10 | Record sensor illumination, exposure, gain and capture mode | Software / **Done** (camera model/serial open) | P1 | 4 | 4 | 16 | 3–8 |
@@ -244,6 +244,8 @@ Suggested minimum metadata:
 **Acceptance:** A synthetic time-varying force and delayed capture produce correctly associated samples or explicit invalid labels. A hardware relaxation experiment establishes timing error and force-label uncertainty. Compare results with an independently characterised load reference where feasible.
 
 **Files:** [touch.py:213–220](https://github.com/Cubey00/prusa-direct-drive/blob/e5903362e76b4add161e2f1f2090bd8e84db0301/touch.py#L213-L220), [main_window.py:1207–1257](https://github.com/Cubey00/prusa-direct-drive/blob/e5903362e76b4add161e2f1f2090bd8e84db0301/pathprogrammer/ui/main_window.py#L1207-L1257), `main_window.py:_photo_tag`, `pathprogrammer/ui/measure_box.py`, `pathprogrammer/camera_feed.py`, `ids_camera.py`, `macos_camera.py`, `pathprogrammer/executor.py`.
+
+**Status (3 Dec 2026): S06 done; S07 software done, hardware experiment open.** *S06:* the photo settle time is a Measure-box setting ("Photo settle time", 0–10 000 ms, default 500 ms, remembered per laptop as `measure/settle_ms`, a precise timer so it never fires early), fixed for the run at its start and written to `procedure.json` (`photo_settle_ms`) and `run_manifest.json` (`acquisition.photo_settle_ms`). *S07:* `pathprogrammer/acquisition.py` (pure, schema version 1) defines one `acquisition` record per image, used by the Measure procedure (`procedure.json`) and by the point executor (`touch._image_stop` → `images.json`). It holds host request/completion times (monotonic + wall; completion = frame back on the host, or file saved when unknown) explicitly as **bounds**, with `exposure.start_after_request` true only where the capture drains buffered frames and drops the next ones (`CameraFeed.take_photo` now does this for every photo, `PrinterHardware.snap` already did) and `bounds_verified` false; camera device timestamps are copied unmapped. It records the time since the end of the last move (`settle_s_min`, a lower bound) and the configured settle; the force sample before the request and after completion with their host times and gaps, the values in between, and the change; commanded vs reported (M114) vs contact Z with sources; and `valid` / `invalid_reason` / `label_force_g` from `[forces] label_max_force_gap_s` (0.5 s), `label_max_capture_s` (3 s) and `label_force_tolerance_g` (5 g), all strict and *not measured*. The calibrator's IPC `force` messages now carry the arrival time of their newest load-cell sample (same host clock) so the procedure can associate them. Records state that force mode is stop-at-target, not constant-force control. Existing `force_g` keys are kept with their old meaning (documented). Tests use a synthetic relaxing force and delayed captures in the touch simulation and the procedure, plus a fake camera for the fresh-frame rule. **Open:** the hardware relaxation experiment must measure the real timing error (request → exposure, camera buffering/overlap, IDS buffer mode), the metrics latency and the force-label uncertainty, then set the three label limits; compare with an independent load reference where feasible. In the procedure the force comes from the 10 Hz IPC stream (coarse; no raw-sample trace around each photo yet), so `force.window` is often empty; the camera device clock is not mapped to host time; invalid labels are recorded, not yet excluded by an export (S08/S12).
 
 ### 7.5 S08 — Dataset integrity and error handling (P1)
 
@@ -377,14 +379,14 @@ This is illustrative, not a required sample count or a completed experiment. Gen
 - [x] S02: make uncertain dock state fail closed. *(pickup/recovery checks: V01)*
 - [x] S03/S04/S10: implement a minimal self-contained experiment manifest and metadata UI.
 - [ ] S05: copy geometry assets, relative paths (manifest copy and hashes done).
-- [ ] S06: expose and record settling time.
+- [x] S06: expose and record settling time.
 - [ ] S09/S11: document units, coordinate frames and safety deviations. *(travel limits corrected)*
 
 ### Phase B — Integrity and physical validation
 
 - [ ] V01: validate safety behaviour with conservative supervised tests before longer acquisition.
 - [ ] V03/V04: characterise force, XY, Z and remount repeatability.
-- [ ] S07: unify acquisition label timing and freshness semantics.
+- [x] S07: unify acquisition label timing and freshness semantics. *(hardware relaxation experiment open)*
 - [x] S08: implement failure-safe logging and standalone dataset checks. *(fsync/disk-full on hardware, image IDs with S12)*
 - [ ] V05: run a small end-to-end experiment and audit every output type.
 - [ ] S12: deliver the documented ML-ready index and grouping guidance.
@@ -449,6 +451,8 @@ Repository references are pinned to the reviewed revision where possible:
 | 3 Dec 2026 | S03, S04, S10, S05 (part) | `run_manifest.json` before the first move; material/specimen/sensor fields; capture settings | `feat/s03-run-manifest` | Firmware version, camera serial, geometry copy, relative paths, experiment/operator IDs |
 | 3 Dec 2026 | S01 follow-up | Stale photo force is `null` + reason in `procedure.json` (strict JSON) | `development-bep-groep` | — |
 | 3 Dec 2026 | S08 | Final `status` + valid/invalid counts, per-photo `valid`/`label_valid`, `failed_photos`, CSV derived from the JSON records, every log write failure ends the run; executor marks failed saves invalid and fails the run; `python -m pathprogrammer.validate_run` | `feat/s08-dataset-integrity` | fsync, disk-full test on hardware, per-image IDs (S12), validator for Focus-Field/repeatability folders |
+| 3 Dec 2026 | S06 | Photo settle time configurable (`measure/settle_ms`), recorded in `procedure.json` and `run_manifest.json` | `feat/s07-force-exposure-association` | — |
+| 3 Dec 2026 | S07 (software) | Shared `acquisition` record per image (procedure + executor): request/completion bounds, settle, force before/after/window, commanded/reported/contact Z, validity with explicit reasons; fresh-frame capture; IPC force sample times | `feat/s07-force-exposure-association` | Hardware relaxation experiment (timing error, label uncertainty, label limits), raw force trace per photo, camera clock mapping |
 
 Test suite after the merges: all new tests pass. Known environment failures unrelated to these
 changes: six camera-decoder tests (`test_focusfield_camera`, `test_macos_camera`) and two modules

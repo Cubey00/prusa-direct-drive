@@ -30,6 +30,8 @@ from dataclasses import dataclass, asdict, field
 
 from gantry_controls import (_lock, _send, _send_nowait, _resync_serial, _stop, _POS_RE, halt_move,
                              PrinterError, TelemetryLost, activity, require_fresh)
+from machine_settings import SETTINGS
+from pathprogrammer import acquisition
 
 FAST = 16                 # samples (~50 ms at ~320 Hz) for the force reading while moving
 POLL = 0.002              # s between force checks
@@ -247,19 +249,66 @@ def _press_force(gauge, res, target_g, speed, limit_z, max_force_g, cancel, trac
     return _stopped_z(gauge, trace)
 
 
-def _image_stop(gauge, res, k, target, z, max_force_g, cancel, trace, capture):
-    """Bed stands still (M410 done): settle, expose, settle again. Force = mean of before/after."""
+FORCE_BASIS = ("|force| = mean of the newest touch.FAST load cell samples (~50 ms), read right after the "
+               "bed settled (before) and after the frame was back (after); t = when the newest sample reached "
+               "the host (StrainGauge.last_sample_at, else the reading time). The printer's metrics latency "
+               "is not included")
+
+
+def _sample_t(gauge):
+    """Host time of the newest load cell sample (its arrival), else now."""
+    t = getattr(gauge, "last_sample_at", None)
+    return float(t) if isinstance(t, (int, float)) and not isinstance(t, bool) else time.monotonic()
+
+
+def _window_stats(gauge, n0):
+    """|force| statistics of the individual samples that arrived since the sample count was n0, or None
+    (a gauge without a sample count / buffer, or no new samples)."""
+    n1 = getattr(gauge, "_count", None)
+    if not isinstance(n0, int) or not isinstance(n1, int) or n1 <= n0 or not hasattr(gauge, "recent"):
+        return None
+    try:
+        values = [abs(gauge.grams(v - gauge.offset)) for v in gauge.recent(n1 - n0)]
+    except (AttributeError, TypeError):
+        return None
+    return acquisition.stats(values, "individual load cell samples that reached the host between the "
+                                     "request and the frame (arrival order; printer latency not included)")
+
+
+def _image_stop(gauge, res, k, target, z, max_force_g, cancel, trace, capture, *, moved_at=None,
+                z_commanded=None, limits=None):
+    """Bed stands still (M410 done): settle, expose, settle again. force_g = mean of before/after (as
+    before S07); the acquisition record says whether that label is valid (acquisition.py).
+    capture(k, target) blocks until the frame is back; it may return a dict with what the camera said
+    (start_after_request, exposure_us, camera: device timestamp...)."""
     trace.phase = "image"
     before = _settled_force(gauge, res, max_force_g, cancel, trace)
-    capture(k, target)                      # blocks for the exposure; the bed does not move
+    t_before = _sample_t(gauge)
+    n0 = getattr(gauge, "_count", None)
+    requested = time.monotonic()
+    info = capture(k, target)               # blocks for the exposure; the bed does not move
+    completed = time.monotonic()
+    window = _window_stats(gauge, n0)
     after = _settled_force(gauge, res, max_force_g, cancel, trace)
+    t_after = _sample_t(gauge)
+    info = info if isinstance(info, dict) else {}
+    camera = {"exposure_us": info.get("exposure_us"), **(info.get("camera") or {})} if info else None
+    rec = acquisition.record(
+        source="point_executor", requested=requested, completed=completed, completed_event="frame_received",
+        limits=limits or acquisition.Limits.from_forces(SETTINGS.forces),
+        force_before=acquisition.Sample(before, t_before),
+        force_after=acquisition.Sample(after, t_after), force_basis=FORCE_BASIS,
+        force_window=window, move_ended=moved_at, move_ended_basis="M410 / M400 done and M114 answered",
+        start_after_request=bool(info.get("start_after_request")), camera=camera,
+        z_commanded=z_commanded, z_reported=z, z_reported_source="M114 after the stop",
+        contact_z=res.contact_z, contact_z_source="slow contact search of this touch (M114)")
     res.images.append({"increment": k, "target": target, "force_before_g": round(before, 2),
                        "force_after_g": round(after, 2), "force_g": round((before + after) / 2, 2),
-                       "z": z, "t": round(time.monotonic() - trace.t0, 3)})
+                       "z": z, "t": round(time.monotonic() - trace.t0, 3), "acquisition": rec})
 
 
 def _press_images(gauge, res, mode, value, step, speed, limit_z, max_force_g, cancel, trace, capture,
-                  on_status):
+                  on_status, limits=None):
     """Press as a series of continuous moves, each stopped with M410 at the next image target
     (not chunked into small steps: one G1 per image). Returns the final Z."""
     n = int(value / step + 1e-9)
@@ -280,7 +329,8 @@ def _press_images(gauge, res, mode, value, step, speed, limit_z, max_force_g, ca
             res.status, res.message = "no_contact", f"{target:g} g not reached within travel limit"
             raise _Abort
         z = _stopped_z(gauge, trace) if r == "hit" else _z()
-        _image_stop(gauge, res, k, target, z, max_force_g, cancel, trace, capture)
+        _image_stop(gauge, res, k, target, z, max_force_g, cancel, trace, capture, moved_at=time.monotonic(),
+                    z_commanded=None if mode == "force" else to_z, limits=limits)
     # the remainder up to `value` (value not a multiple of step)
     if mode == "force":
         if abs(_force(gauge)) < value:
@@ -494,12 +544,13 @@ def press_step(gauge, step_mm=0.1, stop_g=300.0, max_force_g=450.0, speed=CREEP_
 
 def touch(gauge, mode, value, touch_speed, approach_speed=2.0, contact_g=5.0, max_force_g=450.0,
           max_travel=15.0, hold=0.1, expect_z=None, search_speed=SEARCH_SPEED, cancel=None,
-          on_status=print, image_step=0.0, capture=None):
+          on_status=print, image_step=0.0, capture=None, label_limits=None):
     """mode: "force" (value in g) or "depth" (value in mm past contact). Speeds in mm/s.
     expect_z: expected contact height (e.g. the previous point's), searched slowly; None = unknown.
     cancel: optional threading.Event that aborts the touch (M410, then the return).
     image_step (g or mm like value) with capture(k, target): the press stops every image_step for an
-    exposure, the bed standing still (res.images lists them). 0 or no capture = a plain press.
+    exposure, the bed standing still (res.images lists them, each with its acquisition record; label_limits:
+    acquisition.Limits, default [forces] label_*). 0 or no capture = a plain press.
     Starts from the current Z and returns there, also when cancelled; not during a motionstop."""
     mode = getattr(mode, "value", mode)
     search_speed = min(search_speed, touch_speed)
@@ -524,7 +575,7 @@ def touch(gauge, mode, value, touch_speed, approach_speed=2.0, contact_g=5.0, ma
 
             if image_step > 0 and capture is not None:
                 res.end_z = _press_images(gauge, res, mode, value, image_step, touch_speed, limit_z,
-                                          max_force_g, cancel, trace, capture, on_status)
+                                          max_force_g, cancel, trace, capture, on_status, label_limits)
             elif mode == "force":
                 res.end_z = _press_force(gauge, res, value, touch_speed, limit_z, max_force_g,
                                          cancel, trace)

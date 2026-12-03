@@ -15,7 +15,7 @@ def run(win, plate, tmp_path, qtbot):
     """The window with a calibrated plate (2 parts), a fake printer and a fake camera; photos go to tmp."""
     calibrate(plate)
     win.open_model(plate)
-    win.PROC_SETTLE_MS = 0
+    win.measure.settle_ms.setValue(0)
     s = win.server
     s.creeps, s.steps, s.halts = [], [], 0
     s.creep = lambda fast, mx, *speeds: s.creeps.append((fast, mx)) or True
@@ -311,7 +311,7 @@ def test_procedure_writes_run_manifest_before_moving(run, qtbot):
     assert data["sensor"]["material_id"] == "PETG batch 3" and data["sensor"]["specimen_id"] == "plate 01"
     assert data["sensor"]["sensor_id"] is None and "sensor.sensor_id" in data["unknown"]
     assert data["acquisition"]["capture_format"] == "TIFF"
-    assert data["acquisition"]["photo_settle_ms"] == 0                       # the fixture sets PROC_SETTLE_MS
+    assert data["acquisition"]["photo_settle_ms"] == 0                       # the fixture sets the settle time to 0
     assert data["acquisition"]["led_ring"]["applied"] is None                 # ring disabled in tests: unknown
     assert data["procedure"]["steps_per_part"] == 1 and data["procedure"]["points_planned"] == 2
     assert data["plate"]["manifest_copy"] == "plate_01.json" and (folder / "plate_01.json").exists()
