@@ -123,6 +123,28 @@ def test_box_stop_asks_first(box, qtbot, printer, gcode, monkeypatch):
     qtbot.waitUntil(lambda: printer.state == "STOPPED", timeout=5000)
 
 
+def test_print_question_resolves_an_unknown_sensor_state(box, qtbot, printer, monkeypatch):
+    """dock.py fails closed: a missing state is unknown. The print question asks the user to make sure
+    the sensor is in its holder, so a yes records that; a state that cannot be saved stops the print."""
+    import dock
+    from pathprogrammer.ui import printer_box
+    qtbot.waitUntil(lambda: box.status is not None and box.status.state == "IDLE", timeout=5000)
+    dock.state_path().unlink()
+    asked, errors = [], []
+    monkeypatch.setattr(printer_box.QMessageBox, "question",
+                        lambda *a: asked.append(a[2]) or printer_box.QMessageBox.Yes)
+    monkeypatch.setattr(printer_box.QMessageBox, "critical", staticmethod(lambda *a: errors.append(a[2])))
+    real_set_state = dock.set_state
+    monkeypatch.setattr(dock, "set_state",
+                        lambda *a: (_ for _ in ()).throw(dock.DockStateError("Could not save: read-only")))
+    assert box.print_plate() is False
+    assert "does not know where it is" in asked[0] and "read-only" in errors[0] and not printer.uploads
+    monkeypatch.setattr(dock, "set_state", real_set_state)
+    assert box.print_plate() is True
+    assert dock.state() == dock.IN_HOLDER
+    qtbot.waitUntil(lambda: bool(printer.uploads), timeout=5000)
+
+
 @pytest.fixture
 def bed_commands(box, qtbot, monkeypatch):
     import gantry_controls

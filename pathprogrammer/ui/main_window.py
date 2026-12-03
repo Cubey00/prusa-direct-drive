@@ -19,6 +19,7 @@ from .measure_box import MeasureBox
 from .. import measure, tactile_mnist
 from ..mnist_grid import write_grid_contact_sheet
 from .sensor_offset import SensorOffsetDialog, offset_text
+from .dock_question import ask_sensor_place, save_place
 import dock
 import machine_settings
 
@@ -244,7 +245,7 @@ class MainWindow(QMainWindow):
                   self.measure.xy_uncertainty):
             w.valueChanged.connect(self._invalidate_benchmark_plan)
         self.measure.pickup_btn.clicked.connect(self.pickup_sensor)
-        self.measure.set_dock_state(dock.sensor_on_head())
+        self.measure.set_dock_state(dock.state())
         self.printer.before_print = self._park_before_print
         self.notifier = Notifier(self.settings, self)
         self.notifier.failed.connect(lambda e: self.measure.set_status(f"Phone notification not sent: {e}", "error"))
@@ -665,12 +666,29 @@ class MainWindow(QMainWindow):
         ask=False ('Print and measure', right after its own print): no questions. True if it started."""
         if self._focusfield_hardware_active or self.thread is not None or self._measuring:
             return False
-        if ask and dock.sensor_on_head():
+        st, reason = dock.read_state()
+        if st != dock.IN_HOLDER and not ask:       # 'Print and measure': no questions, so no pickup
+            self.measure.set_status(dock.HOMING_REFUSED if st == dock.ON_HEAD else
+                                    dock.unknown_text(reason, "the pickup is refused"), "error")
+            return False
+        if st == dock.ON_HEAD:
             if QMessageBox.question(self, "Pick up sensor head",
                                     "The app thinks the sensor is already on the head. Is it back in its "
                                     "holder?") != QMessageBox.Yes:
                 return False
-            dock.set_sensor_on_head(False, "confirmed in the holder before a pickup")
+        elif st == dock.UNKNOWN:                    # fail closed: never pick up what may already be on
+            place = ask_sensor_place(self, reason)
+            if place is None:
+                return False
+            if place == dock.ON_HEAD:
+                if save_place(self, dock.ON_HEAD, "confirmed on the head (path programmer)"):
+                    self.measure.set_dock_state(dock.ON_HEAD)
+                    self.measure.set_status("Recorded: the sensor is on the head. No pickup needed.", "ok")
+                return False
+        if st != dock.IN_HOLDER:
+            if not save_place(self, dock.IN_HOLDER, "confirmed in the holder before a pickup"):
+                return False
+            self.measure.set_dock_state(dock.IN_HOLDER)
         import time
         seen = self.printer.finished_at
         if ask and (seen is None or time.time() - seen > self.XY_KEPT_S):
@@ -816,7 +834,10 @@ class MainWindow(QMainWindow):
         if self._seq is None or self._seq["stage"] != "settle":
             return
         self._seq["stage"] = "pickup"
-        if not self.pickup_sensor(ask=False):
+        if not dock.sensor_in_holder():
+            self._seq_fail("The sensor pickup did not start: the app does not know for sure that the sensor "
+                           "is in its holder. " + dock.RESOLVE_UNKNOWN)
+        elif not self.pickup_sensor(ask=False):
             self._seq_fail("The sensor pickup could not start: the printer was busy.")
 
     def _seq_calibrate(self):
@@ -1328,7 +1349,7 @@ class MainWindow(QMainWindow):
         for b in (self.measure.hover_btn, self.measure.touch_btn, self.measure.step_btn, self.measure.proc_btn,
                   self.measure.pickup_btn):
             b.setEnabled(on)
-        self.measure.set_dock_state(dock.sensor_on_head())
+        self.measure.set_dock_state(dock.state())
         self._update_next_button(on)
 
     def _part_count(self):

@@ -212,8 +212,19 @@ class MeasureBox(QGroupBox):
         self.next_btn.setToolTip("The bed first lowers to a safe height (the sensor goes up, clear of all "
                                  f"parts), the head drives to the next part and the sensor stops {t} above its top")
 
-    def set_dock_state(self, on_head):
-        self.dock_label.setText("Sensor: on the head" if on_head else "Sensor: in its holder")
+    def set_dock_state(self, state):
+        """dock.ON_HEAD / IN_HOLDER / UNKNOWN (a bool still means on the head / in the holder)."""
+        import dock
+        if isinstance(state, bool):
+            state = dock.ON_HEAD if state else dock.IN_HOLDER
+        text = {dock.ON_HEAD: "Sensor: on the head", dock.IN_HOLDER: "Sensor: in its holder"}.get(
+            state, "Sensor: unknown")
+        self.dock_label.setText(text)
+        self.dock_label.setToolTip("" if state in (dock.ON_HEAD, dock.IN_HOLDER) else
+                                   "The app does not know where the sensor is, so homing is refused. "
+                                   + dock.RESOLVE_UNKNOWN)
+        self.dock_label.setStyleSheet("color: #64748b; font-weight: normal;" if state != dock.UNKNOWN
+                                      else "color: #c00000; font-weight: bold;")
 
     def set_status(self, text, level="info"):
         color = {"info": "#64748b", "ok": "#16a34a", "busy": "#2563eb", "error": "#c00000"}[level]

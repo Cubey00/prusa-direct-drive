@@ -425,10 +425,12 @@ def home():
 
 def _refuse_homing_with_sensor():
     """The sensor on the head (dock.py: picked up from its holder) and a G28: the printer homes Y
-    towards the door first and would drive the sensor into the front. Refuse."""
+    towards the door first and would drive the sensor into the front. Refuse, and also refuse when
+    the app does not know where the sensor is (missing/damaged dock state): fail closed."""
     import dock
-    if dock.sensor_on_head():
-        raise PrinterError(dock.HOMING_REFUSED)
+    refusal = dock.homing_refusal()
+    if refusal:
+        raise PrinterError(refusal)
 
 
 XY_HOLD_S = 1800   # idle seconds before the printer releases X/Y (firmware default 120)

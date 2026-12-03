@@ -330,7 +330,13 @@ class App:
             self.progress_label.config(text="Note: no live position from the printer yet (metrics); moving anyway.")
         feed = self.get_speed() or 1200.0         # mm/min (get_speed converts the mm/s field)
         self.motion.halt()
-        home = bool(msg.get("home_xy")) and not dock.sensor_on_head()   # picked up: still homed from the print
+        dock_state, dock_reason = dock.read_state()
+        if msg.get("home_xy") and dock_state == dock.UNKNOWN:      # fail closed: neither homing nor
+            text = dock.unknown_text(dock_reason, f"going to {label} is refused (X/Y would have to be homed)")
+            self.progress_label.config(text=text)                  # moving without it is known safe
+            self.link.send_goto_done(label, False, text)
+            return
+        home = bool(msg.get("home_xy")) and dock_state == dock.IN_HOLDER   # on the head: still homed from the print
         self.progress_label.config(text=f"Going to {label}: Z{z:.1f}, " + ("home X/Y, " if home else "")
                                    + f"then X{x:.1f} Y{y:.1f} ...")
 
@@ -367,6 +373,12 @@ class App:
             return
         if not 0 <= z <= SETTINGS.printer.z_max:
             text = f"Refused to home: Z{z:.1f} outside the travel limits"
+            self.progress_label.config(text=text)
+            self.link.send_goto_done(label, False, text)
+            return
+        dock_state, dock_reason = dock.read_state()
+        if dock_state == dock.UNKNOWN:                 # fail closed: refuse before anything moves
+            text = dock.unknown_text(dock_reason, "homing X and Y is refused")
             self.progress_label.config(text=text)
             self.link.send_goto_done(label, False, text)
             return
@@ -418,9 +430,16 @@ class App:
                 try:
                     here = read_position()
                     if kind == "dock_pickup":
-                        if dock.sensor_on_head():
+                        dock_state, dock_reason = dock.read_state()
+                        if dock_state == dock.ON_HEAD:
                             raise ValueError("The sensor is already on the head (according to the app).")
+                        if dock_state == dock.UNKNOWN:
+                            raise ValueError(dock.unknown_text(dock_reason, "the pickup is refused, the sensor "
+                                                                            "may already be on the head"))
                         plan = dock.pickup_plan(SETTINGS.dock, here)
+                        # From the first move on, the sensor may or may not end up on the head: a
+                        # pickup that does not finish leaves the state unknown (refuses homing).
+                        dock.set_state(dock.UNKNOWN, "a sensor pickup started and did not finish")
                         dock.run(plan, move)
                         dock.set_sensor_on_head(True, "picked up from the holder")
                         text = "The sensor head is picked up."
@@ -431,6 +450,9 @@ class App:
                     ok = True
                 except Exception as e:
                     ok, text = False, f"{label.capitalize()} failed: {e}"
+                    if kind == "dock_pickup" and dock.state() == dock.UNKNOWN:
+                        text += (" Where the sensor is now is unknown, so homing stays refused. "
+                                 + dock.RESOLVE_UNKNOWN)
                 self.motion.halt()
                 self.link.send_goto_done(label, ok, text)
                 self.root.after(0, lambda: (self.progress_label.config(text=text),
@@ -1025,15 +1047,24 @@ class App:
         messagebox.showinfo("Finished", f"Images saved to {self.output_dir}")
 
     def home_axes(self):
-        """HOME AXES: refused while the sensor is on the head (dock.py) unless it is back in its holder."""
-        if dock.sensor_on_head():
+        """HOME AXES: refused while the sensor is on the head or its place is unknown (dock.py) unless
+        the user confirms it is back in its holder."""
+        dock_state, dock_reason = dock.read_state()
+        if dock_state != dock.IN_HOLDER:
+            why = ("The app thinks the sensor is on the head (picked up from its holder)."
+                   if dock_state == dock.ON_HEAD else
+                   f"The app does not know where the sensor is ({dock_reason}).")
             if not messagebox.askyesno(
-                    "Sensor on the head?",
-                    "The app thinks the sensor is on the head (picked up from its holder). Homing with it "
-                    "on drives it into the front of the printer: the printer homes Y towards the door "
-                    "first.\n\nIs the sensor back in its holder, and is the head right of the holder?"):
+                    "Where is the sensor?",
+                    why + " Homing with it on drives it into the front of the printer: the printer homes "
+                    "Y towards the door first.\n\nLook at the printer: is the sensor in its holder (NOT on "
+                    "the head), and is the head right of the holder?"):
                 return
-            dock.set_sensor_on_head(False, "confirmed in the holder (calibrator)")
+            try:
+                dock.set_sensor_on_head(False, "confirmed in the holder (calibrator)")
+            except dock.DockStateError as e:
+                messagebox.showerror("Home", str(e))
+                return
         try:
             home()
         except Exception as e:
@@ -1042,7 +1073,7 @@ class App:
     def on_close(self):
         if gantry_lock.acquire(blocking=False):      # give the X/Y idle release back (home_xy kept them on)
             try:                                     # ... unless the sensor is on: then the head must stay homed
-                send_gcode(f"M84 S{XY_HOLD_S}" if dock.sensor_on_head() else "M84 S120", timeout=2)
+                send_gcode("M84 S120" if dock.sensor_in_holder() else f"M84 S{XY_HOLD_S}", timeout=2)
             except Exception:
                 pass
             finally:

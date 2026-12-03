@@ -421,12 +421,15 @@ class PrinterBox(QGroupBox):
             return False
         gcode = Path(gcode)
         import dock
-        on_head = dock.sensor_on_head()
+        dock_state = dock.state()
+        on_head = dock_state == dock.ON_HEAD
         k1 = SETTINGS.dock.keepout_x[1]
         msg = (f"Print {label} on the printer now?\n\n"
                "- The bed is empty and the sheet is clean.\n"
                "- The tactile sensor hangs in its holder, NOT on the head"
-               + (" (the app thinks it is still on the head: hang it back by hand first)" if on_head else "")
+               + (" (the app thinks it is still on the head: hang it back by hand first)" if on_head else
+                  " (the app does not know where it is: look and make sure)" if dock_state == dock.UNKNOWN
+                  else "")
                + ".\n"
                f"- The head is right of the holder (X > {k1:g}). The printer's homing always moves Y "
                "towards the door first, at whatever X the head is, and in front of the holder it "
@@ -435,8 +438,12 @@ class PrinterBox(QGroupBox):
                "Stay at the printer during the start.")
         if QMessageBox.question(self, "Print this plate", msg) != QMessageBox.Yes:
             return False
-        if on_head:
-            dock.set_sensor_on_head(False, "confirmed in the holder before printing")
+        if dock_state != dock.IN_HOLDER:
+            try:
+                dock.set_sensor_on_head(False, "confirmed in the holder before printing")
+            except dock.DockStateError as e:
+                QMessageBox.critical(self, "Print this plate", f"{e}\n\nThe print did not start.")
+                return False
         remote_name = f"{gcode.parent.name}_{gcode.name}"
 
         def start():
