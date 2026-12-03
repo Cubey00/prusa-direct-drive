@@ -98,6 +98,7 @@ class OpticalWorker(QObject):
 
 class FocusFieldPanel(QWidget):
     hardwareActivityChanged = Signal(bool)
+    auto_review_calibration = True
 
     def __init__(self, main_window):
         super().__init__()
@@ -126,7 +127,7 @@ class FocusFieldPanel(QWidget):
         setup_layout = QVBoxLayout(setup)
         # Simulation or the real setup comes first: it decides whether the fixture and
         # safety checks apply at all. Section numbers follow what is shown (_number_sections).
-        mode_group = QGroupBox("Camera and printer")
+        self.mode_group = mode_group = QGroupBox("Camera and printer")
         mode_layout = QVBoxLayout(mode_group)
         self.simulate = QCheckBox("Use simulation")
         self.simulate.setChecked(True)
@@ -139,7 +140,7 @@ class FocusFieldPanel(QWidget):
         form = QFormLayout(plan)
 
         run_options = QWidget()
-        run_form = QFormLayout(run_options)
+        self.run_form = run_form = QFormLayout(run_options)
         self.dry_run = QCheckBox("Motion-only dry run")
         self.preset = QComboBox()
         self.preset.addItems(["Quick check", "Measurement"])
@@ -343,7 +344,7 @@ class FocusFieldPanel(QWidget):
         self.preview_btn = QPushButton("Check chart")
         chart_check_layout.addRow(self.preview_btn)
         chart_check_layout.addRow(self.chart_check_note)
-        lens_controls = QWidget()
+        self.lens_controls = lens_controls = QWidget()
         lens_layout = QVBoxLayout(lens_controls)
         lens_layout.setContentsMargins(0, 0, 0, 0)
         self.lens_label = QLabel()
@@ -788,10 +789,10 @@ class FocusFieldPanel(QWidget):
         return (ZStage(fixture, settings.printer.z_max, xy, settings.printer.travel),
                 None if motion_only else CameraAdapter(recipe))
 
-    @staticmethod
-    def _read_printer_z():
+    def _read_printer_z(self):
         """Current printer Z for the WD dialog. Reads only; refuses while the printer is in use."""
         import gantry_controls as gc
+        self._check_hardware_available()
         return gc.read_position_snapshot()[2]
 
     def _known_camera_serial(self):
@@ -930,7 +931,7 @@ class FocusFieldPanel(QWidget):
                     f"{limits.max_step_mm:g} mm per step, {limits.max_total_mm:g} mm total, "
                     f"{limits.speed_mm_s:g} mm/s. No Z adjustment or homing. Approve this supervised operation?")
             else:
-                scout = scout_recipe_dialog(self, fixture, recipe.nominal_wd_mm, physical=not simulated)
+                scout = self._scout_recipe(fixture, recipe.nominal_wd_mm, physical=not simulated)
                 if scout is None:
                     return
             if operation == "center" and not simulated and QMessageBox.question(
@@ -952,6 +953,9 @@ class FocusFieldPanel(QWidget):
             self.thread.start()
         except Exception as exc:
             QMessageBox.warning(self, "Cannot start optical setup", str(exc))
+
+    def _scout_recipe(self, fixture, nominal_wd_mm, *, physical):
+        return scout_recipe_dialog(self, fixture, nominal_wd_mm, physical=physical)
 
     def choose_chart(self):
         path, _ = QFileDialog.getOpenFileName(self, "Chart physical layout", self.chart.text(), "Layout (*.json)")
@@ -1139,7 +1143,7 @@ class FocusFieldPanel(QWidget):
         except Exception as exc:
             QMessageBox.warning(self, "Cannot start optical scan", str(exc))
 
-    def check_preview(self):
+    def check_preview(self, *, purpose="mtf"):
         if self.thread or self.dry_run.isChecked():
             return
         simulated = self.simulate.isChecked()
@@ -1174,6 +1178,15 @@ class FocusFieldPanel(QWidget):
                     capture = camera.capture().validate()
                     check_cancel(cancel)
                     self.worker.event.emit("frame", (capture.metadata, capture.pixels))
+                    if purpose == "framing":
+                        check_cancel(cancel)
+                        return RunResult("COMPLETED", "", "Target preview captured. Adjust the target and lens before continuing.")
+                    if purpose == "checkerboard":
+                        corners = checkerboard_corners(capture, chart["checkerboard"])
+                        check_cancel(cancel)
+                        return RunResult("COMPLETED", "", f"Detected {len(corners)} checkerboard corners.",
+                                         details={"setup_preview": {"checkerboard_corners_px": corners},
+                                                  "image_size_px": (capture.pixels.shape[1], capture.pixels.shape[0])})
                     height, width = capture.pixels.shape[:2]
                     sample_format = capture.metadata["pixel_format"]
                     native_format = capture.metadata.get("native_pixel_format", sample_format)
@@ -1256,7 +1269,15 @@ class FocusFieldPanel(QWidget):
             self.update_controls()
             QMessageBox.warning(self, "Preview", str(exc))
 
+    def _check_hardware_available(self):
+        if self.main is not None:
+            reason = self.main.focusfield_task_blocker(self)
+            if reason:
+                raise RuntimeError(reason)
+
     def _start_task(self, work, *, physical=False, borrow_camera=False, task_cancel=None):
+        if physical:
+            self._check_hardware_available()
         if borrow_camera and self.main.photo.release() is False:
             raise RuntimeError(PENDING_MESSAGE)
         self._borrowed_camera = borrow_camera
@@ -1265,8 +1286,8 @@ class FocusFieldPanel(QWidget):
         self.worker = OpticalWorker(work)
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
-        self.worker.event.connect(self.on_event)
-        self.worker.finished.connect(self.finished)
+        self.worker.event.connect(self.on_event, Qt.QueuedConnection)
+        self.worker.finished.connect(self.finished, Qt.QueuedConnection)
         self.worker.finished.connect(self.thread.quit, Qt.DirectConnection)
         self.worker.finished.connect(self.worker.deleteLater)
         self.hardware_active = physical
@@ -1350,9 +1371,13 @@ class FocusFieldPanel(QWidget):
                                f"{result.analysis_complete}; measurement valid: {result.measurement_valid}")
 
         self.update_controls()
-        if (result.state == "COMPLETED" and "lens_path" in result.details
+        if (self.auto_review_calibration and result.state == "COMPLETED" and "lens_path" in result.details
                 and "preview_registration" in result.details and self.start_btn.isEnabled()):
             QTimer.singleShot(0, self.start_scan)
+        self.after_task_finished(result)
+
+    def after_task_finished(self, result):
+        """React to a result after the GUI-thread worker cleanup."""
 
     def stop(self):
         if self.controller:
