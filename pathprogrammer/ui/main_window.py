@@ -1,5 +1,6 @@
 """Main window: print plates, printer and calibration | Foto control + model preview + model control
 (folded) | points (folded), force graph and run controls."""
+import copy
 import json
 import math
 import re
@@ -345,6 +346,8 @@ class MainWindow(QMainWindow):
         return d, name
 
     def open_model_dialog(self):
+        if self._change_refused("the plate", "Wait for benchmark motion to finish before changing the plate."):
+            return
         start = self.settings.value("model_folder", str(config.PROJECT_DIR))
         path, _ = QFileDialog.getOpenFileName(self, "Open model", start,
                                               "Models (*.3mf *.stl);;3MF models (*.3mf);;"
@@ -360,8 +363,7 @@ class MainWindow(QMainWindow):
         return self.open_model(path)
 
     def open_model(self, path, orientation=None):
-        if self._benchmark_plate and (self._proc is not None or self._measuring):
-            self.measure.set_status("Wait for benchmark motion to finish before changing the plate.", "error")
+        if self._change_refused("the plate", "Wait for benchmark motion to finish before changing the plate."):
             return False
         try:
             self.model = load_model(path)
@@ -481,6 +483,8 @@ class MainWindow(QMainWindow):
         self.left.auto_btn.setEnabled(True)
         self.left.auto_two_btn.setEnabled(True)
         self.left.calib_btn.setEnabled(True)
+        if self._proc is not None:
+            self._apply_run_lock()
         self._set_measure_buttons(self._measuring is None)
         if ok:
             self.show_sensor_offset(self.autocal.settings)
@@ -501,6 +505,9 @@ class MainWindow(QMainWindow):
         self.left.offset_label.setText(offset_text(settings.sensor))
 
     def edit_sensor_offset(self):
+        if self._change_refused("the sensor offset",
+                                "Wait for benchmark motion to finish before changing the sensor offset."):
+            return
         try:
             settings = machine_settings.load()
         except machine_settings.SettingsError as e:
@@ -528,8 +535,7 @@ class MainWindow(QMainWindow):
 
     def start_calibration(self):
         """'Start calibration': the step-by-step window; it starts the calibrator when needed."""
-        if self._benchmark_plate and (self._proc is not None or self._measuring):
-            self.measure.set_status("Wait for benchmark motion to finish before calibrating.", "error")
+        if self._change_refused("the calibration", "Wait for benchmark motion to finish before calibrating."):
             return
         if self._focusfield_hardware_active:
             QMessageBox.warning(self, "Printer in use", "An optical scan owns the printer and camera.")
@@ -564,6 +570,60 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Calibrator", f"Could not start {config.GUI_SCRIPT.name}:\n{e}")
             return
         self.left.link_label.setText("Calibrator starting...")
+
+    # ---------------- run lock (follow-up #5) ----------------
+    # While a measuring procedure runs (self._proc), everything its run_manifest.json records stays as
+    # it was at the start: the procedure works from the snapshot in p["snapshot"] and these controls
+    # are locked, so a change can never reach the running run.
+    def run_lock_reason(self, what="this"):
+        """Why `what` cannot change now (a measuring run is under way), or None."""
+        if self._proc is None:
+            return None
+        return (f"A measuring run is under way: {what} cannot change until it ends (STOP ends it). "
+                "The run keeps the settings it started with (recorded in its run_manifest.json).")
+
+    def _change_refused(self, what, benchmark_text=None):
+        """True (and the reason in the Measure status) when `what` may not change now: during any
+        measuring run, and during a benchmark plate's motion (`benchmark_text`)."""
+        text = self.run_lock_reason(what)
+        if text is None and benchmark_text and self._benchmark_plate and self._measuring:
+            text = benchmark_text
+        if text is None:
+            return False
+        self.measure.set_status(text, "error")
+        return True
+
+    LOCK_NOTE = "Locked while a measuring run is under way (the run keeps the settings it started with)."
+
+    def _apply_run_lock(self):
+        """Lock (during self._proc) or unlock the controls that would change a running run's settings:
+        camera exposure/gain/raw format, the plate choice, the calibration buttons and window and the
+        sensor offset. The Measure settings follow in _set_measure_buttons; the LED ring is held by
+        its own capture lock (begin_capture("procedure"))."""
+        locked = self._proc is not None
+        self.photo.set_run_locked(locked, self.LOCK_NOTE)
+        self.plates.set_run_locked(locked, self.LOCK_NOTE)
+        busy = locked or self.autocal.active
+        for w in (self.left.auto_btn, self.left.auto_two_btn, self.left.calib_btn):
+            w.setEnabled(not busy)
+        for w in (self.left.offset_btn, self.left.open_btn, self.left.auto_cone_a, self.left.auto_cone_b):
+            w.setEnabled(not locked)
+        if locked:
+            self._auto_status(self.LOCK_NOTE, "info")
+        elif self.left.auto_status.text() == self.LOCK_NOTE:
+            self._auto_status("Finds all three cones with touches and photos, without jogging by hand.")
+        if self.wizard is not None:
+            self.wizard.refresh()
+
+    def _approach(self):
+        """Approach settings of the creep: the running procedure's snapshot, else the Measure box."""
+        p = self._proc
+        if p is not None and p.get("snapshot") is not None:
+            return p["snapshot"]["approach"]
+        m = self.measure
+        return {"hover_mm": float(m.hover_mm.value()), "fast_speed_mm_s": float(m.fast_speed.value()),
+                "slow_zone_mm": float(m.slow_zone.value()), "slow_speed_mm_s": float(m.slow_speed.value()),
+                "photo_settle_ms": int(round(m.settle_ms.value()))}
 
     # ---------------- Measure ----------------
     MEASURE_ANSWER_MS = 120000            # homing X/Y + the move
@@ -644,8 +704,12 @@ class MainWindow(QMainWindow):
             return
         manifest = calibration.manifest_for(self.model_path) if self.model_path else None
         try:
-            if self._proc is not None and self._proc.get("benchmark") is not None:
+            if self._proc is not None and self._proc.get("targets") is not None:
+                # the run's own targets, planned at its start from its snapshot (plate, settings,
+                # calibration, hover): nothing is re-read per point
                 t = self._proc["targets"][index]
+                if t is None:
+                    raise measure.MeasureError(f"Point {index + 1} was skipped at the start of this run.")
             else:
                 settings = machine_settings.load()
                 if self._benchmark_plate:
@@ -1050,11 +1114,11 @@ class MainWindow(QMainWindow):
                                     "the printer yet.",
                                     "error")
             return
-        m = self.measure
+        a = self._approach()                # a run: its snapshot, not the (locked) widgets
         t = self._hover_target
         bounds = {}
-        fast = max(0.0, self._hover_mm() - m.slow_zone.value()) if self._hovering else 0.0
-        max_mm = self._hover_mm() + self.CREEP_BEYOND_MM
+        fast = max(0.0, a["hover_mm"] - a["slow_zone_mm"]) if self._hovering else 0.0
+        max_mm = a["hover_mm"] + self.CREEP_BEYOND_MM
         if self._benchmark_plate:
             if t is None or t.contact_floor_z is None or not self._hovering or self._needs_home:
                 self.measure.set_status("Hover above a verified benchmark point before touching it.", "error")
@@ -1063,7 +1127,7 @@ class MainWindow(QMainWindow):
             max_mm = t.z - t.contact_floor_z
             fast = 0.0
         self._last_touch_status = None
-        if not self.server.creep(fast, max_mm, m.fast_speed.value(), m.slow_speed.value(), **bounds):
+        if not self.server.creep(fast, max_mm, a["fast_speed_mm_s"], a["slow_speed_mm_s"], **bounds):
             self.measure.set_status("The printer connection does not respond; try again.", "error")
             return
         self._measuring = "touch"
@@ -1143,7 +1207,7 @@ class MainWindow(QMainWindow):
             self.settings.setValue(f"measure/{attr}", text)
 
     def _hover_mm(self):
-        return float(self.measure.hover_mm.value())
+        return float(self._approach()["hover_mm"])
 
     def _settle_ms(self):
         """Photo settle time of the procedure (ms): the run's own value once it has started."""
@@ -1165,6 +1229,14 @@ class MainWindow(QMainWindow):
         <photo folder>/<date_start time>."""
         if self._focusfield_hardware_active or self.thread is not None or self._measuring or self._proc:
             return
+        if self.autocal.active:
+            self.measure.set_status("The automatic calibration is running: wait until it is done.", "error")
+            return
+        if self.wizard is not None and self.wizard.isVisible() and self.wizard.state in ("moving", "jog",
+                                                                                         "sending"):
+            self.measure.set_status("Finish or close the calibration window first: a run keeps the "
+                                    "calibration it starts with.", "error")
+            return
         if not self.photo.feed.connected:
             self.measure.set_status("No camera connected: the procedure takes a photo at every step.", "error")
             return
@@ -1174,6 +1246,8 @@ class MainWindow(QMainWindow):
         except machine_settings.SettingsError as e:
             self.measure.set_status(str(e), "error")
             return
+        # follow-up #5: everything the run uses, taken once now and used for every point
+        snapshot = self._run_snapshot(manifest, settings)
         benchmark, targets = None, None
         if self._benchmark_plate:
             try:
@@ -1187,12 +1261,13 @@ class MainWindow(QMainWindow):
             t = max(targets, key=lambda target: target.travel_z)
             points, skipped = list(range(len(targets))), []
             benchmark = plan.provenance(manifest, acq)
-            benchmark["acquisition"]["slow_speed_mm_s"] = self.measure.slow_speed.value()
+            benchmark["acquisition"]["slow_speed_mm_s"] = snapshot["approach"]["slow_speed_mm_s"]
         else:
-            result = self._legacy_procedure_targets(manifest, settings)
+            result = self._legacy_procedure_targets(snapshot["manifest"], settings, snapshot["cal"],
+                                                    snapshot["approach"]["hover_mm"])
             if result is None:
                 return
-            t, points, skipped = result
+            t, points, skipped, targets = result
         stop_g = self.measure.max_force.value()
         if stop_g >= settings.forces.max_force_g:
             self.measure.set_status(f"Max force must stay below {settings.forces.max_force_g:g} g "
@@ -1206,11 +1281,12 @@ class MainWindow(QMainWindow):
         if benchmark is not None and folder.exists():
             folder = self.photo.folder() / start.strftime("%Y-%m-%d_%H-%M-%S-%f")
         self._proc = {"stage": "home", "start": start, "travel_z": t.travel_z, "source": t.source,
-                      "benchmark": benchmark, "targets": targets,
+                      "benchmark": benchmark, "targets": targets, "snapshot": snapshot,
+                      "plate": snapshot["plate"],
                       "camera": measure.camera_orientation(settings),
                       "folder": folder,
                       "stop_g": stop_g, "step_mm": self.measure.step_mm.value(),
-                      "settle_ms": int(round(self.measure.settle_ms.value())),
+                      "settle_ms": snapshot["approach"]["photo_settle_ms"],
                       "label_limits": acquisition.Limits.from_forces(settings.forces),
                       "raw_photos": self.photo.raw_photos.isChecked(),
                       "steps": self.measure.n_steps.value(), "queue": points, "n_points": len(points),
@@ -1220,6 +1296,7 @@ class MainWindow(QMainWindow):
             run_manifest.write(folder, self._run_manifest(self._proc, settings), self.model_path)
         except Exception as e:      # noqa: BLE001 - no manifest, no run
             self._proc = None
+            self._apply_run_lock()
             self.photo.lighting.end_capture("procedure")
             reason = str(e) if isinstance(e, run_manifest.ManifestError) else \
                 f"Cannot write {run_manifest.FILE_NAME}: {e}"
@@ -1229,11 +1306,13 @@ class MainWindow(QMainWindow):
         if not self._write_procedure_log(self._proc, "running"):     # every run: no log, no run
             error = self._proc["log_error"]
             self._proc = None
+            self._apply_run_lock()
             self.photo.lighting.end_capture("procedure")
             self.measure.set_status(f"Cannot write procedure.json in the run folder ({error}). "
                                     "The procedure did not start.", "error")
             return
         self.photo.log_owned.add(folder)      # measurements.csv is written from procedure.json's records
+        self._apply_run_lock()                # nothing the run recorded may change until it ends
         self._set_measure_buttons(False)
         self._set_contact(None)
         self._measuring = HOME_LABEL
@@ -1258,40 +1337,55 @@ class MainWindow(QMainWindow):
         }
         procedure = {
             "max_force_g": p["stop_g"], "step_mm": p["step_mm"], "steps_per_part": p["steps"],
-            "hover_mm": self._hover_mm(), "fast_speed_mm_s": self.measure.fast_speed.value(),
-            "slow_zone_mm": self.measure.slow_zone.value(), "slow_speed_mm_s": self.measure.slow_speed.value(),
+            **{k: v for k, v in p["snapshot"]["approach"].items() if k != "photo_settle_ms"},
+            "cone_head_positions": p["snapshot"]["cone_head_positions"],
+            "settings_locked_during_run": True,
             "travel_z": p["travel_z"], "points_planned": p["n_points"],
             "points_skipped_up_front": len(p["points"]), "tactile_mnist": p["benchmark"] is not None,
         }
         return run_manifest.build(
-            run_id=p["folder"].name, started=p["start"], settings=settings, plate_path=self.model_path,
+            run_id=p["folder"].name, started=p["start"], settings=settings, plate_path=p["plate"],
             acquisition=acquisition, sensor=self.measure.identity(),
             sensor_profile=run_manifest.sensor_profile(getattr(self, "sensor_profiles", None)),
             procedure=procedure, calibration_source=p["source"], camera_orientation=p.get("camera"))
 
-    def _legacy_procedure_targets(self, manifest, settings):
+    def _legacy_procedure_targets(self, manifest, settings, cal, hover):
+        """(first target, reachable part indices, skipped records, target per part index or None),
+        all planned once from the run's snapshot; None (reason in the status) when nothing is reachable."""
         try:
-            t = measure.hover_target(manifest, settings, self.left.cal_points(), part_index=0,
-                                     hover=self._hover_mm())
+            t = measure.hover_target(manifest, settings, cal, part_index=0, hover=hover)
         except measure.MeasureError as e:
             if not (manifest and manifest.get("parts")) or "out of reach" not in str(e):
                 self.measure.set_status(str(e), "error")
                 return
             t = None
         # which parts can the sensor reach? the others are skipped
-        points, skipped = [], []
+        points, skipped, targets = [], [], [None] * len(manifest["parts"])
         for i, part in enumerate(manifest["parts"]):
             try:
-                ti = measure.hover_target(manifest, settings, self.left.cal_points(), part_index=i,
-                                          hover=self._hover_mm())
+                ti = measure.hover_target(manifest, settings, cal, part_index=i, hover=hover)
                 points.append(i)
+                targets[i] = ti
                 t = t or ti
             except measure.MeasureError as e:
                 skipped.append({"point": i + 1, "object": part["id"], "result": f"skipped: {e}"})
         if not points:
             self.measure.set_status("No part of this plate is within reach of the sensor.", "error")
             return
-        return t, points, skipped
+        return t, points, skipped, targets
+
+    def _run_snapshot(self, manifest, settings):
+        """What a procedure uses, taken once at its start (follow-up #5): the effective machine
+        settings (incl. the sensor offset), the plate path and its manifest, the calibration points and
+        the cone head positions they give, and the approach values. Every point of the run uses this;
+        run_manifest.json and procedure.json record it."""
+        cal = copy.deepcopy(self.left.cal_points())
+        heads, _source = measure.machine_points(cal, settings, manifest)
+        return {"settings": settings, "plate": Path(self.model_path) if self.model_path else None,
+                "manifest": copy.deepcopy(manifest), "cal": cal,
+                "cone_head_positions": ({k: [round(float(v), 4) for v in xy] for k, xy in heads.items()}
+                                        if heads else None),
+                "approach": self._approach()}
 
     def _procedure_send_home(self):
         p = self._proc
@@ -1537,6 +1631,7 @@ class MainWindow(QMainWindow):
                 self.measure.set_status(f"{result} Lifting the sensor back to {self._hover_text()} above the part...", "busy")
                 return
         self._proc = None
+        self._apply_run_lock()                # every end (finish, STOP, error, log failure) unlocks
         self.photo.lighting.end_capture("procedure")
         self._set_measure_buttons(self._measuring is None)
         if p["benchmark"] is not None:
@@ -1576,12 +1671,13 @@ class MainWindow(QMainWindow):
             data = {
                 "start": p["start"].isoformat(timespec="seconds"),
                 "end": datetime.now().isoformat(timespec="seconds"),
-                "plate": str(self.model_path) if self.model_path else None,
+                "plate": str(p["plate"]) if p.get("plate") else None,
                 "calibration": p["source"], "camera_orientation": p.get("camera"),
                 "manifest": run_manifest.reference(),
                 "max_force_g": p["stop_g"], "step_mm": p["step_mm"],
                 "steps_per_part": p["steps"], "raw_photos": p["raw_photos"], "result": result,
                 "photo_settle_ms": p.get("settle_ms"), "acquisition_schema": acquisition.SCHEMA_VERSION,
+                "approach": (p.get("snapshot") or {}).get("approach"),
                 "points": sorted(p["points"], key=lambda r: r["point"]),
                 "photos": p["photos"],
                 "status": p.get("status", "running"),
@@ -1606,11 +1702,15 @@ class MainWindow(QMainWindow):
     def _set_measure_buttons(self, on):
         on = on and self._proc is None
         self.measure.benchmark.setEnabled(on)
-        if self._benchmark_plate:
-            for w in (self.measure.max_force, self.measure.n_steps, self.measure.step_mm, self.measure.hover_mm,
-                      self.measure.fast_speed, self.measure.slow_zone, self.measure.slow_speed,
-                      self.measure.settle_ms):
-                w.setEnabled(on)
+        # the run's settings: locked during any run (the procedure uses its snapshot), and for a
+        # benchmark plate also during its single moves
+        settings_on = on if self._benchmark_plate else self._proc is None
+        for w in (self.measure.max_force, self.measure.n_steps, self.measure.step_mm, self.measure.hover_mm,
+                  self.measure.fast_speed, self.measure.slow_zone, self.measure.slow_speed,
+                  self.measure.settle_ms):
+            w.setEnabled(settings_on)
+        for attr in self.measure.IDENTITY:              # material / specimen / sensor ids, notes
+            getattr(self.measure, attr).setEnabled(self._proc is None)
         for b in (self.measure.hover_btn, self.measure.touch_btn, self.measure.step_btn, self.measure.proc_btn,
                   self.measure.pickup_btn, self.measure.dock_x_btn):
             b.setEnabled(on)
@@ -1620,7 +1720,11 @@ class MainWindow(QMainWindow):
     def _part_count(self):
         if self._benchmark_plate:
             return len(self._benchmark_plan.targets) if self._benchmark_plan is not None else 0
-        manifest = calibration.manifest_for(self.model_path) if self.model_path else None
+        p = self._proc
+        if p is not None and p.get("snapshot") is not None:
+            manifest = p["snapshot"]["manifest"]
+        else:
+            manifest = calibration.manifest_for(self.model_path) if self.model_path else None
         return len(manifest.get("parts", [])) if manifest else 0
 
     def _update_next_button(self, on=True):
@@ -1842,6 +1946,12 @@ class MainWindow(QMainWindow):
             self.left.link_label.setText("Calibrator connected: follow the steps in the calibration window")
         elif kind == "bye":
             self.left.link_label.setText("Calibrator closed")
+        elif kind == "position" and msg.get("point") in calibration.POINTS and self._proc is not None:
+            text = (f"{msg['point']} position from the calibrator NOT used: "
+                    + self.run_lock_reason("the calibration") + " Send it again after the run.")
+            self.left.link_label.setText(text)
+            self.measure.set_status(text, "error")
+            return                            # nor to the wizard: the run's calibration points stay
         elif kind == "position" and msg.get("point") in calibration.POINTS:
             self.left.set_machine_point(msg["point"], msg["x"], msg["y"])
             self.left.link_label.setText(f"{msg['point']} received: "

@@ -130,6 +130,11 @@ class PhotoPanel(QGroupBox):
             w.setKeyboardTracking(False)
             w.setButtonSymbols(QAbstractSpinBox.UpDownArrows)
         self.lighting = LedRingControls(self.settings, self)
+        self._run_locked = None          # (exposure_ms, gain) the running measurement keeps, or None
+        self.lock_label = QLabel("")
+        self.lock_label.setWordWrap(True)
+        self.lock_label.setStyleSheet("color: #b45309; font-weight: normal;")
+        self.lock_label.hide()
 
         lay = QVBoxLayout(self)
         lay.addWidget(self.view, 1)
@@ -142,6 +147,7 @@ class PhotoPanel(QGroupBox):
             srow.addWidget(w)
         srow.addStretch()
         lay.addLayout(srow)
+        lay.addWidget(self.lock_label)
         lay.addWidget(self.lighting)
         row = QHBoxLayout()
         row.addWidget(self.photo_btn, 2)
@@ -167,7 +173,31 @@ class PhotoPanel(QGroupBox):
             self.state_label.setText("Camera disabled (PRINTERPROJECT_NO_CAMERA)")
         self.feed.start()
 
+    def set_run_locked(self, locked, reason=""):
+        """During a measuring run: exposure, gain and the raw (FITS) format stay as the run started
+        (they are in its run_manifest.json). The LED ring has its own capture lock."""
+        if locked:
+            self._run_locked = (self.exposure.value(), self.gain.value())
+        else:
+            self._run_locked = None
+        for w in (self.exposure, self.gain, self.raw_photos):
+            w.setEnabled(not locked)
+        self.lock_label.setText(f"Exposure, gain and format: {reason}" if locked else "")
+        self.lock_label.setVisible(bool(locked))
+
+    def run_locked(self):
+        return self._run_locked is not None
+
     def _settings_changed(self, *_):
+        if self._run_locked is not None:
+            # a change by any other path while a run is under way never reaches the camera: the run's
+            # values are put back (follow-up #5)
+            exposure, gain = self._run_locked
+            for w, v in ((self.exposure, exposure), (self.gain, gain)):
+                w.blockSignals(True)
+                w.setValue(v)
+                w.blockSignals(False)
+            return
         self.settings.setValue("camera/exposure_ms", self.exposure.value())
         self.settings.setValue("camera/gain", self.gain.value())
         self.feed.set_settings(exposure_us=self.exposure.value() * 1000, gain=self.gain.value())
