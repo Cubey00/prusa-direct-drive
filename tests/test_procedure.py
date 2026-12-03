@@ -72,9 +72,12 @@ def do_steps(w, qtbot, n, first_photo, z0=93.2, steps_before=0):
         save_photo(w, qtbot, first_photo + i)
 
 
-def test_whole_procedure_measures_every_part_into_one_folder(run, qtbot):
+def test_whole_procedure_measures_every_part_into_one_folder(run, qtbot, monkeypatch):
     import machine_settings
     w = run
+    sent = []
+    monkeypatch.setattr(w.notifier, "configured", lambda: True)
+    monkeypatch.setattr(w.notifier, "send", lambda text, title, priority=3, tags=(): sent.append((title, text)) or True)
     # the copied settings carry the printer's saved camera scale; this run has none
     machine_settings.save_values("camera", {"px_per_mm_head": []})
     start(w, steps=2)
@@ -106,6 +109,7 @@ def test_whole_procedure_measures_every_part_into_one_folder(run, qtbot):
     assert data["photos"][2]["head_z"] == pytest.approx(93.0)
     assert (folder / "measurements.csv").read_text().count("\n") == 7            # header + 6 photos
     assert data["camera_orientation"]["measured"] is False      # no Automatic calibration yet
+    assert [t for t, _ in sent] == ["Measuring done"] and "6 photos" in sent[0][1]   # phone notification
 
 
 def test_procedure_records_the_camera_orientation(run, qtbot):
@@ -157,8 +161,11 @@ def test_a_part_without_contact_is_skipped(run, qtbot):
     assert data["points"][0]["result"].startswith("skipped") and data["points"][1]["photos"] == 2
 
 
-def test_stop_ends_the_procedure_without_moving(run, qtbot):
+def test_stop_ends_the_procedure_without_moving(run, qtbot, monkeypatch):
     w = run
+    sent = []
+    monkeypatch.setattr(w.notifier, "configured", lambda: True)
+    monkeypatch.setattr(w.notifier, "send", lambda *a, **k: sent.append(a) or True)
     start(w, steps=5)
     reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
     save_photo(w, qtbot, 1)
@@ -167,6 +174,7 @@ def test_stop_ends_the_procedure_without_moving(run, qtbot):
     assert w._proc is None and w.server.halts == 1
     msg(w, "touch_done", ok=False, status="aborted", message="Stopped.", z=93.15, force_g=20.0)
     assert w.measure.proc_btn.isEnabled() and len(w.server.gotos) == 1      # not lifted by itself
+    assert not sent                                     # STOP: the user is at the printer, no notification
 
 
 def test_procedure_needs_a_camera_and_a_plate(win, plate):

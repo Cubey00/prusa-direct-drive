@@ -265,6 +265,9 @@ the head right by hand if the motors are off). After homing it picks up the sens
 the end, just like Print and measure. Pressed again (**Cancel home and measure**) it stops the
 automatic steps.
 
+**Do whole measuring procedure** on its own (without Print/Home and measure) also sends a phone
+notification when it ends, done or stopped by a problem; not after you press STOP yourself.
+
 Phone notifications use [ntfy](https://ntfy.sh) (free, no account). Set it up once per laptop:
 
 1. Install the **ntfy** app on your phone (App Store / Google Play) and allow notifications.

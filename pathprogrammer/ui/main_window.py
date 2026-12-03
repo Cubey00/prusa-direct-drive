@@ -1391,6 +1391,23 @@ class MainWindow(QMainWindow):
         self.measure.set_status(f"Procedure: {result} {len(p['photos'])} photos{extra} in {p['folder']}", level)
         if self._seq is not None and self._seq["stage"] == "measure":
             self._seq_end(f"{result} {len(p['photos'])} photos{extra} in {p['folder']}", level == "ok")
+        else:
+            self._notify_procedure(p, result, level, extra)
+
+    def _notify_procedure(self, p, result, level, extra):
+        """Phone notification (ntfy, when set up) at the end of a 'Do whole measuring procedure'
+        started by hand; Print/Home and measure send their own. Not after STOP: the user is there."""
+        if not self.notifier.configured() or str(result).startswith("Stopped with STOP"):
+            return
+        minutes = (datetime.now() - p["start"]).total_seconds() / 60
+        took = f"{minutes / 60:.1f} h" if minutes >= 90 else f"{minutes:.0f} min"
+        plate = Path(self.model_path).stem if self.model_path else "plate"
+        if level == "ok":
+            self.notifier.send(f"{plate}: {result} {len(p['photos'])} photos{extra} (took {took})",
+                               "Measuring done", priority=4, tags=("white_check_mark",))
+        else:
+            self.notifier.send(f"{plate}: {result} {len(p['photos'])} photos{extra}", "Measuring stopped",
+                               priority=5, tags=("warning",))
 
     def _write_procedure_log(self, p, result):
         try:
