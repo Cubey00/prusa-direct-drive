@@ -16,7 +16,7 @@ from .collapsible import CollapsibleBox
 from .led_ring_controls import PENDING_MESSAGE
 from .photo_panel import PhotoPanel
 from .measure_box import MeasureBox
-from .. import measure, tactile_mnist
+from .. import measure, run_manifest, tactile_mnist
 from ..mnist_grid import write_grid_contact_sheet
 from .sensor_offset import SensorOffsetDialog, offset_text
 import dock
@@ -256,6 +256,8 @@ class MainWindow(QMainWindow):
         for w in (self.measure.max_force, self.measure.step_mm, self.measure.n_steps, self.measure.hover_mm,
                   self.measure.fast_speed, self.measure.slow_zone, self.measure.slow_speed):
             w.valueChanged.connect(self._save_procedure_settings)
+        for attr in self.measure.IDENTITY:
+            getattr(self.measure, attr).textChanged.connect(self._save_identity)
         self.measure.set_hover_text(self._hover_mm())
         self.photo.tag_provider = self._photo_tag
         self.left.calibrationChanged.connect(self.refit)
@@ -1002,12 +1004,18 @@ class MainWindow(QMainWindow):
                 w.setValue(type(w.value())(self.settings.value(key, default)))
             except (TypeError, ValueError):
                 w.setValue(default)
+        for attr in self.measure.IDENTITY:              # material / specimen / sensor ids, notes
+            getattr(self.measure, attr).setText(str(self.settings.value(f"measure/{attr}", "") or ""))
 
     def _save_procedure_settings(self, *_):
         for key, attr, _default in self.PROC_KEYS:
             self.settings.setValue(key, getattr(self.measure, attr).value())
         self.measure.set_hover_text(self._hover_mm())
         self._invalidate_benchmark_plan()
+
+    def _save_identity(self, *_):
+        for attr, text in self.measure.identity().items():
+            self.settings.setValue(f"measure/{attr}", text)
 
     def _hover_mm(self):
         return float(self.measure.hover_mm.value())
@@ -1074,6 +1082,15 @@ class MainWindow(QMainWindow):
                       "steps": self.measure.n_steps.value(), "queue": points, "n_points": len(points),
                       "point": None, "done": 0, "photos": [], "points": list(skipped),
                       "photo_name": None, "last_depth": None, "at_limit": False, "wait_hello": False}
+        try:                        # the run's provenance snapshot, before anything moves
+            run_manifest.write(folder, self._run_manifest(self._proc, settings), self.model_path)
+        except Exception as e:      # noqa: BLE001 - no manifest, no run
+            self._proc = None
+            self.photo.lighting.end_capture("procedure")
+            reason = str(e) if isinstance(e, run_manifest.ManifestError) else \
+                f"Cannot write {run_manifest.FILE_NAME}: {e}"
+            self.measure.set_status(f"{reason} The procedure did not start.", "error")
+            return
         if benchmark is not None and not self._write_procedure_log(self._proc, "running"):
             self._proc = None
             self.photo.lighting.end_capture("procedure")
@@ -1090,6 +1107,29 @@ class MainWindow(QMainWindow):
             self._proc["wait_hello"] = True
             self.open_calibrator()
             self.measure.set_status("Procedure: starting the printer connection...", "busy")
+
+    def _run_manifest(self, p, settings):
+        """run_manifest.json for the procedure `p` that is about to start (see run_manifest.py)."""
+        ph = self.photo
+        acquisition = {
+            "camera": {"model": None, "serial": None, "connected": bool(ph.feed.connected),
+                       "exposure_ms": ph.exposure.value(), "gain": ph.gain.value()},
+            "capture_format": "FITS (full-resolution 12-bit raw Bayer)" if p["raw_photos"] else "TIFF",
+            "led_ring": ph.lighting.state(),
+            "photo_settle_ms": self.PROC_SETTLE_MS,
+        }
+        procedure = {
+            "max_force_g": p["stop_g"], "step_mm": p["step_mm"], "steps_per_part": p["steps"],
+            "hover_mm": self._hover_mm(), "fast_speed_mm_s": self.measure.fast_speed.value(),
+            "slow_zone_mm": self.measure.slow_zone.value(), "slow_speed_mm_s": self.measure.slow_speed.value(),
+            "travel_z": p["travel_z"], "points_planned": p["n_points"],
+            "points_skipped_up_front": len(p["points"]), "tactile_mnist": p["benchmark"] is not None,
+        }
+        return run_manifest.build(
+            run_id=p["folder"].name, started=p["start"], settings=settings, plate_path=self.model_path,
+            acquisition=acquisition, sensor=self.measure.identity(),
+            sensor_profile=run_manifest.sensor_profile(getattr(self, "sensor_profiles", None)),
+            procedure=procedure, calibration_source=p["source"], camera_orientation=p.get("camera"))
 
     def _legacy_procedure_targets(self, manifest, settings):
         try:
@@ -1305,6 +1345,7 @@ class MainWindow(QMainWindow):
                 "end": datetime.now().isoformat(timespec="seconds"),
                 "plate": str(self.model_path) if self.model_path else None,
                 "calibration": p["source"], "camera_orientation": p.get("camera"),
+                "manifest": run_manifest.reference(),
                 "max_force_g": p["stop_g"], "step_mm": p["step_mm"],
                 "steps_per_part": p["steps"], "raw_photos": p["raw_photos"], "result": result,
                 "points": sorted(p["points"], key=lambda r: r["point"]),

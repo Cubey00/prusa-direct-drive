@@ -274,3 +274,53 @@ def test_benchmark_stop_ignores_late_contact_and_does_not_retract(run, benchmark
     msg(run, "touch_done", ok=True, status="ok", message="Touched", z=81.6, force_g=8)
     assert run._proc is None and not run.server.steps and not run._shots and len(run.server.gotos) == 1
     assert run._contact is None and "Stopped with STOP" in run.measure.status.text()
+
+
+def test_procedure_writes_run_manifest_before_moving(run, qtbot):
+    w = run
+    w.measure.material_id.setText("PETG batch 3")
+    w.measure.specimen_id.setText("plate 01")
+    w.measure.notes.setText("first try")
+    assert w.settings.value("measure/material_id") == "PETG batch 3"        # remembered on this laptop
+    w.measure.n_steps.setValue(1)
+    w.measure.proc_btn.click()
+    assert w.server.home_only and not w.server.gotos                         # homing asked, nothing else yet
+    (manifest_file,) = w.photo.folder().glob("*/run_manifest.json")
+    folder = manifest_file.parent
+    data = json.loads(manifest_file.read_text())
+    assert data["schema_version"] == 1 and data["run"]["id"] == folder.name
+    assert data["sensor"]["material_id"] == "PETG batch 3" and data["sensor"]["specimen_id"] == "plate 01"
+    assert data["sensor"]["sensor_id"] is None and "sensor.sensor_id" in data["unknown"]
+    assert data["acquisition"]["capture_format"] == "TIFF"
+    assert data["acquisition"]["photo_settle_ms"] == 0                       # the fixture sets PROC_SETTLE_MS
+    assert data["acquisition"]["led_ring"]["applied"] is None                 # ring disabled in tests: unknown
+    assert data["procedure"]["steps_per_part"] == 1 and data["procedure"]["points_planned"] == 2
+    assert data["plate"]["manifest_copy"] == "plate_01.json" and (folder / "plate_01.json").exists()
+    assert data["calibration"]["machine_settings"]["sections"]["calibration"]["cone_F1"]
+    msg(w, "goto_done", label="home", ok=True, message="X and Y homed.")
+    reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
+    save_photo(w, qtbot, 1)
+    proc = json.loads((folder / "procedure.json").read_text())
+    assert proc["manifest"] == {"file": "run_manifest.json", "schema_version": 1}
+    assert json.loads(manifest_file.read_text()) == data                     # written once, not rewritten
+    w._procedure_finish("Test complete", "ok", retract=False)
+
+
+def test_identity_fields_are_restored(run):
+    w = run
+    w.measure.sensor_id.setText("sensor A")
+    w.measure.sensor_id.setText("")
+    w.settings.setValue("measure/material_id", "PLA")
+    w._load_procedure_settings()
+    assert w.measure.material_id.text() == "PLA" and w.measure.sensor_id.text() == ""
+
+
+def test_procedure_does_not_start_when_the_manifest_cannot_be_written(run):
+    w = run
+    blocker = w.photo.folder()
+    blocker.parent.mkdir(parents=True, exist_ok=True)
+    blocker.write_text("a file where the photo folder should be")
+    w.measure.proc_btn.click()
+    assert "run_manifest.json" in w.measure.status.text() and "did not start" in w.measure.status.text()
+    assert not w.server.home_only and not w.server.gotos and w._proc is None
+    assert w.measure.proc_btn.isEnabled() and not w.photo.lighting._captures

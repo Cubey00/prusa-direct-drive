@@ -155,6 +155,17 @@ class LedRingControls(QWidget):
         self._captures.discard(source)
         self._refresh()
 
+    def state(self):
+        """What the run manifest records: the selected setting, and what this app last applied
+        (None = not known: not applied since start, ring not connected or the last apply failed)."""
+        applied = None
+        if self._applied is not None:
+            color, brightness = self._applied
+            applied = {"color": color, "brightness_pct": brightness}
+        return {"connected": self._limit is not None, "max_brightness_pct": self._limit,
+                "selected_color": self.color.name().upper(), "selected_brightness_pct": self.brightness.value(),
+                "applied": applied}
+
     def shutdown(self):
         if self._thread is not None:
             self._thread.requestInterruption()

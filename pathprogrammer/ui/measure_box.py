@@ -1,6 +1,6 @@
 """Measure: drive the sensor to the parts of the plate. First step: hover just above point 1."""
-from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton,
-                               QSpinBox, QVBoxLayout)
+from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
+                               QLineEdit, QPushButton, QSpinBox, QVBoxLayout)
 
 from .. import measure, tactile_mnist
 from ..measure import HOVER_TEXT
@@ -50,6 +50,30 @@ class MeasureBox(QGroupBox):
         proc_row = QHBoxLayout()
         proc_row.addWidget(self.proc_btn, 1)
         proc_row.addLayout(form)
+
+        # --- what is measured with what: saved in each run's run_manifest.json ---
+        def line(placeholder):
+            w = QLineEdit()
+            w.setPlaceholderText(placeholder)
+            return w
+        self.material_id = line("e.g. PETG, batch 3")
+        self.specimen_id = line("e.g. plate 01, print 2")
+        self.sensor_id = line("e.g. sensor A, elastomer 2")
+        self.notes = line("Notes for this run")
+        ident = QHBoxLayout()
+        ident.setContentsMargins(0, 0, 0, 0)
+        for fields in ((("Material", self.material_id, "Material of the printed objects (and batch). Saved in "
+                         "run_manifest.json of every procedure run; empty = recorded as unknown."),
+                        ("Specimen", self.specimen_id, "Which specimen or print is measured. Saved in "
+                         "run_manifest.json; empty = recorded as unknown.")),
+                       (("Sensor", self.sensor_id, "Which sensor assembly (elastomer, optics, mounting) is on "
+                         "the head. Saved in run_manifest.json; empty = recorded as unknown."),
+                        ("Notes", self.notes, "Free text saved in run_manifest.json with the run."))):
+            column = QFormLayout()
+            column.setContentsMargins(0, 0, 0, 0)
+            for label, widget, explanation in fields:
+                add_input_help_row(column, label, widget, explanation)
+            ident.addLayout(column, 1)
 
         # --- how the sensor approaches a part (also for the buttons below) ---
         def spin(lo, hi, value, decimals, step, suffix, tip):
@@ -164,6 +188,7 @@ class MeasureBox(QGroupBox):
         lay = QVBoxLayout(self)
         lay.addLayout(pickup_row)
         lay.addLayout(proc_row)
+        lay.addLayout(ident)
         lay.addLayout(approach)
         lay.addWidget(self.benchmark)
         lay.addWidget(self.hover_btn)
@@ -202,6 +227,12 @@ class MeasureBox(QGroupBox):
             rows=self.grid_rows.value(), columns=self.grid_columns.value(), margin_mm=self.bed_margin.value(),
             uncertainty_mm=self.z_uncertainty.value(), positioning_mm=self.xy_uncertainty.value(),
             steps=self.n_steps.value(), step_mm=self.step_mm.value(), hover_mm=self.hover_mm.value())
+
+    IDENTITY = ("material_id", "specimen_id", "sensor_id", "notes")
+
+    def identity(self):
+        """Material / specimen / sensor ids and notes as typed (run_manifest.identity makes "" null)."""
+        return {k: getattr(self, k).text() for k in self.IDENTITY}
 
     def set_hover_text(self, mm):
         """The buttons name the hover height that is set."""
