@@ -163,6 +163,16 @@ jog_stop_g = 100.0                 # calibrator: "Bed up" refused above this (lo
 # NOT MEASURED: a conservative starting value; tune it during hardware validation (V01) from the
 # measured packet cadence, latency and the stopping distance after a pulled cable. 0.02..2 s.
 telemetry_max_age_s = 0.25
+# Photo force labels (pathprogrammer/acquisition.py, "acquisition" of every photo in procedure.json
+# and images.json): a photo's force label is valid only if a force sample came at most
+# label_max_force_gap_s before the capture request and after the image was back, the capture took at
+# most label_max_capture_s, and the force changed at most label_force_tolerance_g in between (force
+# mode stops at the target and does not hold the force: the polymer may relax). Otherwise the photo
+# is kept but marked invalid with the reason. NOT MEASURED: strict first values; set them from the
+# hardware relaxation experiment (S07/V03 in docs/project-assessment.md).
+label_force_tolerance_g = 5.0
+label_max_force_gap_s = 0.5
+label_max_capture_s = 3.0
 
 [calibration]
 min_distance = 10.0                # mm: calibration points closer than this are refused

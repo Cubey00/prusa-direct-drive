@@ -18,6 +18,13 @@ from .imagesave import ImageSaver
 RETRY_S = 3.0               # between attempts to open a camera that isn't there (yet)
 FRAME_INTERVAL_S = 0.1      # at most ~10 preview frames a second
 PREVIEW_WIDTH = 960         # px of the copy sent to on_frame
+# A photo uses a frame exposed after the request: the camera's buffered frames are drained
+# (cam.flush()) and this many frames after that are discarded (one may already have been exposing
+# during the flush, one more if the sensor overlaps exposure and readout). Not hardware-verified.
+FRESH_DISCARD = 2
+CAMERA_INFO_KEYS = ("device_timestamp", "device_timestamp_unit", "device_clock_domain",
+                    "device_timestamp_frequency_hz", "device_frame_id")
+MAX_CAPTURE_INFO = 200      # capture_info entries kept for photos nobody asked about
 DISABLE_ENV = "PRINTERPROJECT_NO_CAMERA"   # set (e.g. by the tests): never open a camera
 
 
@@ -87,7 +94,8 @@ class CameraFeed:
         self.open_camera = open_camera
         self._stop = threading.Event()
         self._thread = None
-        self._photo = []                 # queued RGB and full-resolution raw photo requests
+        self._photo = []                 # queued photo requests: [folder, name, raw, requested, discard]
+        self._captures = {}              # str(path) -> timing of its capture (capture_info)
         self._grabs = []                 # [callback, frames to skip]: full frames asked for in memory
         self._lock = threading.Lock()
         self._settings = {}              # exposure_us / gain to apply (again after every reconnect)
@@ -127,12 +135,34 @@ class CameraFeed:
         return True
 
     def take_photo(self, folder, name=None, *, raw=False):
-        """Queue a photo in folder. False if there is no camera."""
+        """Queue a photo in folder. False if there is no camera. Its frame is exposed after this call
+        (see FRESH_DISCARD); capture_info(path) then says when it was asked for and when the frame
+        was back."""
         if not self.connected:
             return False
         with self._lock:
-            self._photo.append((Path(folder), name, raw))
+            self._photo.append([Path(folder), name or photo_name(), raw, time.monotonic(), None])
         return True
+
+    def capture_info(self, path):
+        """Timing of the photo saved at `path` (once, then forgotten), or None if unknown:
+        requested_mono_s (take_photo), frame_mono_s (the frame or raw capture was back on the host),
+        start_after_request (stale frames drained / a new raw capture), exposure_us, camera (what the
+        camera wrapper said about the frame: device timestamp in its own clock, frame id)."""
+        with self._lock:
+            return self._captures.pop(str(path), None)
+
+    def _note_capture(self, path, requested, start_after, cam, metadata=None):
+        info = dict(metadata if metadata is not None else (getattr(cam, "_last_frame_info", None) or {}))
+        camera = {k: info[k] for k in CAMERA_INFO_KEYS if k in info}
+        with self._lock:
+            exposure = self._settings.get("exposure_us")
+            self._captures[str(path)] = {"requested_mono_s": requested, "frame_mono_s": time.monotonic(),
+                                         "start_after_request": start_after,
+                                         "exposure_us": info.get("exposure_us", exposure),
+                                         "camera": camera or None}
+            while len(self._captures) > MAX_CAPTURE_INFO:
+                self._captures.pop(next(iter(self._captures)))
 
     def set_settings(self, exposure_us=None, gain=None):
         """Exposure time (us) and gain; applied in the feed thread, also to a camera plugged in later."""
@@ -190,7 +220,7 @@ class CameraFeed:
                     self._stop.wait(RETRY_S)
                     continue
                 with self._lock:
-                    folders, self._photo = self._photo, []
+                    pending, self._photo = self._photo, []
                     due = [g for g in self._grabs if g[1] <= 0]
                     for g in self._grabs:
                         g[1] -= 1
@@ -200,8 +230,26 @@ class CameraFeed:
                         callback(frame)
                     except Exception as e:      # noqa: BLE001  never let a caller stop the feed
                         print(f"Frame callback failed: {e}")
-                for folder, name, raw in folders:
-                    path = folder / (name or photo_name())
+                folders, waiting, flush = [], [], False
+                for req in pending:
+                    if req[2] or (req[4] is not None and req[4] <= 0):
+                        folders.append(req)          # raw: a new capture of its own; RGB: a fresh frame
+                    else:
+                        if req[4] is None:
+                            req[4], flush = FRESH_DISCARD, True
+                        else:
+                            req[4] -= 1              # this frame may have been exposing during the flush
+                        waiting.append(req)
+                if flush:
+                    try:
+                        getattr(cam, "flush", lambda: None)()
+                    except Exception as e:      # noqa: BLE001  a failed flush: frames still skipped
+                        print(f"Camera flush failed: {e}")
+                if waiting:
+                    with self._lock:
+                        self._photo = waiting + self._photo
+                for folder, name, raw, requested, _ in folders:
+                    path = folder / name
                     if raw:
                         try:
                             capture_raw = getattr(cam, "capture_raw_full_resolution", None)
@@ -211,11 +259,15 @@ class CameraFeed:
                         except Exception as e:
                             self.on_saved(path, str(e) or type(e).__name__)
                         else:
+                            self._note_capture(path, requested, True, cam,
+                                               metadata=getattr(capture, "metadata", None) or {})
                             saver.put(capture.pixels, path, raw_metadata=capture.metadata)
                     else:
+                        self._note_capture(path, requested, True, cam)
                         saver.put(frame, path)
                 self.on_frame(preview_of(frame))
-                self._stop.wait(FRAME_INTERVAL_S)
+                if not waiting:              # a photo waits for fresh frames: no pause
+                    self._stop.wait(FRAME_INTERVAL_S)
         finally:
             self._close(cam)
             saver.close()

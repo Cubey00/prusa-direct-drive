@@ -69,7 +69,18 @@ class PrinterHardware:
         next one (its exposure may have started during the stop)."""
         self.camera.flush()
         self.camera.snap()
-        return self.camera.snap()
+        frame = self.camera.snap()
+        info = getattr(self.camera, "_last_frame_info", None) or {}
+        self._last_capture = {"start_after_request": True, "exposure_us": config.CAMERA_EXPOSURE_US,
+                              "camera": {k: info[k] for k in ("device_timestamp", "device_timestamp_unit",
+                                                             "device_clock_domain", "device_frame_id")
+                                         if k in info} or None}
+        return frame
+
+    def last_capture_info(self):
+        """What the last snap() knows about its frame (acquisition record): start_after_request (stale
+        frames drained and one discarded; not hardware-verified), exposure_us, camera device timestamp."""
+        return getattr(self, "_last_capture", None)
 
     def touch(self, point, settings, capture=None):
         from touch import touch

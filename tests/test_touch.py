@@ -493,3 +493,86 @@ def test_loss_during_a_press_step(watched):
     res = touch_mod.press_step(gauge, step_mm=0.5, stop_g=300.0, speed=0.1)
     assert res.status == "telemetry_lost" and log["halts"] == 1
     assert SURFACE - axis.z_at(axis.clock.monotonic()) < 0.02 + 0.1 * (MAX_AGE + 0.05)
+
+
+# ---------------- S07: force / exposure association of every image ----------------
+
+class RelaxingGauge(FakeGauge):
+    """Once relax_from is set (a simulated time), the measured |force| falls `rate` g/s: a polymer
+    relaxing at constant indentation."""
+
+    def __init__(self, axis, rate):
+        super().__init__(axis)
+        self.rate, self.relax_from = rate, None
+
+    def force_g(self, n=300):
+        f = super().force_g(n)
+        now = self.axis.clock.monotonic()
+        if self.relax_from is not None and f < 0:
+            f = min(0.0, f + self.rate * (now - self.relax_from))      # pressing reads negative
+        return f
+
+
+def image_run(rig, gauge, capture_s, relax_rate=None):
+    axis, _ = rig
+    clock = axis.clock
+    seen = []
+
+    def capture(k, target):
+        if relax_rate is not None:
+            gauge.relax_from = clock.monotonic()
+        seen.append((clock.monotonic(), abs(gauge.force_g())))
+        clock.sleep(capture_s)                       # the exposure + readout take this long
+        return {"start_after_request": True, "exposure_us": 20000.0, "camera": {"device_timestamp": 123}}
+
+    res = run(gauge, "depth", 0.2, expect_z=SURFACE, image_step=0.2, capture=capture)
+    assert res.status == "ok", res.message
+    (im,) = res.images
+    return im, im["acquisition"], seen
+
+
+def test_steady_force_and_quick_capture_give_a_valid_label(rig):
+    axis, gauge = rig
+    im, rec, seen = image_run(rig, gauge, capture_s=0.3)
+    assert rec["valid"] is True and rec["invalid_reason"] is None
+    assert rec["label_force_g"] == pytest.approx(im["force_g"], abs=0.01)
+    assert rec["force"]["before"]["g"] == pytest.approx(im["force_before_g"], abs=0.01)
+    assert rec["force"]["after"]["g"] == pytest.approx(im["force_after_g"], abs=0.01)
+    assert rec["capture_s"] == pytest.approx(0.3)
+    # before sampled up to the request, after from the frame on
+    assert rec["force"]["before"]["t_mono_s"] <= rec["requested"]["mono_s"]
+    assert rec["force"]["after"]["t_mono_s"] >= rec["completed"]["mono_s"]
+    assert rec["settle_s_min"] >= 0.0 and rec["move_ended"]["basis"].startswith("M410")
+    assert rec["z"]["reported"] == pytest.approx(im["z"]) and rec["z"]["reported_source"] == "M114 after the stop"
+    assert rec["z"]["commanded"] == pytest.approx(rec["z"]["contact_z"] - 0.2)      # depth mode: contact - 0.2
+    assert rec["z"]["contact_z"] == pytest.approx(SURFACE, abs=0.1)
+    assert rec["exposure"]["start_after_request"] is True and rec["exposure"]["exposure_us"] == 20000.0
+    assert rec["exposure"]["camera"] == {"device_timestamp": 123} and rec["exposure"]["bounds_verified"] is False
+
+
+def test_force_that_relaxes_during_a_delayed_capture_is_an_invalid_label(rig):
+    axis, _ = rig
+    gauge = RelaxingGauge(axis, rate=20.0)
+    im, rec, seen = image_run(rig, gauge, capture_s=1.0, relax_rate=20.0)
+    # the samples are the forces at their own times: before (no relaxation yet) > after
+    assert rec["force"]["before"]["g"] == pytest.approx(seen[0][1], abs=0.5)
+    assert rec["force"]["change_g"] < -15.0
+    assert rec["valid"] is False and "force changed" in rec["invalid_reason"] and rec["label_force_g"] is None
+    assert im["force_g"] == pytest.approx((im["force_before_g"] + im["force_after_g"]) / 2, abs=0.01)  # kept
+
+
+def test_capture_that_takes_too_long_is_an_invalid_label(rig):
+    axis, gauge = rig
+    im, rec, _ = image_run(rig, gauge, capture_s=4.0)
+    assert rec["valid"] is False and "capture took 4.000 s" in rec["invalid_reason"]
+
+
+def test_force_mode_images_say_stop_at_target_and_have_no_commanded_z(rig):
+    axis, gauge = rig
+    res = run(gauge, "force", 10.0, expect_z=SURFACE, image_step=5.0, capture=lambda k, t: None)
+    assert res.status == "ok", res.message
+    for im in res.images:
+        rec = im["acquisition"]
+        assert rec["z"]["commanded"] is None and rec["z"]["reported"] == pytest.approx(im["z"])
+        assert rec["exposure"]["start_after_request"] is False      # capture said nothing about it
+        assert "no constant-force control" in rec["force"]["mode"]
