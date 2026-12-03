@@ -43,6 +43,7 @@ from .force_graph import ForceGraph
 from .run_controls import RunControls
 from .run_settings import RunSettingsBox
 from .focusfield_panel import FocusFieldPanel
+from .guided_focusfield_panel import GuidedFocusFieldPanel
 from .repeatability_panel import RepeatabilityPanel
 
 PREVIEW_HEIGHT = 130       # px: the model preview under the camera image stays small
@@ -188,6 +189,8 @@ class MainWindow(QMainWindow):
         split.setSizes([430, 760, 430])
         self.focusfield = FocusFieldPanel(self)
         self.focusfield.hardwareActivityChanged.connect(self._optical_activity)
+        self.guided_focusfield = GuidedFocusFieldPanel(self)
+        self.guided_focusfield.hardwareActivityChanged.connect(self._optical_activity)
         self.repeatability = RepeatabilityPanel(
             self.runs_folder(), self._prepare_repeatability,
             printer_link=lambda: link_from_settings(self.settings) if self.printer.configured() else None,
@@ -200,6 +203,8 @@ class MainWindow(QMainWindow):
         tabs.addTab(split, "Print, calibration & touch")
         tabs.addTab(self.focusfield, "Focus-Field MTF")
         tabs.addTab(self.repeatability, "Positioning Repeatability")
+        tabs.addTab(self.guided_focusfield, "Focus-Field MTF (Guided)")
+        tabs.currentChanged.connect(self._focusfield_tab_changed)
         self.setCentralWidget(tabs)
 
         # wiring
@@ -427,7 +432,7 @@ class MainWindow(QMainWindow):
     def start_auto_calibration(self, all_three=True):
         """'Calibrate': all three cones touched and centred with photos (auto_calibration.py); the
         two-cone 'Calibrate' under More calibration options: the two chosen cones."""
-        if self.focusfield.hardware_active or self.thread is not None or self._measuring or self._proc:
+        if self._focusfield_hardware_active or self.thread is not None or self._measuring or self._proc:
             self._auto_status("The printer is in use (a run, a scan or Measure): wait until it is done.", "error")
             return
         if self.wizard is not None and self.wizard.isVisible() and self.wizard.state not in ("goto", "done",
@@ -489,7 +494,7 @@ class MainWindow(QMainWindow):
         if self._benchmark_plate and (self._proc is not None or self._measuring):
             self.measure.set_status("Wait for benchmark motion to finish before calibrating.", "error")
             return
-        if self.focusfield.hardware_active:
+        if self._focusfield_hardware_active:
             QMessageBox.warning(self, "Printer in use", "An optical scan owns the printer and camera.")
             return
         self._invalidate_benchmark_plan()
@@ -506,7 +511,7 @@ class MainWindow(QMainWindow):
             self.open_calibrator()
 
     def open_calibrator(self):
-        if self.focusfield.hardware_active:
+        if self._focusfield_hardware_active:
             QMessageBox.warning(self, "Printer in use", "An optical scan owns the printer and camera.")
             return
         if self.server.is_running():
@@ -598,7 +603,7 @@ class MainWindow(QMainWindow):
         """'Hover 3 mm above point 1' (index 0) / 'Go to next point': sensor measure.HOVER_MM above part
         `index` of the opened plate. The calibrator lifts to the travel height (clear of every
         part and cone) before it drives X/Y, then goes down to just above the part."""
-        if self.focusfield.hardware_active or self.thread is not None or self._measuring:
+        if self._focusfield_hardware_active or self.thread is not None or self._measuring:
             return
         manifest = calibration.manifest_for(self.model_path) if self.model_path else None
         try:
@@ -647,7 +652,7 @@ class MainWindow(QMainWindow):
         """'Pick up sensor head': right after a print the head is still homed, so it fetches the sensor
         from its holder without homing (dock.pickup_plan) and then goes to the first part.
         ask=False ('Print and measure', right after its own print): no questions. True if it started."""
-        if self.focusfield.hardware_active or self.thread is not None or self._measuring:
+        if self._focusfield_hardware_active or self.thread is not None or self._measuring:
             return False
         if ask and dock.sensor_on_head():
             if QMessageBox.question(self, "Pick up sensor head",
@@ -710,7 +715,7 @@ class MainWindow(QMainWindow):
     def _seq_problem(self):
         """Why 'Print and measure' cannot run now, or None. Checked before printing, so it does not
         stop hours later at a step that could never work."""
-        if self.focusfield.hardware_active or self.thread is not None or self._measuring or self._proc:
+        if self._focusfield_hardware_active or self.thread is not None or self._measuring or self._proc:
             return "The printer is busy with something else; wait until it is done."
         gcode, _ = self._selected_plate()
         if not gcode:
@@ -889,7 +894,7 @@ class MainWindow(QMainWindow):
     def creep_to_object(self):
         """'Move very slowly until the sensor touches the object': the calibrator creeps the bed up
         and stops on the load cell's first contact."""
-        if self.focusfield.hardware_active or self.thread is not None or self._measuring:
+        if self._focusfield_hardware_active or self.thread is not None or self._measuring:
             return
         if not self.server.is_running():
             self.measure.set_status(f"Hover {self._hover_text()} above point 1 first: there is no connection to "
@@ -925,7 +930,7 @@ class MainWindow(QMainWindow):
     def press_deeper(self):
         """'Go 0.1 mm down': the sensor presses 0.1 mm deeper, stopping above 300 g.
         Only after a first touch: the indentation counts from there (0 at the first contact)."""
-        if self.focusfield.hardware_active or self.thread is not None or self._measuring:
+        if self._focusfield_hardware_active or self.thread is not None or self._measuring:
             return
         if self._contact is None:
             self.measure.set_status("Touch the object first with 'Move very slowly until the sensor touches the "
@@ -995,7 +1000,7 @@ class MainWindow(QMainWindow):
         skipped (noted in procedure.json). At the end the sensor goes back to just above the last
         part. All photos, measurements.csv and procedure.json go into one new folder
         <photo folder>/<date_start time>."""
-        if self.focusfield.hardware_active or self.thread is not None or self._measuring or self._proc:
+        if self._focusfield_hardware_active or self.thread is not None or self._measuring or self._proc:
             return
         if not self.photo.feed.connected:
             self.measure.set_status("No camera connected: the procedure takes a photo at every step.", "error")
@@ -1599,7 +1604,7 @@ class MainWindow(QMainWindow):
         return prog, errors
 
     def execute(self):
-        if self.focusfield.hardware_active:
+        if self._focusfield_hardware_active:
             QMessageBox.warning(self, "Printer in use", "An optical scan owns the printer and camera.")
             return
         if self.thread is not None:
@@ -1709,14 +1714,15 @@ class MainWindow(QMainWindow):
         if self._measuring and self.server.is_running() and not halted_benchmark:
             self.server.halt()                 # Measure: stop the creep or move now
             self.measure.set_status("STOP sent.", "error")
-        if self.focusfield.thread is not None:
-            self.focusfield.stop()
-            if self.focusfield.hardware_active:
-                return
+        optical_tasks = [panel for panel in self._focusfield_panels if panel.thread is not None]
+        for panel in optical_tasks:
+            panel.stop()
+        if self._focusfield_hardware_active:
+            return
         if self.worker is not None:
             self.worker.abort()
             self.run.status.setText("STOP requested")
-        elif not self.run.simulate.isChecked() and not self.server.is_running():
+        elif not optical_tasks and not self.run.simulate.isChecked() and not self.server.is_running():
             PrinterHardware().stop()           # nothing running here, but stop the printer anyway
 
     def set_running(self, on):
@@ -1732,13 +1738,39 @@ class MainWindow(QMainWindow):
         for b in self.rot_btns.values():
             b.setEnabled(not on)
 
+    @property
+    def _focusfield_panels(self):
+        return self.focusfield, self.guided_focusfield
+
+    @property
+    def _focusfield_hardware_active(self):
+        return any(panel.hardware_active for panel in self._focusfield_panels)
+
+    def _focusfield_tab_changed(self, index):
+        if self.centralWidget().widget(index) is self.guided_focusfield:
+            self.guided_focusfield.refresh_profile()
+
+    def focusfield_task_blocker(self, source):
+        if any(panel is not source and panel.hardware_active for panel in self._focusfield_panels):
+            return "The other Focus-Field tab is using the hardware."
+        if self.repeatability.active or self.thread is not None or self._measuring or self._proc:
+            return "Finish the current printer operation first."
+        if self.autocal.active or self.server.is_running() or self.printer._busy:
+            return "Close the calibrator and finish other printer operations first."
+        return None
+
     def _optical_activity(self, active):
         self.set_running(active)
         self.printer.hardware_busy = active
         self.printer.refresh()
+        tabs = self.centralWidget()
+        for panel in self._focusfield_panels:
+            tabs.setTabEnabled(tabs.indexOf(panel), not active or panel.hardware_active)
+        tabs.setTabEnabled(tabs.indexOf(self.repeatability), not active)
 
     def _prepare_repeatability(self, simulate):
-        if self.thread is not None or self._measuring or self._proc or self.focusfield.thread is not None:
+        if self.thread is not None or self._measuring or self._proc or any(
+                panel.thread is not None for panel in self._focusfield_panels):
             return "Finish the current operation before starting a repeatability test."
         if self.wizard is not None and self.wizard.isVisible():
             return "Close the calibration window before starting a repeatability test."
@@ -1766,7 +1798,8 @@ class MainWindow(QMainWindow):
                 self.photo.release()
         tabs = self.centralWidget()
         tabs.setTabEnabled(0, not active)
-        tabs.setTabEnabled(1, not active)
+        for panel in self._focusfield_panels:
+            tabs.setTabEnabled(tabs.indexOf(panel), not active)
         self.printer.hardware_busy = active
         self.printer.refresh()
         if not active:
@@ -1788,8 +1821,12 @@ class MainWindow(QMainWindow):
             self.repeatability.stop_run()
             e.ignore()
             return
-        if not self.focusfield.shutdown():
-            self.focusfield.status.append("Stopping before closing; close again once the run has ended.")
+        optical_closed = True
+        for panel in self._focusfield_panels:
+            if not panel.shutdown():
+                panel.status.append("Stopping before closing; close again once the run has ended.")
+                optical_closed = False
+        if not optical_closed:
             e.ignore()
             return
         if self.worker is not None:

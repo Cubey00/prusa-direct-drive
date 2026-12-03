@@ -401,7 +401,7 @@ def xy_mapping_dialog(parent, fixture, nominal_wd_mm, previous=None):
     return result[0] if result else None
 
 
-def scout_recipe_dialog(parent, fixture, nominal_wd_mm, *, physical):
+def scout_recipe_dialog(parent, fixture, nominal_wd_mm, *, physical, checked_bounds=None):
     suggested = suggest_scout(fixture, nominal_wd_mm)
     dialog = QDialog(parent)
     dialog.setWindowTitle("Review focus scout")
@@ -434,8 +434,14 @@ def scout_recipe_dialog(parent, fixture, nominal_wd_mm, *, physical):
     result = []
 
     def scout_plan():
-        return ScoutRecipe(**{k: w.value() for k, w in fields.items()},
+        plan = ScoutRecipe(**{k: w.value() for k, w in fields.items()},
                            allow_widen=widen.isChecked()).validate(fixture)
+        low, high = fixture.usable_z() if plan.allow_widen else (plan.z_start_mm, plan.z_end_mm)
+        if checked_bounds and not checked_bounds[0] - 1e-8 <= low <= high <= checked_bounds[1] + 1e-8:
+            raise ValueError(f"Z {low:g}–{high:g} mm extends outside the completed motion check "
+                             f"(Z {checked_bounds[0]:g}–{checked_bounds[1]:g} mm). "
+                             "Narrow the scout or repeat the motion check over a wider sweep.")
+        return plan
 
     def update_motion(*_):
         try:
