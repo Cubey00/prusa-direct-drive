@@ -54,7 +54,7 @@ def test_known_simulated_focus_surface_and_reports(optical_run):
 
 def test_manifest_validation_rejects_missing_count_changed_wd_and_duplicate_ids(optical_run):
     path, recipe = optical_run
-    for kind in ("count", "wd", "ids", "path", "hash", "timestamp"):
+    for kind in ("count", "wd", "ids", "path", "hash", "timestamp", "native_format"):
         manifest = json.loads((path / "manifest.json").read_text())
         if kind == "count":
             manifest["frames"].pop()
@@ -66,6 +66,8 @@ def test_manifest_validation_rejects_missing_count_changed_wd_and_duplicate_ids(
             manifest["frames"][0]["image"] = "../../anything.tiff"
         elif kind == "hash":
             manifest["frames"][0]["sha256"] = "wrong"
+        elif kind == "native_format":
+            manifest["frames"][1]["native_pixel_format"] = "BayerRG12g24IDS"
         else:
             manifest["frames"][1]["host_monotonic_ns"] = manifest["frames"][0]["host_monotonic_ns"] - 1
         with pytest.raises(ValueError):

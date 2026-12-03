@@ -145,6 +145,11 @@ class SimCamera:
     simulated = True
     scale = 16
 
+    @classmethod
+    def sensor_scale(cls, pixel_format):
+        # Keep the chart size in samples when analysis uses the half-resolution green lattice.
+        return cls.scale * (2 if pixel_format.startswith("BayerRG") else 1)
+
     def __init__(self, stage, recipe, chart):
         self.stage, self.recipe, self.chart = stage, recipe, chart
         self.frame_id = 0
@@ -159,7 +164,10 @@ class SimCamera:
         pass
 
     def capture(self):
-        scale, chart = self.scale, self.chart
+        fmt = self.recipe.pixel_format
+        chart = self.chart
+        lens = self.recipe.lens_calibration
+        scale = lens.image_size_px[0] / chart["page_width"] if lens else self.sensor_scale(fmt)
         image = np.full((int(chart["page_height"]*scale), int(chart["page_width"]*scale)), 0.82)
         dictionary = cv2.aruco.getPredefinedDictionary(cv2.aruco.DICT_4X4_50)
         for f in chart["fiducials"]:
@@ -174,7 +182,7 @@ class SimCamera:
             nx = (x - field["left"] - field["width"]/2) / (field["width"]/2)
             ny = (y - field["top"] - field["height"]/2) / (field["height"]/2)
             best = 20 + 0.15*(nx*nx+ny*ny) + 0.06*nx - 0.04*ny
-            sigma = 0.7 + 5*abs(wd-best)
+            sigma = (0.7 + 5*abs(wd-best)) * (scale / self.scale)
             side = square["side_mm"]*scale
             radius = int(side * 0.95)
             # Supersample artwork, then integrate into sensor pixels.
@@ -190,7 +198,6 @@ class SimCamera:
             image = cv2.warpAffine(image, np.float32([[1, 0, delta[0]], [0, 1, delta[1]]]),
                                    (image.shape[1], image.shape[0]), borderValue=0.82)
         image += self.rng.normal(0, 0.0005, image.shape)
-        fmt = self.recipe.pixel_format
         bits = 8 if fmt.endswith("8") else (12 if "12" in fmt else 10 if "10" in fmt else 16)
         pixels = np.rint(np.clip(image, 0, 1) * (2**bits-1)).astype(np.uint8 if bits == 8 else np.uint16)
         if fmt == "RGB8":

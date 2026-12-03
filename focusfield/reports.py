@@ -50,6 +50,7 @@ def validate_run(path, manifest, recipe, *, allow_partial=False, acquisition_com
     from machine_settings import FocusFixture
     fixture = FocusFixture(**f)
     expected = {(rep, round(z, 6)): 0 for rep, _, z in recipe.schedule(fixture)}
+    native_format = frames[0].get("native_pixel_format") if frames else None
     for frame in frames:
         # Metadata-only ordering check; samples are validated when read below.
         timestamp = frame["host_monotonic_ns"]
@@ -79,6 +80,7 @@ def validate_run(path, manifest, recipe, *, allow_partial=False, acquisition_com
             raise ValueError(f"Missing or changed image: {frame['image']}")
         if (frame["wd_calibration_id"] != f["calibration_id"]
                 or frame["pixel_format"] != recipe.pixel_format
+                or frame.get("native_pixel_format") != native_format
                 or frame["camera_serial"] != f["camera_serial"]):
             raise ValueError("Frame calibration, camera or pixel format changed within run")
         if not np.isfinite([frame["printer_z_reported_mm"], frame["printer_z_command_mm"],

@@ -31,7 +31,7 @@ def test_simulated_preview_runs_in_worker_without_devices(window, qtbot):
     assert "All four chart markers detected; 124 local edges" in p.status.toPlainText()
     assert not p.preview.pixmap().isNull()
     assert not p.hardware_active
-    assert "1600 × 1280 px · RGB8" in p.status.toPlainText()
+    assert "3200 × 2560 px · BayerRG12" in p.status.toPlainText()
     assert "Review the sweep" in p.chart_check_note.text()
     p.fields["nominal_wd_mm"].setValue(20.1)
     assert "Check the simulated chart" in p.chart_check_note.text()
@@ -273,7 +273,7 @@ def test_loading_unsupported_backend_recipe_does_not_silently_select_rgb(window,
     monkeypatch.setattr(QMessageBox, 'warning', lambda *args: warnings.append(args[2]))
     p.load_recipe_dialog()
     assert 'not supported' in warnings[0]
-    assert p.recipe is old and p.format.currentText() == 'RGB8'
+    assert p.recipe is old and p.format.currentText() == 'BayerRG12'
 
 
 def test_nominal_plane_warning_is_persistent_and_preserves_user_distance(window):
@@ -297,8 +297,10 @@ def test_quick_and_measurement_presets_derive_a_grid_and_count(window, monkeypat
 
     panel = window.focusfield
     assert "126 frames" in panel.plan_note.text()
+    assert panel.current_recipe().pixel_format == "BayerRG12"
     panel.preset.setCurrentText("Quick check")
     assert "21 frames" in panel.plan_note.text()
+    assert panel.current_recipe().pixel_format == "RGB8"
     assert panel.current_recipe().expected_width_px == 1600
     panel.fields["nominal_wd_mm"].setValue(20.013)
     panel.half_span.setValue(0.24)
