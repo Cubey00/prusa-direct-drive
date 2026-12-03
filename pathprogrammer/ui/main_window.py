@@ -84,6 +84,7 @@ class MainWindow(QMainWindow):
         self.measure = MeasureBox()
         self._pending_goto = None         # goto for Measure, sent once the calibrator says hello
         self._pending_dock = None         # "dock_pickup" / "dock_park", sent once the calibrator says hello
+        self._after_rehome = None         # what follows 'Home X/Y' (home_xy_now)
         self._after_park = None           # start the upload once the head is parked (before a print)
         self._measuring = None            # label of the Measure move under way
         self._needs_home = True           # X/Y position unknown until the calibrator homed them
@@ -248,6 +249,7 @@ class MainWindow(QMainWindow):
         # "is it back in its holder?" question, and the calibrator then refused the pickup
         self.measure.pickup_btn.clicked.connect(lambda: self.pickup_sensor(ask=True))
         self.measure.dock_x_btn.clicked.connect(self.edit_dock_x)
+        self.left.home_xy_btn.clicked.connect(lambda: self.home_xy_now(ask=True))
         self.measure.set_dock_state(dock.sensor_on_head())
         self.printer.before_print = self._park_before_print
         self.notifier = Notifier(self.settings, self)
@@ -993,11 +995,29 @@ class MainWindow(QMainWindow):
             if ok and start is not None:
                 start()
             return
+        if label == "home x/y":
+            if ok:
+                self._needs_home = False
+            then, self._after_rehome = self._after_rehome, None
+            self._measure_done(text if ok else f"Homing X/Y failed: {text}", "ok" if ok else "error")
+            if ok and then is not None:
+                QTimer.singleShot(0, self, then)
+            return
         if not ok:
             self._measure_done(text, "error")
             return
-        self._needs_home = False           # still homed from the print; never home with the sensor on
+        self._needs_home = False           # still homed from the print
+        # the pickup often shifts the head a little: home X/Y again, safely (dock.rehome_plan)
         self._measure_done(text, "ok")
+        if not self.home_xy_now(ask=False, then=self._after_pickup):
+            if self._seq is not None and self._seq["stage"] == "pickup":
+                self._seq_fail("Homing X/Y after the sensor pickup could not start: the printer was busy.")
+            else:
+                self.measure.set_status(text + " X/Y were not homed again: the printer was busy.", "error")
+
+    def _after_pickup(self):
+        text = "The sensor head is picked up and X/Y are homed again."
+        self.measure.set_status(text, "ok")
         if self._seq is not None and self._seq["stage"] == "pickup":
             QTimer.singleShot(0, self, self._seq_calibrate)
             return
@@ -1005,6 +1025,40 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self, lambda: self.hover_above_point(0))
         else:
             self.measure.set_status(text + " Open the plate to go to its first part.", "ok")
+
+    HOME_XY_ANSWER_MS = 240000
+
+    def home_xy_now(self, ask=True, then=None):
+        """'Home X/Y' (Calibration box), and by itself right after a sensor pickup: the bed down, the
+        head right of the sensor holder (when this session knows where it is), then G28 X Y, also with
+        the sensor on the head (the user asked for it: the pickup often shifts the head a little).
+        then(): what comes next once X/Y are homed. True if it started."""
+        if self._focusfield_hardware_active or self.thread is not None or self._measuring or self._proc:
+            return False
+        known = self.server.is_running() and not self._needs_home
+        if ask:
+            on = dock.sensor_on_head()
+            where = ("The bed goes down and the head first drives right of the sensor holder, then "
+                     if known else
+                     "The app does not know where the head is: make sure it is RIGHT of the sensor holder "
+                     "and the bed is low enough for the sensor; then ")
+            if QMessageBox.question(
+                    self, "Home X/Y",
+                    where + "the printer homes Y (towards the door) and then X. Z is not homed."
+                    + ("\n\nThe sensor is on the head: it goes along towards the front." if on else "")
+                    + "\n\nHome X and Y now?") != QMessageBox.Yes:
+                return False
+        self._after_rehome = then
+        self._measuring = "home x/y"
+        self._set_measure_buttons(False)
+        self._arm_measure_timeout(self.HOME_XY_ANSWER_MS)
+        self.measure.set_status("Homing X and Y (bed down, head right of the holder first)...", "busy")
+        if self.server.is_running() and self.server.dock_home_xy(park=known):
+            return True
+        self._pending_dock = lambda: self.server.dock_home_xy(park=False)
+        if not self.server.is_running():
+            self.open_calibrator()
+        return True
 
     CREEP_BEYOND_MM = 5.0                 # never further up than the hover gap + this
     CREEP_ANSWER_MS = 240000
@@ -1438,7 +1492,7 @@ class MainWindow(QMainWindow):
                       self.measure.fast_speed, self.measure.slow_zone, self.measure.slow_speed):
                 w.setEnabled(on)
         for b in (self.measure.hover_btn, self.measure.touch_btn, self.measure.step_btn, self.measure.proc_btn,
-                  self.measure.pickup_btn, self.measure.dock_x_btn):
+                  self.measure.pickup_btn, self.measure.dock_x_btn, self.left.home_xy_btn):
             b.setEnabled(on)
         self.measure.set_dock_state(dock.sensor_on_head())
         self._update_next_button(on)
@@ -1500,9 +1554,12 @@ class MainWindow(QMainWindow):
         if self._seq is not None and level == "error" and (
                 (self._seq["stage"] == "print" and was == "park head")
                 or (self._seq["stage"] == "home" and was in ("park head", "home all"))
+                or (self._seq["stage"] == "pickup" and was == "home x/y")
                 or (self._seq["stage"] == "pickup" and was == "sensor pickup")):
             QTimer.singleShot(0, self, lambda: self._seq_fail(text))
         self._pending_goto = self._pending_dock = self._after_park = None
+        if level == "error":
+            self._after_rehome = None
         self._timeout_token += 1
         self.measure.set_status(text, level)
         if self._proc is not None:            # the procedure decides what comes next
@@ -1541,9 +1598,9 @@ class MainWindow(QMainWindow):
                 self._measure_done(f"Homing X and Y failed: {msg.get('message', '')}", "error")
         elif kind == "hello" and self._pending_dock is not None:
             what, self._pending_dock = self._pending_dock, None
-            if not getattr(self.server, what)():
+            if not (what() if callable(what) else getattr(self.server, what)()):
                 self._measure_done("The printer connection does not respond; try again.", "error")
-        elif (kind == "goto_done" and msg.get("label") in ("sensor pickup", "park head", "home all")
+        elif (kind == "goto_done" and msg.get("label") in ("sensor pickup", "park head", "home all", "home x/y")
               and self._measuring == msg.get("label")):
             self._dock_done(msg)
         elif kind == "hello" and self._pending_goto is not None:

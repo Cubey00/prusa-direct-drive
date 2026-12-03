@@ -52,6 +52,8 @@ SEARCH_MM = 8.0           # the cone lies within this of where it was expected (
 SEARCH_GUESS_MM = 20.0    # ...or of this when only the sensor offset (a guess) predicted it
 BROYDEN_MIN_MM = 1.0      # refine the scale only from moves at least this long...
 BROYDEN_MAX_CHANGE = 0.3  # ...that change it by at most this part (else the photo was bad)
+STILL_MIN_MM = 1.0        # after a head move of at least this, the imprint must move along...
+STILL_PART = 0.3          # ...at least this part of what the scale predicts (else: not the imprint)
 SETTLE_MS = 400           # bed standing still before a photo
 ANSWER_MS = 120000        # no answer from the calibrator within this: stop
 LABEL = "auto "           # goto labels: "auto F2"
@@ -144,12 +146,20 @@ class AutoCalibration(QObject):
 
     # ---------------- per cone ----------------
     def _expected(self, name):
-        """(x, y, contact z) where the sensor should meet this cone's tip: the saved position, else
-        from a cone measured in this run plus the distance between the two on the plate, else from
-        the sensor offset (a guess until it has been measured)."""
+        """(x, y, contact z) where the sensor should meet this cone's tip: the saved position, moved
+        by how far the cones measured in this run lay from their saved positions (the plate or the
+        head shifted: on 2026-12-03 cone 1 lay 3 mm off and the saved cone 2 was touched 4 mm off
+        centre); else from a cone measured in this run plus the distance between the two on the
+        plate, else from the sensor offset (a guess until it has been measured)."""
         self.search_mm = SEARCH_MM
         pos = self.settings.calibration.cone_position(name)
         if pos:
+            shifts = [(r["x"] - s[0], r["y"] - s[1]) for p, r in self.results.items()
+                      if (s := self.settings.calibration.cone_position(p))]
+            if shifts:
+                sx, sy = np.mean(shifts, axis=0)
+                self.log.setdefault("shift_applied_mm", {})[name] = [round(float(sx), 3), round(float(sy), 3)]
+                return pos[0] + float(sx), pos[1] + float(sy), pos[2]
             return pos
         known = {p: self.settings.calibration.cone_position(p) for p in calibration.POINTS}
         known.update({p: (r["x"], r["y"], r["z"]) for p, r in self.results.items()})   # this run first
@@ -314,6 +324,11 @@ class AutoCalibration(QObject):
         if self.scale is not None:                       # measuring the camera scale on this cone
             return self._scale_step(c, centre)
         self.touches += 1
+        if self.prev is not None and self._stayed(c):
+            # the head moved but the "imprint" did not: a light change at the window edge, not the cone
+            # (2026-12-03: cone 2's second photo had no imprint and the edge was followed 3 mm away)
+            entry["rejected"] = "the imprint did not move with the head"
+            return self._retry_or_stop("the photo shows no imprint that moved with the head")
         if self.prev is not None:                 # learn from this move: the scale gets better each touch
             (hx, hy), (px, py) = self.prev
             self.j = autocal.broyden(self.j, (self.at[0] - hx, self.at[1] - hy), (c.x - px, c.y - py),
@@ -405,6 +420,16 @@ class AutoCalibration(QObject):
         self._goto((nx, ny), travel=False, hover=RETOUCH_HOVER_MM)
 
     # ---------------- staying near the cone ----------------
+    def _stayed(self, c):
+        """True when the head moved at least STILL_MIN_MM since the last touch of this cone but the
+        imprint moved less than STILL_PART of what the camera scale says it should have."""
+        (hx, hy), (px, py) = self.prev
+        dh = np.array([self.at[0] - hx, self.at[1] - hy])
+        if np.hypot(*dh) < STILL_MIN_MM or self.j is None:
+            return False
+        want = float(np.hypot(*(np.asarray(self.j) @ dh)))
+        return float(np.hypot(c.x - px, c.y - py)) < STILL_PART * want
+
     def _far(self, dx, dy):
         return float(np.hypot(self.at[0] + dx - self.expect[0], self.at[1] + dy - self.expect[1]))
 

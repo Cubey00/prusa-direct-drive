@@ -94,6 +94,11 @@ class LeftPanel(QWidget):
                                  "calibration. Needs a plate open, the camera and the light on.")
         action_button(self.auto_btn, ACCENT, ACCENT_DARK)
         cv.addWidget(self.auto_btn)
+        self.home_xy_btn = QPushButton("Home X/Y")
+        self.home_xy_btn.setToolTip("Home X and Y again, also with the sensor on the head: the bed goes down, "
+                                    "the head goes right of the sensor holder, then the printer homes Y "
+                                    "(towards the door) and X. Z is not homed.")
+        cv.addWidget(self.home_xy_btn)
         self.auto_status = QLabel("Finds all three cones with touches and photos, without jogging by hand.")
         self.auto_status.setWordWrap(True)
         self.auto_status.setStyleSheet("color: #64748b; font-weight: normal;")

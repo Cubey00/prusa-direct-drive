@@ -227,6 +227,17 @@ photo is not. So a correction move is at most 3 mm (`MAX_STEP_MM`), the head nev
 was expected, and a photo that puts the cone further away is not followed: $J$ goes back to the
 measured one and the cone is touched again from the best place so far.
 
+**The plate as a whole shifted.** A saved cone position is moved by how far the cones measured in
+this run lay from their own saved positions (the mean of those offsets): on 2026-12-03 the plate
+lay 3 mm off, cone 1 was found there, but cone 2 was first touched at its old position, 4 mm off
+centre, with its imprint at the edge of the window.
+
+**An imprint must move with the head.** After a head move $\Delta\mathbf h$ of at least 1 mm
+(`STILL_MIN_MM`) the imprint should move by about $J\,\Delta\mathbf h$. If it moved less than 30 %
+of that (`STILL_PART`) it is not the cone's imprint but something fixed in the picture (a light
+change at the window edge) and it is not followed; the cone is touched again from the best place so
+far.
+
 ## 13. Learning $J$ with every touch (Broyden's update)
 
 After each move $\Delta\mathbf h$ the imprint is seen to move $\Delta\mathbf c$. $J$ gets the
@@ -309,6 +320,7 @@ contact heights, and a computed cone has no measured height.
 | `SCALE_STEP_MM` | 2 mm | head shift for measuring $J$ |
 | `MAX_STEP_MM` | 3 mm | longest correction move per touch |
 | `SEARCH_MM` | 8 mm (20 from the offset guess) | how far from the expected position a cone may be |
+| `STILL_MIN_MM`, `STILL_PART` | 1 mm, 0.3 | after a move this long the imprint must move at least this part of $J\,\Delta\mathbf h$ |
 | `BROYDEN_MIN_MM` | 1 mm | shortest move that refines $J$ |
 | `BROYDEN_MAX_CHANGE` | 0.3 | largest relative change of $J$ per touch |
 

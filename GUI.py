@@ -304,8 +304,8 @@ class App:
         if kind == "home":
             self.link_home(msg)
             return
-        if kind in ("dock_pickup", "dock_park", "dock_home"):
-            self.link_dock(kind)
+        if kind in ("dock_pickup", "dock_park", "dock_home", "dock_home_xy"):
+            self.link_dock(kind, msg)
             return
         if kind == "request_position":
             from pathprogrammer.calibration import POINTS
@@ -397,9 +397,10 @@ class App:
                 gantry_lock.release()      # held since _wait_for_printer
         threading.Thread(target=work, daemon=True).start()
 
-    DOCK_LABELS = {"dock_pickup": "sensor pickup", "dock_park": "park head", "dock_home": "home all"}
+    DOCK_LABELS = {"dock_pickup": "sensor pickup", "dock_park": "park head", "dock_home": "home all",
+                   "dock_home_xy": "home x/y"}
 
-    def link_dock(self, kind):
+    def link_dock(self, kind, msg=None):
         """Pick up sensor head (dock_pickup) / park the head right of the holder before a print
         (dock_park); the route is planned in dock.py. No homing: the head is still homed from the
         print (or from this session). Answered with goto_done (label DOCK_LABELS[kind])."""
@@ -422,7 +423,13 @@ class App:
             try:
                 try:
                     here = read_position()
-                    if kind == "dock_home":
+                    if kind == "dock_home_xy":
+                        # also with the sensor on: bed down, head right of the holder, then G28 X Y
+                        dock.run(dock.rehome_plan(dock_cfg, here, park=bool((msg or {}).get("park", True))),
+                                 move)
+                        home_xy(sensor_ok=True)        # Z is kept (its motors stay on)
+                        text = "X and Y homed again."
+                    elif kind == "dock_home":
                         # the sensor is in its holder (home() refuses otherwise) and the head right
                         # of it: the path programmer parked it there or the user confirmed it
                         home()                         # G28: Y towards the door, X, then Z

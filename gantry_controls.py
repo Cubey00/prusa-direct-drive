@@ -434,13 +434,16 @@ def _refuse_homing_with_sensor():
 XY_HOLD_S = 1800   # idle seconds before the printer releases X/Y (firmware default 120)
 
 
-def home_xy(*, cancel=None):
+def home_xy(*, cancel=None, sensor_ok=False):
     """Home X and Y only (G28 X Y): the head may have been moved by hand while X/Y were released
     (the firmware releases them after 2 min idle and then forgets where they are). Z is not homed:
     its motors stay on, so it keeps its position, and Z homing probes the bed with the nozzle,
     which the mounted sensor would hit. Lower the bed first. Afterwards X/Y stay powered for
-    XY_HOLD_S of idle, long enough to fine-tune a calibration point."""
-    _refuse_homing_with_sensor()
+    XY_HOLD_S of idle, long enough to fine-tune a calibration point.
+    sensor_ok: the sensor may be on the head (the 'Home X/Y' after a pickup, dock.rehome_plan: bed
+    down and the head right of the holder first); every other caller is refused while it is."""
+    if not sensor_ok:
+        _refuse_homing_with_sensor()
     _homing.set()
     try:
         with _lock, activity("homing X and Y (G28 X Y)"):

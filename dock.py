@@ -107,6 +107,16 @@ def park_plan(dock, here):
     return plan
 
 
+def rehome_plan(dock, here, park=True):
+    """Before G28 X Y with the sensor ON the head (after the pickup the head is often a bit off):
+    the bed down to at least the pickup height (the sensor clear of the plate and the cones), then
+    (park, when the head position is known) the head right of the holder as in park_plan: back
+    first if in front, X along the door, then Y. The firmware's G28 then homes Y towards the door
+    at that X, clear of the holder, and then X."""
+    plan = [Move(z=max(here[2], dock.pickup[2]), why="bed down: the sensor clear of the plate")]
+    return plan + (park_plan(dock, here) if park else [])
+
+
 def run(plan, move, wait=time.sleep):
     """Execute a plan: move(x=, y=, z=, speed=) for each Move (None = that axis stays)."""
     for step in plan:

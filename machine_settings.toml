@@ -91,7 +91,7 @@ mount = "side mount"               # which bracket is fitted (side mount / fan m
 offset_x = 0.0
 offset_y = -40.0
 # Lower (shorter) sensor head since 2026-12-02: it touches a cone tip (5 mm) at head Z 50.
-offset_z = -45.0
+offset_z = -47.72
 measured = false
 hover_clearance = 10.0             # mm the sensor stays above the plate (cones, parts) when it travels
 # Size of the sensor housing, for clearance checks between neighbouring parts. TODO measure.
@@ -107,7 +107,7 @@ polymer_protrusion = 5.0           # how far the polymer sticks out below the ho
 # (parallel to the door) to pickup X; forward to the pickup Y, the last slow_mm at slow_speed; the
 # magnet clicks the sensor on; settle_s still; straight back to lineup_y; on to the first part.
 # The sensor goes back into the holder by hand (the magnets don't let go by themselves).
-pickup = [70.0, -17.5, 112.0]      # head X, Y, Z where the magnet clicks the sensor on (Y 0.5 mm short of the screen value -18)
+pickup = [0.000, -17.500, 112.000]      # head X, Y, Z where the magnet clicks the sensor on (Y 0.5 mm short of the screen value -18)
 lineup_y = 42.0                    # head Y behind the holder where it may move along X (the old front stop)
 slow_mm = 5.0                      # last part of the approach, slower
 fast_speed = 50.0                  # mm/s

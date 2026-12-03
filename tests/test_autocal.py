@@ -472,3 +472,51 @@ def test_a_photo_far_from_the_expected_cone_is_touched_again_not_followed(sim, q
     for label, x, y, *_ in w.server.gotos:
         cone = label.split()[-1]
         assert np.hypot(x - truth[cone][0], y - truth[cone][1]) < auto_mod.SEARCH_MM + 1
+
+
+def test_a_saved_cone_is_shifted_by_what_the_first_cone_showed(sim, qtbot):
+    """2026-12-03: the plate lay 3 mm off; cone 1 was found there, but cone 2 was first touched at its
+    saved position, 4 mm off centre. Now cone 2 starts at its saved position plus that shift."""
+    w, truth, fids = sim
+    machine_settings.save_values("camera", {"px_per_mm_head": J_TRUE.tolist()})
+    for p in ("F1", "F2"):
+        truth[p] = (fids[p]["x"] + 0.2, fids[p]["y"] + 40 + 0.1)
+    machine_settings.save_values("calibration", {
+        f"cone_{p}": [truth[p][0] - 3.0, truth[p][1] - 3.0, 85.0] for p in ("F1", "F2")})
+    run(w, qtbot)
+    assert "successful" in w.left.auto_status.text(), w.left.auto_status.text()
+    first_f2 = next(g for g in w.server.gotos if g[0].endswith("F2"))
+    assert np.hypot(first_f2[1] - truth["F2"][0], first_f2[2] - truth["F2"][1]) < 0.6
+    log = json.loads((w.autocal.folder / "autocal.json").read_text())
+    assert log["shift_applied_mm"]["F2"] == pytest.approx([3.0, 3.0], abs=0.6)
+
+
+def test_an_imprint_that_does_not_move_with_the_head_is_not_followed(sim, qtbot):
+    """2026-12-03: cone 2's second photo showed no imprint, and a light change at the window edge (at
+    the same pixel as the first imprint) was followed 3 mm further away from the cone."""
+    w, truth, fids = sim
+    machine_settings.save_values("camera", {"px_per_mm_head": J_TRUE.tolist()})
+    truth["F1"] = (fids["F1"]["x"] + 2.5, fids["F1"]["y"] + 40 + 1.5)
+    truth["F2"] = (fids["F2"]["x"] + 2.5, fids["F2"]["y"] + 40 + 1.5)
+    grab = w.photo.grab
+    state = {"afters": 0, "first_head": None}
+
+    def stuck(tag):
+        if tag[1] == "after":
+            state["afters"] += 1
+            if state["afters"] == 1:
+                state["first_head"] = w.server.head
+            elif state["afters"] == 2:            # the same picture as the first touch
+                head, w.server.head = w.server.head, state["first_head"]
+                try:
+                    return grab(tag)
+                finally:
+                    w.server.head = head
+        return grab(tag)
+    w.photo.grab = stuck
+    run(w, qtbot)
+    assert "successful" in w.left.auto_status.text(), w.left.auto_status.text()
+    log = json.loads((w.autocal.folder / "autocal.json").read_text())
+    assert log["touches"][1].get("rejected") == "the imprint did not move with the head"
+    s = machine_settings.load()
+    assert s.calibration.cone_position("F1")[:2] == pytest.approx(truth["F1"], abs=0.1)

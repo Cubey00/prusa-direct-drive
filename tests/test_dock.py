@@ -72,3 +72,25 @@ def test_end_gcode_keeps_xy_powered():
     new, notes = adapt_end(end)
     assert "M84 X Y E" not in new and "M84 E" in new and "M84 S3600" in new and notes
     assert adapt_end("G1 X1")[0] == "G1 X1"
+
+
+def test_rehome_after_pickup_lowers_the_bed_and_parks_right_of_the_holder_first():
+    px, py, pz = D.pickup
+    plan = dock.rehome_plan(D, (px, D.lineup_y, 60.0))      # just after a pickup, bed higher than pickup Z
+    m = moves(plan)
+    assert m[0].z == pz and m[0].x is None and m[0].y is None   # bed down first, nothing else
+    assert m[1].x == D.park[0] and m[1].y is None             # then along the door, right of the holder
+    assert m[2].y == max(D.park[1], D.lineup_y)
+    assert moves(dock.rehome_plan(D, (px, D.lineup_y, 150.0)))[0].z == 150.0   # never raises the bed
+    assert len(moves(dock.rehome_plan(D, (px, D.lineup_y, 60.0), park=False))) == 1
+
+
+def test_only_the_explicit_rehome_may_home_xy_with_the_sensor_on(monkeypatch):
+    sent = []
+    monkeypatch.setattr(gc, "send_gcode", lambda cmd, *a, **k: sent.append(cmd))
+    dock.set_sensor_on_head(True, "test")
+    with pytest.raises(gc.PrinterError, match="homing is refused"):
+        gc.home_xy()
+    gc.home_xy(sensor_ok=True)
+    assert sent[0] == "G28 X Y"
+    dock.set_sensor_on_head(False)

@@ -28,6 +28,10 @@ Message contract (dicts, all with "v": 1):
         home all axes (G28) with the sensor in its holder (refused while it is on the head); the
         sender has parked the head right of the holder or the user confirmed it is there.
         Answered with "goto_done", label "home all"
+    {"v": 1, "type": "dock_home_xy", "park": bool}
+        G28 X Y also with the sensor on the head: bed down to the pickup height, (park) the head
+        right of the holder first (dock.rehome_plan), then G28 X Y. Answered with "goto_done",
+        label "home x/y"
     {"v": 1, "type": "jog", "dx": float, "dy": float, "dz": float, "feed": float}
         small relative move (mm, feed in mm/min) for fine-tuning onto a cone
     {"v": 1, "type": "request_position", "point": "F1" | "F2" | "F3"}
@@ -66,10 +70,13 @@ def home_msg(z, label="home"):
     return {"v": VERSION, "type": "home", "z": float(z), "label": str(label)}
 
 
-def dock_msg(kind):
-    if kind not in ("dock_pickup", "dock_park", "dock_home"):
+def dock_msg(kind, park=True):
+    if kind not in ("dock_pickup", "dock_park", "dock_home", "dock_home_xy"):
         raise ValueError(kind)
-    return {"v": VERSION, "type": kind}
+    msg = {"v": VERSION, "type": kind}
+    if kind == "dock_home_xy":
+        msg["park"] = bool(park)
+    return msg
 
 
 def jog_msg(dx, dy, dz, feed):
@@ -177,6 +184,9 @@ class CalibratorServer:
 
     def dock_home(self):
         return self.send(dock_msg("dock_home"))
+
+    def dock_home_xy(self, park=True):
+        return self.send(dock_msg("dock_home_xy", park))
 
     def jog(self, dx, dy, dz, feed):
         return self.send(jog_msg(dx, dy, dz, feed))

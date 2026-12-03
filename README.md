@@ -222,10 +222,16 @@ head drives:
 2. along X, **parallel to the door**, behind the holder (`lineup_y`), until it is in line with
    the holder (never sideways into it);
 3. straight forward to the sensor, the last 5 mm a little slower; the magnet clicks the sensor on;
-4. 1 s still, then straight back out, and on to the first printed part (when a plate is open).
+4. 1 s still, then straight back out;
+5. **X and Y are homed again** (the pickup often shifts the head a little): the bed stays low, the
+   head first drives right of the holder (`[dock] park`, along the door first), then the printer
+   homes Y (towards the door) and X. Z is not homed;
+6. on to the first printed part (when a plate is open).
 
-The head is never homed while the sensor is on it (the app refuses G28, also via HOME AXES): it
-still knows its position from the print. If the app did not see the print finish within the last
+**Home X/Y** in the Calibration box does step 5 on its own, with or without the sensor on (it asks
+first; when the app does not know where the head is, make sure it is right of the holder). Apart
+from that the head is never homed with the sensor on (G28 and HOME AXES are refused): Z homing
+probes with the nozzle, and the sensor below it would hit the bed. If the app did not see the print finish within the last
 hour, it asks first whether nobody moved the head. The sensor goes back into the holder **by
 hand**; the next print question (or HOME AXES) asks you to confirm that. Values: `[dock]` in
 `machine_settings.toml`.
@@ -240,12 +246,9 @@ right, widen that range in `machine_settings.toml` first.
 
 **Print and measure** (Printer box, next to Print this plate) does four buttons in a row by
 itself: **Print this plate**, then, as soon as that print is finished, **Pick up sensor head**
-(no homing), **Calibrate** (all three cones of this print), and then **Do whole measuring
-procedure** with the settings in the Measure box (max force, down per step, steps; or the Tactile
-MNIST protocol). It does not home again after the pickup: the printer always homes Y towards the
-door first, which would drive the sensor into the front. It needs no homing either: the head is
-still homed from the print, and the calibration measures the cones in the head's coordinates of
-that moment, so a small shift from the pickup is calibrated away. When it is done, or when a step
+(with homing X/Y again, right of the holder), **Calibrate** (all three cones of this print), and
+then **Do whole measuring procedure** with the settings in the Measure box (max force, down per
+step, steps; or the Tactile MNIST protocol). When it is done, or when a step
 fails, your phone gets a notification. Before printing it checks that the measuring can work:
 the plate to be printed is the open plate, the camera is connected, the cones are calibrated and
 at least one part is in reach; otherwise nothing is printed. While it runs the button reads

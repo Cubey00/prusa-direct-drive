@@ -46,6 +46,13 @@ def seq(run, plate, monkeypatch):
     return w
 
 
+def rehome(w, qtbot):
+    """After the pickup X/Y are homed again (safely), then it goes on."""
+    wait(qtbot, lambda: w.server.rehomes)
+    assert w.server.rehomes[-1] is True                     # position known: head right of the holder first
+    msg(w, "goto_done", label="home x/y", ok=True, message="X and Y homed again.")
+
+
 def printer_says(w, state, finished=False, progress=None):
     if finished:
         w.printer.finished_at = time.time() + 1
@@ -64,6 +71,7 @@ def test_prints_picks_up_measures_everything_and_notifies(seq, qtbot):
     wait(qtbot, lambda: w.server.pickups)                       # the sensor pickup, without questions
     assert not w.server.home_only
     msg(w, "goto_done", label="sensor pickup", ok=True, message="Sensor picked up.")
+    rehome(w, qtbot)
     wait(qtbot, lambda: w._cals)                                # then Calibrate on all three cones
     assert w._cals == [True] and w._seq["stage"] == "calibrate" and not w.server.home_only
     w._auto_finished(True)
@@ -119,6 +127,7 @@ def test_a_failed_calibration_ends_it_without_measuring(seq, qtbot):
     printer_says(w, "FINISHED", finished=True)
     wait(qtbot, lambda: w.server.pickups)
     msg(w, "goto_done", label="sensor pickup", ok=True, message="Sensor picked up.")
+    rehome(w, qtbot)
     wait(qtbot, lambda: w._cals)
     w.left.auto_status.setText("Automatic calibration stopped: no cone under the sensor.")
     w._auto_finished(False)
@@ -235,6 +244,7 @@ def test_home_and_measure_homes_picks_up_calibrates_and_measures(seq, qtbot, mon
     msg(w, "goto_done", label="home all", ok=True, message="All axes homed.")
     wait(qtbot, lambda: w.server.pickups)                       # then the pickup, without questions
     msg(w, "goto_done", label="sensor pickup", ok=True, message="Sensor picked up.")
+    rehome(w, qtbot)
     wait(qtbot, lambda: w._cals)
     assert w._seq["stage"] == "calibrate"
     w._auto_finished(True)
@@ -270,3 +280,29 @@ def test_home_and_measure_is_not_started_when_declined(seq, monkeypatch):
     monkeypatch.setattr(main_window.QMessageBox, "question", lambda *a, **k: main_window.QMessageBox.No)
     w.home_and_measure()
     assert w._seq is None and not w.server.homes and dock.sensor_on_head()
+
+
+def test_home_xy_button_asks_and_parks_first_when_the_position_is_known(seq, monkeypatch):
+    import dock
+    w = seq
+    dock.set_sensor_on_head(True, "test")
+    w._needs_home = False
+    asked = []
+    monkeypatch.setattr(main_window.QMessageBox, "question",
+                        lambda *a, **k: asked.append(a[2]) or main_window.QMessageBox.Yes)
+    w.left.home_xy_btn.click()
+    assert "right of the sensor holder" in asked[0] and "sensor is on the head" in asked[0]
+    assert w.server.rehomes == [True] and not w.left.home_xy_btn.isEnabled()
+    msg(w, "goto_done", label="home x/y", ok=True, message="X and Y homed again.")
+    assert w.left.home_xy_btn.isEnabled() and "homed again" in w.measure.status.text()
+    dock.set_sensor_on_head(False)
+
+
+def test_home_xy_button_without_a_known_position_does_not_park(seq, monkeypatch):
+    w = seq
+    w._needs_home = True
+    asked = []
+    monkeypatch.setattr(main_window.QMessageBox, "question",
+                        lambda *a, **k: asked.append(a[2]) or main_window.QMessageBox.Yes)
+    w.left.home_xy_btn.click()
+    assert "does not know where the head is" in asked[0] and w.server.rehomes == [False]

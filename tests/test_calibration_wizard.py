@@ -16,6 +16,7 @@ class FakeServer:
     def __init__(self):
         self.gotos, self.homes, self.finals, self.jogs, self.requests = [], [], [], [], []
         self.home_only = []
+        self.rehomes = []                   # dock_home_xy: G28 X Y (also with the sensor on)
 
     def quit_calibrator(self):
         pass
@@ -31,6 +32,10 @@ class FakeServer:
 
     def home(self, z, label="home"):
         self.home_only.append((label, round(z, 3)))
+        return True
+
+    def dock_home_xy(self, park=True):
+        self.rehomes.append(park)
         return True
 
     def jog(self, dx, dy, dz, feed):
