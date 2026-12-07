@@ -24,7 +24,7 @@ PREVIEW_WIDTH = 960         # px of the copy sent to on_frame
 # during the flush, one more if the sensor overlaps exposure and readout). Not hardware-verified.
 FRESH_DISCARD = 2
 CAMERA_INFO_KEYS = ("device_timestamp", "device_timestamp_unit", "device_clock_domain",
-                    "device_timestamp_frequency_hz", "device_frame_id")
+                    "device_timestamp_frequency_hz", "device_frame_id", "gain", "gain_unit")
 MAX_CAPTURE_INFO = 200      # capture_info entries kept for photos nobody asked about
 DISABLE_ENV = "PRINTERPROJECT_NO_CAMERA"   # set (e.g. by the tests): never open a camera
 

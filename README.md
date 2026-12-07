@@ -47,6 +47,9 @@ troubleshooting. Deeper background is in the [`docs/`](docs) folder (linked wher
 Do this once per laptop. The full step-by-step version with screenshots-in-words is in
 [How to start.md](How%20to%20start.md).
 
+On a Mac, use the [macOS install and camera guide](docs/macos-setup.md) and the
+[macOS direct Ethernet setup](docs/connecting-the-printer.md#macos).
+
 1. **Python 3.12 (64-bit)** from [python.org](https://www.python.org/downloads/). Tick
    **"Add python.exe to PATH"** in the installer.
 2. **Git** from [git-scm.com](https://git-scm.com/download/win), then get the code:
