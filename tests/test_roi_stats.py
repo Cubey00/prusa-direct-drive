@@ -144,16 +144,17 @@ def test_panel_shows_only_the_circle_and_the_range(qtbot, tmp_path, live):
 
 
 # ---------------- LED colour suggestion ----------------
-# camera channel response per LED channel (counts per LED value x brightness %): mostly diagonal, a
-# little overlap of the colour filters, like a real Bayer sensor
+# camera channel response per LED channel (counts per LED value x brightness % x ms of exposure): mostly
+# diagonal, a little overlap of the colour filters, like a real Bayer sensor
 RESPONSE = np.array([[0.060, 0.010, 0.002],
                      [0.012, 0.090, 0.015],
                      [0.003, 0.012, 0.030]])
+EXPOSURES = (0.05, 2000.0)
 
 
-def simulated_stats(color, brightness, response=RESPONSE):
+def simulated_stats(color, brightness, exposure_ms=1.0, response=RESPONSE):
     """Stats of a flat-lit circle: the brightest part of each channel from the linear response."""
-    level = response @ (np.array(color, float) * brightness)
+    level = response @ (np.array(color, float) * brightness) * exposure_ms
     f = np.zeros((100, 100, 3), np.uint8)
     for i in range(3):
         f[..., i] = np.tile(np.linspace(0.3, 1.0, 100) * min(level[i], 255), (100, 1)).astype(np.uint8)
@@ -162,30 +163,68 @@ def simulated_stats(color, brightness, response=RESPONSE):
     return roi_stats.dynamic_range(f, Roi(radius=0.5))
 
 
-def test_suggestion_balances_all_channels_in_a_few_steps():
-    color, brightness = (255, 255, 255), 10        # white: G saturates, B dim
-    for _ in range(6):
-        sug = roi_stats.suggest_lighting(simulated_stats(color, brightness), color, brightness, limit=100)
-        if sug.balanced:
-            break
-        color, brightness = sug.color, sug.brightness
+def balance(color, brightness, exposure, limit=100, exposures=EXPOSURES, steps=6):
+    for _ in range(steps):
+        sug = roi_stats.suggest_lighting(simulated_stats(color, brightness, exposure), color, brightness,
+                                         exposure, limit, exposures)
+        if sug.balanced or sug.stuck:
+            return sug, color, brightness, exposure
+        color, brightness, exposure = sug.color, sug.brightness, sug.exposure_ms
+    return sug, color, brightness, exposure
+
+
+def test_suggestion_drives_the_ring_fully_and_shortens_the_exposure():
+    """White at 10 % for 10 ms: G saturates, B dim. Balanced: the ring at its limit with the strongest
+    colour at 255, and a much shorter exposure that gives the same level."""
+    sug, color, brightness, exposure = balance((255, 255, 255), 10, 10.0, limit=75)
     assert sug.balanced
-    highs = [s["high"] / 255 for s in simulated_stats(color, brightness).values()]
+    highs = [s["high"] / 255 for s in simulated_stats(color, brightness, exposure).values()]
     assert all(0.75 <= h <= 0.92 for h in highs)
-    assert max(color) >= 200                       # lowest brightness that does it: fine colour steps
+    assert brightness == 75 and max(color) >= roi_stats.FULL_VALUE
+    assert exposure < 10.0 / 4
 
 
-def test_suggestion_asks_for_more_exposure_at_the_ring_limit():
-    sug = roi_stats.suggest_lighting(simulated_stats((255, 255, 255), 5), (255, 255, 255), 5, limit=10)
-    assert sug.brightness == 10 and sug.exposure_factor > 1.05 and "exposure" in sug.note
+def test_suggestion_lengthens_the_exposure_when_too_dark():
+    sug = roi_stats.suggest_lighting(simulated_stats((255, 255, 255), 5, 0.1), (255, 255, 255), 5, 0.1,
+                                     limit=10, exposure_range=EXPOSURES)
+    assert sug.brightness == 10 and sug.exposure_ms > 0.1 and not sug.balanced
+
+
+def test_in_band_but_dim_ring_still_moves_to_full_drive():
+    """Well filled with a dim ring and a long exposure: not balanced yet, the light goes into the
+    ring and the exposure gets shorter."""
+    color, brightness, exposure = (100, 60, 255), 20, 2.0
+    level = RESPONSE @ (np.array(color, float) * brightness) * exposure
+    exposure *= 0.85 * 255 / level.max()             # brightest channel at ~85 %
+    sug = roi_stats.suggest_lighting(simulated_stats(color, brightness, exposure), color, brightness,
+                                     exposure, 75, EXPOSURES)
+    assert not sug.balanced and sug.brightness == 75 and max(sug.color) == 255
+    assert sug.exposure_ms < exposure
+
+
+def test_shortest_exposure_lowers_the_brightness():
+    """So much light that even the camera's shortest exposure is too long: only then the ring dims."""
+    sug, color, brightness, exposure = balance((255, 255, 255), 75, 1.0, limit=75, exposures=(0.5, 2000.0))
+    assert sug.balanced and exposure == 0.5 and brightness < 75
+    highs = [s["high"] / 255 for s in simulated_stats(color, brightness, exposure).values()]
+    assert all(0.75 <= h <= 0.92 for h in highs)
+
+
+def test_longest_exposure_says_raise_the_gain_and_stops():
+    sug = roi_stats.suggest_lighting(simulated_stats((255, 255, 255), 75, 1.0, RESPONSE / 1000),
+                                     (255, 255, 255), 75, 1.0, 75, (0.05, 2.0))
+    assert sug.exposure_ms == 2.0 and "gain" in sug.note
+    stuck = roi_stats.suggest_lighting(simulated_stats(sug.color, 75, 2.0, RESPONSE / 1000),
+                                       sug.color, 75, 2.0, 75, (0.05, 2.0))
+    assert stuck.stuck and not stuck.balanced     # nothing left to change: the balance loop stops
 
 
 def test_no_suggestion_without_colour_or_light():
     gray = roi_stats.dynamic_range(np.full((50, 50), 100, np.uint8), Roi())
-    assert roi_stats.suggest_lighting(gray, (255, 255, 255), 10) is None
+    assert roi_stats.suggest_lighting(gray, (255, 255, 255), 10, 1.0) is None
     stats = simulated_stats((255, 255, 255), 10)
-    assert roi_stats.suggest_lighting(stats, (255, 255, 255), 0) is None
-    sug = roi_stats.suggest_lighting(simulated_stats((255, 0, 255), 10), (255, 0, 255), 10)
+    assert roi_stats.suggest_lighting(stats, (255, 255, 255), 0, 1.0) is None
+    sug = roi_stats.suggest_lighting(simulated_stats((255, 0, 255), 10), (255, 0, 255), 10, 1.0)
     assert sug.color[1] > 0 and "G LED was off" in sug.note
 
 
@@ -194,7 +233,8 @@ def test_panel_suggests_and_applies_after_new_frames(qtbot, tmp_path):
     panel = PhotoPanel(settings)                    # no camera: stats are fed by hand
     qtbot.addWidget(panel)
     try:
-        stats = simulated_stats((255, 255, 255), 10)
+        panel.exposure.setValue(10.0)
+        stats = simulated_stats((255, 255, 255), 10, 10.0)
         panel._on_stats(stats)
         assert panel.suggestion is None and not panel.suggest_btn.isEnabled()
         panel.lighting._limit, panel.lighting._applied = 50, ("#FFFFFF", 10)   # ring applied white 10 %
@@ -206,7 +246,8 @@ def test_panel_suggests_and_applies_after_new_frames(qtbot, tmp_path):
         assert sug is not None and panel.suggest_btn.isEnabled() and sug.hex in panel.suggest_label.text()
         assert panel.apply_suggestion()
         assert panel.lighting.color.name().upper() == sug.hex
-        assert panel.lighting.brightness.value() == sug.brightness and panel.lighting.applying
+        assert panel.lighting.brightness.value() == sug.brightness == 50 and panel.lighting.applying
+        assert panel.exposure.value() == pytest.approx(sug.exposure_ms, abs=0.001) and sug.exposure_ms < 10.0
         assert not panel.suggest_btn.isEnabled()
         panel.set_run_locked(True, "run")
         panel.suggestion = sug
@@ -222,12 +263,13 @@ def test_balance_repeats_until_balanced(qtbot, tmp_path):
     qtbot.addWidget(panel)
     ring = panel.lighting
     try:
-        ring._limit, ring._applied = 100, ("#FFFFFF", 10)
+        ring._limit, ring._applied = 75, ("#FFFFFF", 10)
+        panel.exposure.setValue(10.0)
 
         def frame():
             ring._apply_finished("") if ring.applying else None      # the ring confirms at once
             c, b = ring.applied_setting()
-            panel._on_stats(simulated_stats(c, b))
+            panel._on_stats(simulated_stats(c, b, panel.exposure.value()))
 
         for _ in range(photo_panel.SUGGEST_SETTLE_FRAMES + 1):
             frame()
@@ -238,9 +280,12 @@ def test_balance_repeats_until_balanced(qtbot, tmp_path):
                 break
         assert "balanced" in panel.suggest_label.text() and panel.suggest_btn.text() == "Balance LED ring"
         c, b = ring.applied_setting()
-        assert all(0.75 <= s["high"] / 255 <= 0.92 for s in simulated_stats(c, b).values())
+        e = panel.exposure.value()
+        assert all(0.75 <= s["high"] / 255 <= 0.92 for s in simulated_stats(c, b, e).values())
+        assert b == 75 and max(c) >= roi_stats.FULL_VALUE and e < 10.0     # full ring, short exposure
 
-        ring._applied = ("#FFFFFF", 10)                 # pressing again while balancing stops it
+        ring._applied = ("#FFFFFF", 10)
+        panel.exposure.setValue(10.0)                 # pressing again while balancing stops it
         for _ in range(photo_panel.SUGGEST_SETTLE_FRAMES + 1):
             frame()
         assert panel.balance_lighting()

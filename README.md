@@ -599,16 +599,43 @@ preview. A warning in amber says *saturated: less light or a shorter exposure* w
 of a channel is clipped, or *image is dark* when no channel reaches 40 % of full scale. Aim for a high
 share with nothing clipped by changing the LED ring, the exposure or the gain.
 
-With the LED ring connected and a setting applied, the line under the ring suggests the colour and
-brightness that fill every channel to about 85 % of full scale (e.g. *Suggested LED ring: #7E29FB at
-26%*). It is computed from the live image with the ring's applied setting: the ring is linear, so each
-LED colour is scaled by how far its camera channel is from the target, then the brightest LED colour is
-put near 255 and the rest goes into the brightness (the lowest brightness that does it, for fine colour
-steps). At the ring's brightness limit it also lengthens the exposure. **Balance LED ring** applies the
-suggestion, waits for three new images and repeats (at most 6 times) until every channel lies between
-75 % and 92 % with nothing clipped: the camera's colour filters overlap (green also sees the red and blue
-LEDs), so one step is not enough. Press it again (**Stop balancing**) to stop. Not during a measuring
-run; ambient light that does not come from the ring makes it take a step more.
+With the LED ring connected and a setting applied, the line under the ring suggests the colour,
+brightness and exposure time that fill every channel to about 85 % of full scale (e.g. *Suggested LED
+ring: #7E29FB at 75%, exposure 0.316 ms*). It is computed from the live image with the ring's applied
+setting and the current exposure. The camera signal is linear in LED value × brightness × exposure, so
+the two jobs are split:
+
+- the **colour** (the R:G:B ratio) balances the camera channels against each other: each LED colour is
+  scaled by how far its camera channel is from the target;
+- the ring is **fully driven**: brightness at the ring's limit (the Trinkey reports it, 75 % for the
+  eight-LED ring) with the strongest LED colour at 255;
+- the **exposure time** sets the level: shorter when the image is too bright, longer when it is dark.
+
+The most light in the shortest exposure gives the same signal and noise as a dim ring with a long
+exposure, with less blur while the gel moves and less share of the room light. Only when even the
+camera's shortest exposure (0.05 ms in the panel) is too bright does the brightness come down; when even
+the longest (2000 ms) is too dark, it says *raise the gain* (the gain is never changed by it; keep it at
+1 for the least noise). A channel that clips is turned down to 0.6× and measured again (0.25× when every
+channel clips: the level is unknown). **Balance LED ring** applies the suggestion (colour, brightness and
+exposure), waits for three new images and repeats (at most 6 times) until every channel lies between
+75 % and 92 % with nothing clipped and the ring is fully driven: the camera's colour filters overlap
+(green also sees the red and blue LEDs), so one step is not enough. Press it again (**Stop balancing**)
+to stop. When the suggestion is the setting already applied (the exposure at the end of its range) it
+stops with *can't get closer*. Not during a measuring run; ambient light that does not come from the
+ring makes it take a step more.
+
+**Warming up.** A fully driven NeoPixel ring gets warm. LED output drops as the LEDs warm up, and not
+equally for red, green and blue, so the brightness and the colour balance drift for a while after the
+ring is switched on or turned up (and the gel under it may warm a little too). Let the ring run at its
+setting for some minutes before balancing, and balance again before a long run if the dynamic range
+line has moved. The exposure, gain and LED setting stay fixed during a run (in its
+`run_manifest.json`), so a drift during the run shows in the images, not in the settings.
+
+**Very short exposures.** The NeoPixels dim by switching on and off quickly (PWM, a few hundred Hz to
+about 1 kHz). Every LED value below 255 at 100 % brightness (and every value when the ring's limit is
+below 100 %) flickers. With an exposure much shorter than one PWM period (about 1–2.5 ms) a frame can
+catch more or less of an on-pulse, so the brightness can change a little from frame to frame. If the
+dynamic range line jumps between frames at a short exposure, check a few photos for it.
 After a first touch in Measure, a photo is named with object, indentation and force and logged in
 `measurements.csv`. The force is only written when it is current: the newest force streamed by the
 calibrator, or (when the calibrator never streamed one) the force of the last touch or step, each at

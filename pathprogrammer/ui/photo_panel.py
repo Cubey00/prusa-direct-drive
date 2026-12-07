@@ -126,12 +126,13 @@ class PhotoPanel(QGroupBox):
         self.suggest_label.setWordWrap(True)
         self.suggest_label.setStyleSheet("color: #64748b; font-weight: normal;")
         self.suggest_label.setToolTip(
-            "The LED ring colour and brightness that fill every colour channel inside the sensor circle "
-            f"to about {roi_stats.TARGET:.0%} of full scale, computed from the live image with the ring's "
-            "applied setting. The camera's colour filters overlap a little: apply, then use it again.")
+            "The LED ring colour (at the ring's brightness limit) and the exposure time that fill every "
+            f"colour channel inside the sensor circle to about {roi_stats.TARGET:.0%} of full scale, computed "
+            "from the live image with the ring's applied setting. The colour balances the channels, the "
+            "exposure sets the level. The camera's colour filters overlap a little: apply, then use it again.")
         self.suggest_btn = QPushButton("Balance LED ring")
         self.suggest_btn.setToolTip(
-            "Apply the suggested colour and brightness, wait for new images and repeat until every "
+            "Apply the suggested colour, brightness and exposure, wait for new images and repeat until every "
             f"channel is well filled (at most {BALANCE_MAX_STEPS} times; the colour filters overlap, so one "
             "step is not enough). Press again to stop.")
         self.suggest_btn.setEnabled(False)
@@ -152,7 +153,7 @@ class PhotoPanel(QGroupBox):
         self.saved_label.setTextInteractionFlags(Qt.TextSelectableByMouse)
         self.exposure = QDoubleSpinBox()
         self.exposure.setRange(*EXPOSURE_MS_RANGE)
-        self.exposure.setDecimals(2)
+        self.exposure.setDecimals(3)          # short exposures with the ring fully driven
         self.exposure.setSuffix(" ms")
         self.exposure.setToolTip("Exposure time of the camera: how long the sensor collects light per image. "
                                  "Longer = brighter image. The LED lighting is separate from this.")
@@ -406,16 +407,22 @@ class PhotoPanel(QGroupBox):
         elif not applied[1]:
             text = "LED suggestion: the ring is off; Apply a colour first"
         else:
-            sug = roi_stats.suggest_lighting(stats, applied[0], applied[1], self.lighting.limit or 100)
+            sug = roi_stats.suggest_lighting(stats, applied[0], applied[1], self.exposure.value(),
+                                             self.lighting.limit or 100, EXPOSURE_MS_RANGE)
             if sug is None:
                 text = ""
             elif sug.balanced:
                 text = f"LED ring is balanced: {sug.note}"
                 if self._balance_steps:
                     self._stop_balance()
+            elif sug.stuck:
+                text = f"LED ring and exposure can't get closer: {sug.note}"
+                if self._balance_steps:
+                    self._stop_balance()
             else:
                 self.suggestion = sug
-                text = f"Suggested LED ring: {sug.hex} at {sug.brightness}%" + (f" ({sug.note})" if sug.note else "")
+                text = (f"Suggested LED ring: {sug.hex} at {sug.brightness}%, exposure {sug.exposure_ms:.3f} ms"
+                        + (f" ({sug.note})" if sug.note else ""))
         if self._balance_steps and self.suggestion is not None:
             if self._balance_steps > BALANCE_MAX_STEPS:
                 self._stop_balance()
@@ -456,11 +463,11 @@ class PhotoPanel(QGroupBox):
             return False
         if not self.lighting.use_setting(sug.hex, sug.brightness):
             return False
-        if sug.exposure_factor > 1.05:
-            self.exposure.setValue(min(EXPOSURE_MS_RANGE[1], self.exposure.value() * sug.exposure_factor))
+        self.exposure.setValue(sug.exposure_ms)        # clamped to EXPOSURE_MS_RANGE by the spin box
         self.suggestion = None
         self.suggest_btn.setEnabled(self._balance_steps > 0)
-        self.suggest_label.setText(f"Applied {sug.hex} at {sug.brightness}%: waiting for a new image...")
+        self.suggest_label.setText(f"Applied {sug.hex} at {sug.brightness}%, exposure "
+                                   f"{self.exposure.value():.3f} ms: waiting for a new image...")
         return True
 
     def _on_state(self, connected, message):
