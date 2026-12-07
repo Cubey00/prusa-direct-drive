@@ -78,9 +78,10 @@ def channel_names(frame):
     return ("Gray",) if frame.ndim == 2 or frame.shape[2] == 1 else ("R", "G", "B")[:frame.shape[2]]
 
 
-def dynamic_range(frame, roi=Roi(), bits=None):
+def dynamic_range(frame, roi=Roi(), bits=None, high_pct=HIGH_PCT):
     """Per channel inside the circle: {name: {used_pct, clipped_pct, dark_pct, low, high, mean,
-    full_scale}}. An empty dict when the circle holds no pixels."""
+    full_scale}}; `high` = the `high_pct` percentile ([lighting] high_percentile). An empty dict when
+    the circle holds no pixels."""
     frame = np.asarray(frame)
     h, w = frame.shape[:2]
     step = max(1, int(np.ceil(np.sqrt(h * w / MAX_SAMPLES))))
@@ -99,12 +100,12 @@ def dynamic_range(frame, roi=Roi(), bits=None):
             cum = np.cumsum(counts)
             n = int(cum[-1])
             low = int(np.searchsorted(cum, n * LOW_PCT / 100.0, side="left"))
-            high = int(np.searchsorted(cum, n * HIGH_PCT / 100.0, side="left"))
+            high = int(np.searchsorted(cum, n * high_pct / 100.0, side="left"))
             clipped, dark = int(counts[int(top)]), int(counts[0])
             mean = float(v.mean())
         else:
             n = v.size
-            low, high = (float(p) for p in np.percentile(v, (LOW_PCT, HIGH_PCT)))
+            low, high = (float(p) for p in np.percentile(v, (LOW_PCT, high_pct)))
             clipped, dark = int(np.count_nonzero(v >= top)), int(np.count_nonzero(v <= 0))
             mean = float(v.mean())
         out[name] = {"used_pct": 100.0 * (high - low) / top, "clipped_pct": 100.0 * clipped / n,
@@ -154,55 +155,82 @@ def masked_preview(image, roi=Roi(), crop=True):
 
 
 # ---------------- LED colour suggestion ----------------
-TARGET = 0.85               # the brightest of the circle (HIGH_PCT) per channel, as fraction of full scale
+# The colour (R:G:B ratio) balances the camera channels against each other; the ring runs at its
+# brightness limit with the strongest LED colour at 255; the exposure time sets the level. Most light
+# in the shortest time: less blur while the gel moves and less share of the room light. Only when the
+# camera's shortest exposure is still too bright does the brightness come down.
+# TARGET / BAND / CLIP_PCT are the defaults; the app passes machine_settings' [lighting] values.
+TARGET = 0.85               # the brightest of the circle (high percentile) per channel, fraction of full scale
 BAND = (0.75, 0.92)         # every channel in here and nothing clipped: balanced
 CLIP_PCT = 0.5              # more clipped than this (%): the channel is over, its true level unknown
 CLIP_BACKOFF = 0.6          # ...so it is turned down by this factor and measured again
+ALL_CLIP_BACKOFF = 0.25     # every channel clipped: no level known at all, the exposure drops faster
 START_VALUE = 64            # an LED channel that is off gets this to see what it does
+FULL_VALUE = 250            # the strongest LED colour at least this: the ring counts as fully driven
+SAME_EXPOSURE = 0.02        # exposures this close (relative) count as the same
 
 
 @dataclass(frozen=True)
 class Suggestion:
     color: tuple             # (r, g, b) 0..255 for the LED ring
     brightness: int          # % (within the ring's limit)
-    exposure_factor: float   # > 1: even the full ring is too dark, the exposure must grow by this much
+    exposure_ms: float       # exposure time to set with it
     balanced: bool           # the current setting already fills every channel: nothing to change
     note: str = ""
+    stuck: bool = False      # not balanced, but this IS the current setting (exposure at its range end)
 
     @property
     def hex(self):
         return "#{:02X}{:02X}{:02X}".format(*self.color)
 
 
-def suggest_lighting(stats, color, brightness, limit=100, target=TARGET):
-    """The LED ring colour and brightness that bring every camera channel's brightest part (HIGH_PCT)
-    in the circle to `target` of full scale, from the stats measured with `color` / `brightness`
-    applied. The ring is linear (the Trinkey scales R, G, B by the brightness), and each camera
-    channel is taken to see mainly its own LED colour: the colour filters overlap a little, so after
-    applying, a second suggestion refines it. None without RGB stats or with the ring off."""
-    if set(stats) != {"R", "G", "B"} or brightness <= 0 or max(color) <= 0:
+def suggest_lighting(stats, color, brightness, exposure_ms, limit=100, exposure_range=(0.0, float("inf")),
+                     target=TARGET, band=BAND, clip_pct=CLIP_PCT):
+    """The LED ring colour and brightness and the exposure time that bring every camera channel's
+    brightest part (the high percentile of `stats`) in the circle to `target` of full scale, from the stats measured with
+    `color` / `brightness` / `exposure_ms`. The camera signal is linear in LED value x brightness x
+    exposure (the Trinkey scales R, G, B by the brightness), and each camera channel is taken to see
+    mainly its own LED colour: the colour filters overlap a little, so after applying, a second
+    suggestion refines it. The ring goes to `limit` with the strongest colour at 255 and the exposure
+    makes up the rest, within `exposure_range` (ms): below its shortest, the brightness comes down;
+    beyond its longest, the image stays dark (raise the gain). Balanced: every channel within `band`
+    with at most `clip_pct` % clipped. None without RGB stats or with the ring off."""
+    if set(stats) != {"R", "G", "B"} or brightness <= 0 or max(color) <= 0 or exposure_ms <= 0:
         return None
-    if all(BAND[0] <= s["high"] / s["full_scale"] <= BAND[1] and s["clipped_pct"] <= CLIP_PCT
-           for s in stats.values()):
-        return Suggestion(tuple(color), int(brightness), 1.0, True, "every channel is well filled")
+    limit = int(limit)
+    in_band = all(band[0] <= s["high"] / s["full_scale"] <= band[1] and s["clipped_pct"] <= clip_pct
+                  for s in stats.values())
+    e_min, e_max = exposure_range
+    full_drive = brightness >= limit and max(color) >= FULL_VALUE
+    if in_band and (full_drive or exposure_ms <= e_min * (1 + SAME_EXPOSURE)):
+        return Suggestion(tuple(color), int(brightness), float(exposure_ms), True, "every channel is well filled")
     drive, notes = [], []
+    all_clipped = all(s["clipped_pct"] > clip_pct for s in stats.values())
     for name, value in zip("RGB", color):
         s = stats[name]
         if value <= 0:
             want = START_VALUE * brightness
             notes.append(f"{name} LED was off")
-        elif s["clipped_pct"] > CLIP_PCT:
-            want = value * brightness * CLIP_BACKOFF
+        elif s["clipped_pct"] > clip_pct:
+            want = value * brightness * (ALL_CLIP_BACKOFF if all_clipped else CLIP_BACKOFF)
             notes.append(f"{name} clipped")
         else:
             want = value * brightness * target * s["full_scale"] / max(s["high"], 1)
-        drive.append(want)                          # LED value x brightness % wanted per channel
-    top = max(drive)
-    new_b = min(int(limit), max(1, int(np.ceil(top / 255.0))))
-    exposure = max(1.0, top / (255.0 * new_b))
-    rgb = tuple(int(min(255, max(0, round(d / new_b / exposure)))) for d in drive)
-    if exposure > 1.05:
-        notes.append(f"the ring is at its {int(limit)} % limit: exposure x{exposure:.1f} for the rest")
-    if notes:
+        drive.append(want * exposure_ms)            # LED value x brightness % x ms wanted per channel
+    light = max(drive)                              # of the strongest LED colour
+    new_e = light / (255.0 * limit)                 # with the ring fully driven
+    new_b = limit
+    if new_e < e_min:                               # the camera can't go that short: dim the ring
+        new_e = e_min
+        new_b = min(limit, max(1, int(np.ceil(light / (255.0 * e_min)))))
+        notes.append(f"shortest exposure {e_min:g} ms: brightness lowered")
+    elif new_e > e_max:
+        new_e = e_max
+        notes.append(f"longest exposure {e_max:g} ms and the ring at its {limit} % limit: still dark, "
+                     "raise the gain")
+    rgb = tuple(int(min(255, max(0, round(d / new_b / new_e)))) for d in drive)
+    stuck = (rgb == tuple(color) and new_b == int(brightness)
+             and abs(new_e - exposure_ms) <= SAME_EXPOSURE * exposure_ms)
+    if notes and not stuck:
         notes.append("apply, then suggest again")
-    return Suggestion(rgb, new_b, exposure, False, "; ".join(notes))
+    return Suggestion(rgb, new_b, float(new_e), False, "; ".join(notes), stuck)

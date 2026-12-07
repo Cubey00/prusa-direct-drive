@@ -488,7 +488,7 @@ existing folder. The folder name is the run id (`run.id` in `run_manifest.json`)
   created that folder itself, local and UTC start), `software`
   (git `commit`, `branch`, `dirty`), `firmware` (`version`), `calibration` (`load_cell`: the whole
   `calibration.json` with its scale and sha256; `machine_settings`: the effective `[calibration]`,
-  `[sensor]`, `[camera]`, `[forces]`, `[work_area]` and `[fiducials]` sections and the file's
+  `[sensor]`, `[camera]`, `[lighting]`, `[forces]`, `[work_area]` and `[fiducials]` sections and the file's
   sha256; `source` of the cone positions; `camera_orientation`), `acquisition` (exposure, gain,
   capture format TIFF or raw FITS, LED ring selected and last applied colour/brightness, photo settle
   time), `sensor` (`material_id`, `specimen_id`, `sensor_id`, `notes` from the Measure box, and the
@@ -599,16 +599,56 @@ preview. A warning in amber says *saturated: less light or a shorter exposure* w
 of a channel is clipped, or *image is dark* when no channel reaches 40 % of full scale. Aim for a high
 share with nothing clipped by changing the LED ring, the exposure or the gain.
 
-With the LED ring connected and a setting applied, the line under the ring suggests the colour and
-brightness that fill every channel to about 85 % of full scale (e.g. *Suggested LED ring: #7E29FB at
-26%*). It is computed from the live image with the ring's applied setting: the ring is linear, so each
-LED colour is scaled by how far its camera channel is from the target, then the brightest LED colour is
-put near 255 and the rest goes into the brightness (the lowest brightness that does it, for fine colour
-steps). At the ring's brightness limit it also lengthens the exposure. **Balance LED ring** applies the
-suggestion, waits for three new images and repeats (at most 6 times) until every channel lies between
-75 % and 92 % with nothing clipped: the camera's colour filters overlap (green also sees the red and blue
-LEDs), so one step is not enough. Press it again (**Stop balancing**) to stop. Not during a measuring
-run; ambient light that does not come from the ring makes it take a step more.
+With the LED ring connected and a setting applied, the line under the ring suggests the colour,
+brightness and exposure time that fill every channel to about 85 % of full scale (e.g. *Suggested LED
+ring: #7E29FB at 75%, exposure 0.316 ms*). It is computed from the live image with the ring's applied
+setting and the current exposure. The camera signal is linear in LED value × brightness × exposure, so
+the two jobs are split:
+
+- the **colour** (the R:G:B ratio) balances the camera channels against each other: each LED colour is
+  scaled by how far its camera channel is from the target;
+- the ring is **fully driven**: brightness at the ring's limit (the Trinkey reports it, 75 % for the
+  eight-LED ring) with the strongest LED colour at 255;
+- the **exposure time** sets the level: shorter when the image is too bright, longer when it is dark.
+
+The most light in the shortest exposure gives the same signal and noise as a dim ring with a long
+exposure, with less blur while the gel moves and less share of the room light. Only when even the
+camera's shortest exposure (0.05 ms in the panel) is too bright does the brightness come down; when even
+the longest (2000 ms) is too dark, it says *raise the gain* (the gain is never changed by it; keep it at
+1 for the least noise). A channel that clips is turned down to 0.6× and measured again (0.25× when every
+channel clips: the level is unknown). **Balance LED ring** applies the suggestion (colour, brightness and
+exposure), waits for three new images and repeats (at most 6 times) until every channel lies between
+75 % and 92 % with nothing clipped and the ring is fully driven: the camera's colour filters overlap
+(green also sees the red and blue LEDs), so one step is not enough. Press it again (**Stop balancing**)
+to stop. When the suggestion is the setting already applied (the exposure at the end of its range) it
+stops with *can't get closer*. Not during a measuring run; ambient light that does not come from the
+ring makes it take a step more.
+
+**Balance settings...** (next to **Balance LED ring**) sets how the balance works. The values are saved
+in `machine_settings.toml` `[lighting]` (shared with the team through git) and every measuring run
+records them in its `run_manifest.json`. **Save** checks them first and writes nothing when they don't
+fit together; **Defaults** fills in the first choices (saved only with **Save**). Not during a run.
+
+| Setting | Default | What it does |
+|---|---|---|
+| Target level | 85 % | Where the balance puts the brightest part of each channel. Lower leaves more headroom, so a press that brightens the image is less likely to saturate. |
+| Accepted from / up to | 75 % / 92 % | A channel within this band counts as balanced. The target must lie inside it. |
+| Brightest percentile | 99.5 | Which percentile of the pixels in the circle counts as "the brightest part". 100 = the single brightest pixel (sensitive to hot pixels and glints). Also used by the dynamic range line. |
+| Clip tolerance | 0.5 % | Share of the circle's pixels allowed at full scale before a channel counts as clipped (and is turned down). 0 = no saturated pixel at all. |
+| Shortest / longest exposure | 0.05 / 2000 ms | The range the balance may use. Below the shortest it dims the ring instead (raise it if short exposures flicker); above the longest it says to raise the gain (lower it to limit blur). |
+
+**Warming up.** A fully driven NeoPixel ring gets warm. LED output drops as the LEDs warm up, and not
+equally for red, green and blue, so the brightness and the colour balance drift for a while after the
+ring is switched on or turned up (and the gel under it may warm a little too). Let the ring run at its
+setting for some minutes before balancing, and balance again before a long run if the dynamic range
+line has moved. The exposure, gain and LED setting stay fixed during a run (in its
+`run_manifest.json`), so a drift during the run shows in the images, not in the settings.
+
+**Very short exposures.** The NeoPixels dim by switching on and off quickly (PWM, a few hundred Hz to
+about 1 kHz). Every LED value below 255 at 100 % brightness (and every value when the ring's limit is
+below 100 %) flickers. With an exposure much shorter than one PWM period (about 1–2.5 ms) a frame can
+catch more or less of an on-pulse, so the brightness can change a little from frame to frame. If the
+dynamic range line jumps between frames at a short exposure, check a few photos for it.
 After a first touch in Measure, a photo is named with object, indentation and force and logged in
 `measurements.csv`. The force is only written when it is current: the newest force streamed by the
 calibrator, or (when the calibrator never streamed one) the force of the last touch or step, each at
@@ -715,6 +755,7 @@ starts; a wrong value gives a clear error with section and key. Change values he
 | `[forces]` | Contact detection, force limits (a touch aborts above 1100 g), force guard (trip 1200 g, 2000 g while the printer homes or picks up the sensor (`guard_homing_trip_g`), drop ≤ 30 mm), `telemetry_max_age_s` (moves stop when the newest load cell sample is older; 0.25 s, not yet measured), `label_force_tolerance_g` / `label_max_force_gap_s` / `label_max_capture_s` (when a photo's force label counts as valid, see 5.4; 5 g, 0.5 s, 3 s, not yet measured). |
 | `[calibration]` | Tolerances and the saved cone positions (`cone_F1..F3`). |
 | `[camera]`, `[focusfield]` | Camera scale and orientation (written by the automatic calibration) and Focus-Field defaults. |
+| `[lighting]` | How **Balance LED ring** fills the camera (set with **Balance settings...**, see 5.5): `target_level` 0.85, `band` [0.75, 0.92], `high_percentile` 99.5, `clip_pct` 0.5 %, `exposure_min_ms` / `exposure_max_ms` 0.05 / 2000. Optional section, first choices, not measured. |
 
 A calibration writes the new cone position and offset into this file. Commit it if your team
 should use it too; a `git pull` can bring in someone else's calibration.

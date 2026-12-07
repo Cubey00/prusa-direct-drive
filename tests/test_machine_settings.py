@@ -71,12 +71,29 @@ def test_missing_key_names_section_and_key(data):
     ("work_area", "usable_x", [0.0, 205.0], "nozzle can reach"),
     ("sensor", "offset_y", -60.0, "sensor can reach"),
     ("work_area", "probe_points", [[189.0]], "list of"),
+    ("lighting", "target_level", 0.95, "band"),
+    ("lighting", "band", [0.9, 0.8], "band"),
+    ("lighting", "band", [0.75, 1.2], "band"),
+    ("lighting", "high_percentile", 40.0, "high_percentile"),
+    ("lighting", "clip_pct", -1.0, "clip_pct"),
+    ("lighting", "exposure_min_ms", 0.01, "exposure_min_ms"),
+    ("lighting", "exposure_max_ms", 0.04, "exposure_min_ms < exposure_max_ms"),
+    ("lighting", "exposure_max_ms", 5000.0, "exposure_max_ms"),
 ])
 def test_bad_values_are_refused(data, section, key, value, msg):
     bad = copy.deepcopy(data)
     bad[section][key] = value
     with pytest.raises(ms.SettingsError, match=msg):
         ms.parse(bad)
+
+
+def test_lighting_section_is_optional(data):
+    assert ms.parse(data).lighting == ms.Lighting()          # the file holds the defaults
+    del data["lighting"]
+    assert ms.parse(data).lighting == ms.Lighting()
+    data["lighting"] = {"target_level": 0.8}
+    li = ms.parse(data).lighting
+    assert li.target_level == 0.8 and li.band == ms.Lighting().band
 
 
 def test_measured_camera_needs_a_scale(data):
