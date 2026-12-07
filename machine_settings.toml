@@ -91,7 +91,7 @@ mount = "side mount"               # which bracket is fitted (side mount / fan m
 offset_x = 0.0
 offset_y = -40.0
 # Lower (shorter) sensor head since 2026-12-02: it touches a cone tip (5 mm) at head Z 50.
-offset_z = -47.72
+offset_z = -50.15
 measured = false
 hover_clearance = 10.0             # mm the sensor stays above the plate (cones, parts) when it travels
 # Size of the sensor housing, for clearance checks between neighbouring parts. TODO measure.
@@ -113,7 +113,7 @@ slow_mm = 5.0                      # last part of the approach, slower
 fast_speed = 50.0                  # mm/s
 slow_speed = 10.0                  # mm/s: a little slower at the end, but not a crawl
 settle_s = 1.0                     # wait after the click before moving off
-pickup_detect_g = 80.0             # the load cell (head still) must change by more than this between
+pickup_detect_g = 35.0             # the load cell (head still) must change by more than this between
                                    # before and after the pickup, else the pickup counts as failed
 # Head X range in front of the holder. The printer homes Y towards the door first, at whatever X
 # the head is: in this range it would hit the holder. Before a print the app parks the head at
@@ -132,9 +132,9 @@ measured = false
 # pixels per mm of head move [[du/dx, du/dy], [dv/dx, dv/dy]] (u right, v down in the image), and
 # when / where (its autocal folder) it was measured. Every Measure run copies it, as rotation,
 # mirroring and scale, into procedure.json ("camera_orientation"). [] = not measured yet.
-px_per_mm_head = [[225.522, 42.730], [10.149, -193.073]]
-orientation_measured_at = "2026-12-03T12:33:03"
-orientation_source = "C:\\Users\\Semal\\Desktop\\TU Delft\\BEP\\prusa-direct-drive\\photos\\autocal_2026-12-03_12-33-03"
+px_per_mm_head = [[205.486, -12.757], [-24.028, -141.687]]
+orientation_measured_at = "2026-12-07T15:50:41"
+orientation_source = "C:\\Users\\Semal\\Desktop\\TU Delft\\BEP\\prusa-direct-drive\\photos\\autocal_2026-12-07_15-50-41"
 
 [forces]
 contact_g = 5.0                    # |force| that counts as contact
@@ -142,6 +142,8 @@ max_force_g = 1100.0               # a touch is aborted above this (Measure allo
 guard_trip_g = 1200.0              # force_guard: emergency drop above this (above max_force_g)
 guard_release_g = 50.0             # ...until the force is below this
 guard_drop_mm = 30.0               # ...but never more than this far (mm) per trip
+guard_homing_trip_g = 2000.0       # force_guard trip level while the printer homes (G28): the
+                                   # firmware probes the bed with the load cell itself
 # Measure "Move very slowly until the sensor touches the object": the load cell drifts, so contact is
 # a quick rise (a peak), not a level: the force must rise contact_rise_g above its average of
 # contact_rise_s..2*contact_rise_s seconds earlier. Slow drift never does that; a contact at
@@ -188,9 +190,9 @@ residual_tol = 0.5                 # mm: warn if a point is further than this of
 # Z moved 17.175 mm down for the lower sensor head (contact at Z 50 instead of 67.175). X/Y moved
 # with the cones (inset 10 -> 15: F1 +5/+5, F2 -5/+5 mm); only a first guess for plates printed
 # after that change: the next calibration measures them.
-cone_F1 = [0.604, 107.020, 52.515]
-cone_F2 = [168.318, 108.086, 53.370]
-cone_F3 = [-0.114, 200.387, 52.287]
+cone_F1 = [2.012, 110.812, 55.440]
+cone_F2 = [172.401, 110.638, 55.230]
+cone_F3 = [1.742, 203.474, 54.790]
 
 [focusfield]
 # Deliberately disabled. Measure the optical fixture independently before enabling.

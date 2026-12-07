@@ -224,7 +224,7 @@ head drives:
 3. straight forward to the sensor, the last 5 mm a little slower; the magnet clicks the sensor on;
 4. 1 s still, then straight back out;
    the app compares the load cell before and after the pickup (head standing still): only when
-   it changed by more than 80 g (`[dock] pickup_detect_g`, the sensor's weight) does the sensor
+   it changed by more than 35 g (`[dock] pickup_detect_g`; the sensor adds about 90 g) does the sensor
    count as picked up. Otherwise the pickup stops with *the sensor was NOT picked up*, nothing
    else moves, and the next **Pick up sensor head** asks where the sensor is. Without fresh load
    cell data the pickup does not start;
@@ -677,7 +677,7 @@ starts; a wrong value gives a clear error with section and key. Change values he
 | `[raster]`, `[fiducials]` | Cell pitch and margins; cone size and positions (the tip is rounded, radius 1.5 mm in `slicing/config.py`, because a sharp tip prints badly). |
 | `[dock]` | Sensor holder: pickup position, line-up row, approach speeds, keep-out X range in front of the holder, park position. |
 | `[sensor]` | Nozzle → sensor offset (measured by the calibration), hover clearance, size. |
-| `[forces]` | Contact detection, force limits (a touch aborts above 1100 g), force guard (trip 1200 g, drop ≤ 30 mm), `telemetry_max_age_s` (moves stop when the newest load cell sample is older; 0.25 s, not yet measured), `label_force_tolerance_g` / `label_max_force_gap_s` / `label_max_capture_s` (when a photo's force label counts as valid, see 5.4; 5 g, 0.5 s, 3 s, not yet measured). |
+| `[forces]` | Contact detection, force limits (a touch aborts above 1100 g), force guard (trip 1200 g, 2000 g while the printer homes (`guard_homing_trip_g`), drop ≤ 30 mm), `telemetry_max_age_s` (moves stop when the newest load cell sample is older; 0.25 s, not yet measured), `label_force_tolerance_g` / `label_max_force_gap_s` / `label_max_capture_s` (when a photo's force label counts as valid, see 5.4; 5 g, 0.5 s, 3 s, not yet measured). |
 | `[calibration]` | Tolerances and the saved cone positions (`cone_F1..F3`). |
 | `[camera]`, `[focusfield]` | Camera scale and orientation (written by the automatic calibration) and Focus-Field defaults. |
 
@@ -736,7 +736,8 @@ the press, so the real force stays near each target even when the current scale 
 - **If the printer restarts** (power, crash, USB loss) it forgets its Z height and calls the
   current bed height "Z 0": every height is then wrong, and the sensor stops far above (or runs
   into) the parts. Fix: hang the sensor in its holder, move the head right of the holder, let the printer home all axes, then **Pick up sensor head**.
-- **Force guard**: above 1200 g the bed drops by at most 30 mm, and it drops again only after a new
+- **Force guard**: above 1200 g (2000 g while the printer homes: G28 probes the bed with the load
+  cell itself) the bed drops by at most 30 mm, and it drops again only after a new
   move (so drift or a hand on the sensor can't walk the bed to the bottom).
 - **Load cell data lost**: the force arrives over the network (UDP metrics). When the newest valid
   sample is older than `[forces] telemetry_max_age_s` (0.25 s, a conservative starting value still

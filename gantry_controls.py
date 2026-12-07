@@ -23,6 +23,7 @@ ZFEEDRATE = 600             # mm/min, kept slow so the bed never slams into anyt
 
 Z_MAX = SETTINGS.printer.z_max   # mm, lowest bed position before crashing (machine_settings.toml)
 TELEMETRY_MAX_AGE_S = SETTINGS.forces.telemetry_max_age_s   # s: older load cell data = lost
+HOMING_TRIP_G = SETTINGS.forces.guard_homing_trip_g     # g: force_guard trip level during G28
 DROP_FEED = 1200            # mm/min for the emergency drop
 CONNECT_SETTLE = 2.0        # s after opening the port before talking to the printer
 DISCONNECT_WAIT = 2.0       # s disconnect() waits for a running command before closing anyway
@@ -447,7 +448,7 @@ def read_position_snapshot(*, cancel=None):
                 disconnect()
 
 
-_homing = threading.Event()  # set while G28 runs; force_guard ignores force then
+_homing = threading.Event()  # set while G28 runs; force_guard trips only above homing_trip_g then
 
 
 def home():
@@ -584,7 +585,7 @@ def emergency_drop(gauge, release_g=50.0, window=16, max_drop=30.0):
 
 
 def force_guard(gauge, trip_g=500.0, release_g=50.0, window=16, on_trip=None, stop_event=None,
-                max_drop=30.0, on_telemetry=None, max_age_s=None):
+                max_drop=30.0, on_telemetry=None, max_age_s=None, homing_trip_g=None):
     """Start a background thread that runs emergency_drop() whenever |force| > trip_g.
     Only start it after the gauge has been tared, or the raw offset trips it.
     One trip drops at most `max_drop` mm, and then the guard waits: it drops again only after a new
@@ -597,15 +598,21 @@ def force_guard(gauge, trip_g=500.0, release_g=50.0, window=16, on_trip=None, st
     A stale force never trips a drop nor counts as "under trip_g". Moves started while the data is
     lost are not stopped by the guard (lowering the bed must stay possible); the touch functions
     refuse to move without fresh data.
+    During G28 (home/home_xy) the firmware probes the bed with the load cell itself: the guard then
+    trips only above homing_trip_g (default [forces] guard_homing_trip_g, 2000 g), and lost telemetry
+    does not stop the homing.
     Returns the event that ends the guard when set."""
     stop_event = stop_event or threading.Event()
+    homing_trip_g = HOMING_TRIP_G if homing_trip_g is None else homing_trip_g
+
     def loop():
         armed = True
         was_under = True
         moves_at_drop = None
         lost = None                      # reason while the telemetry is lost
         while not stop_event.is_set():
-            # during G28 the force is ignored (the firmware probes with the load cell itself)
+            # during G28 the firmware probes with the load cell itself: no stop for lost data, and
+            # only a much higher trip level (homing_trip_g)
             problem = None if _homing.is_set() else telemetry_problem(gauge, max_age_s)
             if problem and lost is None:
                 lost = problem
@@ -623,11 +630,12 @@ def force_guard(gauge, trip_g=500.0, release_g=50.0, window=16, on_trip=None, st
                 time.sleep(0.005)
                 continue
             f = abs(gauge.force_g(window) or 0)
+            level = homing_trip_g if _homing.is_set() else trip_g
             if not armed:
-                was_under = was_under or f <= trip_g
+                was_under = was_under or f <= level
                 if was_under and _moves[0] != moves_at_drop:
                     armed = True
-            if armed and not _homing.is_set() and f > trip_g:
+            if armed and f > level:
                 if on_trip:
                     on_trip()
                 _guard_thread.dropping = True

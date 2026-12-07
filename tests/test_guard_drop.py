@@ -2,6 +2,7 @@
 import time
 
 import gantry_controls as gc
+import machine_settings
 
 
 class StuckGauge:
@@ -142,3 +143,33 @@ def test_a_gauge_that_cannot_tell_its_age_counts_as_lost():
         assert e.status == "telemetry_lost"
     else:
         raise AssertionError("no TelemetryLost")
+
+
+def test_during_homing_the_guard_trips_only_above_the_homing_level(monkeypatch):
+    """G28 probes the bed with the load cell: the normal trip level (500 here) must not drop the
+    bed then, but a really high force (above homing_trip_g, [forces] guard_homing_trip_g 2000) must."""
+    sent = fake_link(monkeypatch)
+    gauge = SwitchGauge(z=100.0, force=1500.0)
+
+    def move(cmd):
+        sent.append(cmd)
+        if cmd.startswith("G1 Z"):
+            gauge.pos["z"] += float(cmd.split()[1][1:])
+    monkeypatch.setattr(gc, "_send_nowait", move)
+    drops = lambda: sum(c.startswith("G1 Z") for c in sent)
+    gc._homing.set()
+    stop = gc.force_guard(gauge, trip_g=500, release_g=50, max_drop=30.0, homing_trip_g=2000.0)
+    try:
+        time.sleep(0.2)
+        assert drops() == 0                            # 1500 g while homing: no drop
+        gauge.force = 2100.0
+        time.sleep(0.3)
+        assert drops() == 1                            # above 2000 g: drops
+    finally:
+        gc._homing.clear()
+        stop.set()
+        time.sleep(0.05)
+
+
+def test_the_homing_trip_level_comes_from_the_settings():
+    assert gc.HOMING_TRIP_G == machine_settings.SETTINGS.forces.guard_homing_trip_g == 2000.0

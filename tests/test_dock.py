@@ -2,6 +2,7 @@
 import pytest
 
 import dock
+import machine_settings
 import gantry_controls as gc
 from machine_settings import SETTINGS
 from slicing.startgcode import adapt_end
@@ -300,14 +301,15 @@ def test_calibrator_refuses_pickup_when_unknown_and_a_broken_pickup_leaves_it_un
 def test_pickup_counts_only_with_more_than_the_detect_change_on_the_load_cell(calibrator, monkeypatch):
     GUI, c = calibrator.GUI, calibrator
     monkeypatch.setattr(dock, "run", lambda plan, move: None)
-    for before, after in ((500.0, 579.0), (500.0, 421.0)):   # 79 g either way: not enough
+    limit = machine_settings.load().dock.pickup_detect_g
+    for before, after in ((500.0, 499.0 + limit), (500.0, 501.0 - limit)):   # 1 g short either way
         dock.set_sensor_on_head(False, "confirmed")
         c.gauge.levels = [before, after]
         GUI.App.link_dock(c, "dock_pickup")
         assert c.answers[-1][:2] == ("sensor pickup", False) and "NOT picked up" in c.answers[-1][2]
         st, reason = dock.read_state()
         assert st == dock.UNKNOWN and "probably still in its holder" in reason   # asked next time
-    for before, after in ((500.0, 581.0), (500.0, 380.0)):   # the sign depends on the wiring
+    for before, after in ((500.0, 501.0 + limit), (500.0, 380.0)):   # the sign depends on the wiring
         dock.set_sensor_on_head(False, "confirmed")
         c.gauge.levels = [before, after]
         GUI.App.link_dock(c, "dock_pickup")

@@ -157,6 +157,8 @@ class Forces:
     label_force_tolerance_g: float = 5.0   # |force after - before| of a capture at most this
     label_max_force_gap_s: float = 0.5     # force samples at most this long before / after it
     label_max_capture_s: float = 3.0       # request -> image back on the host at most this long
+    guard_homing_trip_g: float = 2000.0    # force_guard during G28 (the firmware probes with the
+                                           # load cell itself, so the normal trip level is too low)
 
 
 @dataclass(frozen=True)
@@ -329,7 +331,8 @@ def _get(data, section, key, kind, where):
     raise TypeError(kind)
 
 
-LABEL_KEYS = ("label_force_tolerance_g", "label_max_force_gap_s", "label_max_capture_s")
+LABEL_KEYS = ("label_force_tolerance_g", "label_max_force_gap_s", "label_max_capture_s",
+              "guard_homing_trip_g")   # optional [forces] keys
 
 
 def _build(cls, data, section, where, **kinds):
@@ -424,6 +427,8 @@ def _check(s, where):
         fail("[forces] needs 0 < contact_g < max_force_g < guard_trip_g")
     if not 0 < fo.guard_release_g < fo.guard_trip_g:
         fail("[forces] needs 0 < guard_release_g < guard_trip_g")
+    if not fo.guard_trip_g <= fo.guard_homing_trip_g <= 5000:
+        fail("[forces] needs guard_trip_g <= guard_homing_trip_g <= 5000")
     if not fo.contact_g < fo.jog_stop_g < fo.guard_trip_g:
         fail("[forces] needs contact_g < jog_stop_g < guard_trip_g")
     if not 0 < fo.guard_drop_mm <= 50:
