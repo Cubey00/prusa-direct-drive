@@ -61,9 +61,16 @@ class ImageSaver:
             except Exception as e:
                 error = f"{path.name}: {e}"
                 self.errors.append(error)
-            self._q.task_done()
             if self._on_saved is not None:
-                self._on_saved(path, error)
+                try:
+                    self._on_saved(path, error)
+                except Exception:              # a broken callback must not stop the saver
+                    pass
+            self._q.task_done()                 # after the callback, so wait() sees its result
+
+    def wait(self):
+        """Waits until everything queued so far is written (or has failed); the saver stays open."""
+        self._q.join()
 
     def close(self):
         """Waits until everything queued is on disk."""

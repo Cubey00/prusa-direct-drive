@@ -51,7 +51,10 @@ class PrinterHardware:
             time.sleep(0.1)
         self._guard_stop = gc.force_guard(self.gauge, trip_g=config.GUARD_TRIP_G, release_g=config.GUARD_RELEASE_G,
                                           on_trip=lambda: self.on_status("FORCE LIMIT: bed dropped"),
-                                          max_drop=config.SETTINGS.forces.guard_drop_mm)
+                                          max_drop=config.SETTINGS.forces.guard_drop_mm,
+                                          on_telemetry=lambda p: self.on_status(
+                                              f"LOAD CELL DATA LOST: {p} Motion stopped." if p
+                                              else "Load cell data is back."))
 
     def position(self):
         import gantry_controls as gc
@@ -66,7 +69,18 @@ class PrinterHardware:
         next one (its exposure may have started during the stop)."""
         self.camera.flush()
         self.camera.snap()
-        return self.camera.snap()
+        frame = self.camera.snap()
+        info = getattr(self.camera, "_last_frame_info", None) or {}
+        self._last_capture = {"start_after_request": True, "exposure_us": config.CAMERA_EXPOSURE_US,
+                              "camera": {k: info[k] for k in ("device_timestamp", "device_timestamp_unit",
+                                                             "device_clock_domain", "device_frame_id")
+                                         if k in info} or None}
+        return frame
+
+    def last_capture_info(self):
+        """What the last snap() knows about its frame (acquisition record): start_after_request (stale
+        frames drained and one discarded; not hardware-verified), exposure_us, camera device timestamp."""
+        return getattr(self, "_last_capture", None)
 
     def touch(self, point, settings, capture=None):
         from touch import touch

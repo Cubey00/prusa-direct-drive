@@ -52,7 +52,7 @@ def test_park_goes_along_the_door_first_and_ends_right_of_the_holder():
 
 
 def test_state_file_and_homing_guard(monkeypatch):
-    assert not dock.sensor_on_head()
+    assert not dock.sensor_on_head() and dock.state() == dock.IN_HOLDER     # conftest: in its holder
     sent = []
     monkeypatch.setattr(gc, "send_gcode", lambda cmd, *a, **k: sent.append(cmd))
     dock.set_sensor_on_head(True, "test")
@@ -94,3 +94,170 @@ def test_only_the_explicit_rehome_may_home_xy_with_the_sensor_on(monkeypatch):
     gc.home_xy(sensor_ok=True)
     assert sent[0] == "G28 X Y"
     dock.set_sensor_on_head(False)
+
+
+def test_the_rehome_is_still_refused_when_the_sensor_state_is_unknown(monkeypatch):
+    sent = []
+    monkeypatch.setattr(gc, "send_gcode", lambda cmd, *a, **k: sent.append(cmd))
+    dock.set_state(dock.UNKNOWN, "test")
+    with pytest.raises(gc.PrinterError, match="does not know"):
+        gc.home_xy(sensor_ok=True)
+    assert sent == []
+    dock.set_sensor_on_head(False)
+
+
+# ---------------- fail closed: missing / damaged / unknown state ----------------
+
+def _no_gcode(monkeypatch):
+    sent = []
+    monkeypatch.setattr(gc, "send_gcode", lambda cmd, *a, **k: sent.append(cmd))
+    return sent
+
+
+def _assert_homing_refused_unknown(sent):
+    for home in (gc.home_xy, gc.home):
+        with pytest.raises(gc.PrinterError, match="does not know where the tactile sensor is") as e:
+            home()
+        assert "confirm that it is in its holder" in str(e.value)
+    assert sent == []
+
+
+def test_missing_state_file_is_unknown_and_refuses_homing(monkeypatch):
+    dock.state_path().unlink()
+    st, reason = dock.read_state()
+    assert st == dock.UNKNOWN and "no record" in reason
+    assert not dock.sensor_on_head() and not dock.sensor_in_holder()
+    _assert_homing_refused_unknown(_no_gcode(monkeypatch))
+
+
+@pytest.mark.parametrize("content", ["{not json", "", "[]", "null", '{"sensor_on_head": "yes"}',
+                                     '{"sensor_on_head": null, "how": "a sensor pickup started"}'])
+def test_damaged_or_unclear_state_file_is_unknown_and_refuses_homing(monkeypatch, content):
+    dock.state_path().write_text(content, encoding="utf-8")
+    assert dock.state() == dock.UNKNOWN
+    _assert_homing_refused_unknown(_no_gcode(monkeypatch))
+
+
+def test_unreadable_state_file_is_unknown(monkeypatch, tmp_path):
+    monkeypatch.setenv(dock.ENV_VAR, str(tmp_path))          # a folder: reading it fails with OSError
+    st, reason = dock.read_state()
+    assert st == dock.UNKNOWN and "cannot be read" in reason
+
+
+def test_confirming_the_holder_resolves_unknown(monkeypatch):
+    sent = _no_gcode(monkeypatch)
+    dock.state_path().write_text("garbage", encoding="utf-8")
+    with pytest.raises(gc.PrinterError):
+        gc.home_xy()
+    dock.set_sensor_on_head(False, "confirmed in the holder")
+    gc.home_xy()
+    assert sent[0] == "G28 X Y"
+    dock.set_state(dock.UNKNOWN, "a sensor pickup started and did not finish")
+    st, reason = dock.read_state()
+    assert st == dock.UNKNOWN and "pickup started" in reason
+    with pytest.raises(gc.PrinterError, match="pickup started"):
+        gc.home()
+
+
+def test_write_failure_is_raised_not_swallowed(monkeypatch, tmp_path):
+    monkeypatch.setenv(dock.ENV_VAR, str(tmp_path / "no such folder" / "dock_state.json"))
+    with pytest.raises(dock.DockStateError, match="Could not save where the sensor is"):
+        dock.set_sensor_on_head(False, "test")
+    assert dock.state() == dock.UNKNOWN                      # still not known: homing stays refused
+
+
+def test_write_is_atomic(monkeypatch):
+    dock.set_sensor_on_head(True, "picked up")
+    before = dock.state_path().read_text(encoding="utf-8")
+
+    def broken_replace(src, dst):
+        raise OSError("disk full")
+    monkeypatch.setattr(dock.os, "replace", broken_replace)
+    with pytest.raises(dock.DockStateError, match="disk full"):
+        dock.set_sensor_on_head(False, "test")
+    assert dock.state_path().read_text(encoding="utf-8") == before   # the old file is untouched
+    assert dock.state() == dock.ON_HEAD
+    assert [p.name for p in dock.state_path().parent.iterdir() if p.suffix == ".tmp"] == []
+    with pytest.raises(ValueError):
+        dock.set_state("somewhere")
+
+
+# ---------------- the calibrator (GUI.py) with an unknown state ----------------
+
+class _FakeCalibrator:
+    """Just enough of GUI.App for its IPC handlers: records the answers to the path programmer."""
+
+    def __init__(self, GUI):
+        from types import SimpleNamespace
+        self.GUI = GUI
+        self.DOCK_LABELS = GUI.App.DOCK_LABELS
+        self.answers = []
+        self.motion = SimpleNamespace(halt=lambda: None)
+        self.progress_label = SimpleNamespace(config=lambda **k: None)
+        self.link = SimpleNamespace(send_goto_done=lambda label, ok, text: self.answers.append((label, ok, text)))
+        self.root = SimpleNamespace(after=lambda ms, f: None)
+        self.gauge = SimpleNamespace(pos={"z": 50.0}, live_pos=lambda axis: {"z": 50.0}.get(axis))
+
+    def _wait_for_printer(self, what):
+        return self.GUI.gantry_lock.acquire(timeout=5)
+
+    def get_speed(self):
+        return 1200.0
+
+
+@pytest.fixture
+def calibrator(monkeypatch):
+    GUI = pytest.importorskip("GUI")
+    moves, homes = [], []
+    monkeypatch.setattr(GUI, "move_absolute", lambda **k: moves.append(k))
+    monkeypatch.setattr(GUI, "home_xy", lambda **k: homes.append(True))
+    monkeypatch.setattr(GUI, "read_position", lambda: (195.0, 120.0, 80.0))
+
+    class Inline:                                            # run the worker threads right away
+        def __init__(self, target, daemon=None):
+            self.target = target
+
+        def start(self):
+            self.target()
+    monkeypatch.setattr(GUI.threading, "Thread", Inline)
+    fake = _FakeCalibrator(GUI)
+    fake.moves, fake.homes = moves, homes
+    return fake
+
+
+def test_calibrator_refuses_home_and_homing_goto_when_unknown(calibrator):
+    GUI, c = calibrator.GUI, calibrator
+    dock.state_path().unlink()
+    GUI.App.link_home(c, {"z": 80.0, "label": "home"})
+    assert c.answers[-1][:2] == ("home", False) and "does not know where the tactile sensor is" in c.answers[-1][2]
+    GUI.App.on_link_message(c, {"type": "goto", "label": "cone 1", "x": 20, "y": 80, "z": 80, "home_xy": True})
+    assert c.answers[-1][:2] == ("cone 1", False) and "refused" in c.answers[-1][2]
+    assert c.moves == [] and c.homes == []                   # nothing moved before the refusal
+    # a goto without homing is not refused: it does not home
+    GUI.App.on_link_message(c, {"type": "goto", "label": "point 2", "x": 20, "y": 80, "z": 80})
+    assert c.answers[-1][:2] == ("point 2", True) and c.homes == []
+    # confirmed in the holder: homes again
+    dock.set_sensor_on_head(False, "confirmed")
+    GUI.App.link_home(c, {"z": 80.0, "label": "home"})
+    assert c.answers[-1][:2] == ("home", True) and c.homes == [True]
+
+
+def test_calibrator_refuses_pickup_when_unknown_and_a_broken_pickup_leaves_it_unknown(calibrator, monkeypatch):
+    GUI, c = calibrator.GUI, calibrator
+    dock.state_path().write_text("{", encoding="utf-8")
+    GUI.App.link_dock(c, "dock_pickup")
+    assert c.answers[-1][:2] == ("sensor pickup", False) and "may already be on the head" in c.answers[-1][2]
+    assert c.moves == []
+    dock.set_sensor_on_head(False, "confirmed")              # the way out: confirmed in its holder
+
+    def broken_run(plan, move):
+        move(z=plan[0].z)
+        raise RuntimeError("link lost")
+    monkeypatch.setattr(dock, "run", broken_run)
+    GUI.App.link_dock(c, "dock_pickup")
+    assert c.answers[-1][:2] == ("sensor pickup", False) and "unknown" in c.answers[-1][2]
+    assert dock.state() == dock.UNKNOWN                      # half a pickup: not known where the sensor is
+    monkeypatch.setattr(dock, "run", lambda plan, move: None)
+    dock.set_sensor_on_head(False, "confirmed")
+    GUI.App.link_dock(c, "dock_pickup")
+    assert c.answers[-1][:2] == ("sensor pickup", True) and dock.state() == dock.ON_HEAD

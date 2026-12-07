@@ -26,6 +26,7 @@ def test_default_file_loads_with_the_known_values():
     assert s.dock.pickup == (70.0, -17.5, 112.0) and s.dock.in_keepout(70.0) and not s.dock.in_keepout(195.0)
     assert (s.fiducials.inset, s.fiducials.height) == (15.0, 5.0)
     assert (s.forces.contact_g, s.forces.max_force_g, s.forces.guard_trip_g) == (5.0, 1100.0, 1200.0)
+    assert s.forces.telemetry_max_age_s == 0.25
     assert set(s.unmeasured()) == {"sensor", "camera"}
 
 
@@ -39,6 +40,7 @@ def test_config_modules_use_the_settings():
     assert pc.MACHINE_XY_BOUNDS == s.printer.travel and pc.GUARD_TRIP_G == s.forces.guard_trip_g
     assert pc.CAL_RESIDUAL_TOL == s.calibration.residual_tol
     assert gantry_controls.Z_MAX == s.printer.z_max
+    assert gantry_controls.TELEMETRY_MAX_AGE_S == s.forces.telemetry_max_age_s
 
 
 def test_missing_key_names_section_and_key(data):
@@ -56,6 +58,8 @@ def test_missing_key_names_section_and_key(data):
     ("fiducials", "inset", 18.0, "do not fit"),
     ("forces", "max_force_g", 1300.0, "contact_g < max_force_g < guard_trip_g"),
     ("forces", "jog_stop_g", 1300.0, "contact_g < jog_stop_g < guard_trip_g"),
+    ("forces", "telemetry_max_age_s", 0.0, "telemetry_max_age_s"),
+    ("forces", "telemetry_max_age_s", 5.0, "telemetry_max_age_s"),
     ("work_area", "probe_points", [[100.0, 54.0]], "probes the bed"),
     ("dock", "pickup", [70.0, -30.0, 112.0], "outside the travel"),
     ("dock", "pickup", [70.0, -18.0, 20.0], "tallest part"),

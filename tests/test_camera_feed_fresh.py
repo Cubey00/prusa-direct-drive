@@ -1,0 +1,62 @@
+"""CameraFeed.take_photo uses a frame exposed after the request (buffered frames drained, the next
+FRESH_DISCARD frames dropped) and records when it was asked for and when the frame was back."""
+import threading
+import time
+
+import numpy as np
+import tifffile
+
+from pathprogrammer import camera_feed
+from pathprogrammer.camera_feed import CameraFeed
+
+
+class CountingCam:
+    """Every frame is filled with its sequence number; flush() remembers how far the stream was."""
+
+    def __init__(self):
+        self.n = 0
+        self.flushed_at = []
+        self._last_frame_info = {}
+
+    def snap(self):
+        time.sleep(0.005)
+        self.n += 1
+        self._last_frame_info = {"device_frame_id": self.n, "device_timestamp": 1000 * self.n}
+        return np.full((4, 4, 3), self.n % 256, dtype=np.uint8)
+
+    def flush(self):
+        self.flushed_at.append(self.n)
+
+    def close(self):
+        pass
+
+
+def test_photo_frame_is_exposed_after_the_request(tmp_path, monkeypatch):
+    monkeypatch.delenv(camera_feed.DISABLE_ENV, raising=False)
+    cam = CountingCam()
+    saved = threading.Event()
+    result = {}
+
+    def on_saved(path, error):
+        result.update(path=path, error=error)
+        saved.set()
+
+    feed = CameraFeed(lambda a: None, lambda c, m: None, on_saved, open_camera=lambda: cam)
+    feed.start()
+    try:
+        deadline = time.monotonic() + 5
+        while not feed.connected and time.monotonic() < deadline:
+            time.sleep(0.01)
+        before = time.monotonic()
+        assert feed.take_photo(tmp_path, "p.tif")
+        assert saved.wait(5) and result["error"] is None
+    finally:
+        feed.release()
+    frame_no = int(tifffile.imread(tmp_path / "p.tif")[0, 0, 0])
+    flushed = cam.flushed_at[0]
+    assert frame_no == flushed + camera_feed.FRESH_DISCARD + 1     # drained, two dropped, the next one used
+    info = feed.capture_info(tmp_path / "p.tif")
+    assert info["requested_mono_s"] >= before and info["frame_mono_s"] >= info["requested_mono_s"]
+    assert info["start_after_request"] is True
+    assert info["camera"] == {"device_frame_id": frame_no, "device_timestamp": 1000 * frame_no}
+    assert feed.capture_info(tmp_path / "p.tif") is None          # handed out once

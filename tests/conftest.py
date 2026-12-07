@@ -20,9 +20,14 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 
 
 @pytest.fixture(autouse=True)
-def _dock_state(tmp_path, monkeypatch):
-    """Every test starts with the sensor in its holder, never touching the real dock_state.json."""
-    monkeypatch.setenv("PRINTERPROJECT_DOCK_STATE", str(tmp_path / "dock_state.json"))
+def _dock_state(tmp_path_factory, monkeypatch):
+    """Every test starts with the sensor in its holder, never touching the real dock_state.json.
+    Written explicitly: a missing dock state file means "unknown" (fail closed), which refuses homing.
+    Tests of the missing/unknown cases delete or overwrite the file."""
+    path = tmp_path_factory.mktemp("dock") / "dock_state.json"     # not in tmp_path: some tests check it stays empty
+    monkeypatch.setenv("PRINTERPROJECT_DOCK_STATE", str(path))
+    path.write_text(json.dumps({"sensor_on_head": False, "state": "in_holder", "how": "test default"}),
+                    encoding="utf-8")
 
 
 @pytest.fixture

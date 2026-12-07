@@ -295,8 +295,12 @@ class GaugeHardware:
         return strain_gauge.SCALE
 
     def reading(self):
+        from gantry_controls import require_fresh
+        require_fresh(self.gauge)       # a stopped UDP stream must not become a calibration point
         s = self.gauge.recent(32)
         return (sum(s) / len(s) - self.gauge.offset) if s else 0.0
 
     def grams(self):
+        from gantry_controls import require_fresh
+        require_fresh(self.gauge)
         return abs(self.gauge.force_g(32) or 0.0)

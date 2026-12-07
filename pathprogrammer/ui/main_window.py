@@ -3,6 +3,7 @@
 import json
 import math
 import re
+import time
 from datetime import datetime
 from collections import deque
 from pathlib import Path
@@ -16,10 +17,11 @@ from .collapsible import CollapsibleBox
 from .led_ring_controls import PENDING_MESSAGE
 from .photo_panel import PhotoPanel
 from .measure_box import MeasureBox
-from .. import measure, tactile_mnist
+from .. import acquisition, measure, run_manifest, run_status, tactile_mnist
 from ..mnist_grid import write_grid_contact_sheet
 from .dock_settings import DockXDialog
 from .sensor_offset import SensorOffsetDialog, offset_text
+from .dock_question import ask_sensor_place, save_place
 import dock
 import machine_settings
 
@@ -79,6 +81,9 @@ class MainWindow(QMainWindow):
         self.run_settings = RunSettingsBox()
         self.graph = ForceGraph()
         self._live_force = deque(maxlen=300)   # calibrator's force stream: 30 s at 10/s
+        self._force_samples = deque(maxlen=300)    # the same with host times (acquisition.Sample)
+        self._move_ended_at = None        # time.monotonic() when the last touch_done / goto_done came
+        self._last_touch_z = None         # z of the last touch_done (the calibrator's M114 after the stop)
         self.graph.set_source(self._live_source)
         self.photo = PhotoPanel(self.settings)
         self.measure = MeasureBox()
@@ -250,7 +255,7 @@ class MainWindow(QMainWindow):
         self.measure.pickup_btn.clicked.connect(lambda: self.pickup_sensor(ask=True))
         self.measure.dock_x_btn.clicked.connect(self.edit_dock_x)
         self.left.home_xy_btn.clicked.connect(lambda: self.home_xy_now(ask=True))
-        self.measure.set_dock_state(dock.sensor_on_head())
+        self.measure.set_dock_state(dock.state())
         self.printer.before_print = self._park_before_print
         self.notifier = Notifier(self.settings, self)
         self.notifier.failed.connect(lambda e: self.measure.set_status(f"Phone notification not sent: {e}", "error"))
@@ -258,11 +263,15 @@ class MainWindow(QMainWindow):
         self.printer.home_measure_btn.clicked.connect(self.home_and_measure)
         self.printer.printUploaded.connect(self._seq_uploaded)
         self.printer.statusReady.connect(self._seq_status)
+        self.photo.photoSaved.connect(self._procedure_capture_done)   # before _on_procedure_photo
         self.photo.photoSaved.connect(self._on_procedure_photo)
         self._load_procedure_settings()
         for w in (self.measure.max_force, self.measure.step_mm, self.measure.n_steps, self.measure.hover_mm,
-                  self.measure.fast_speed, self.measure.slow_zone, self.measure.slow_speed):
+                  self.measure.fast_speed, self.measure.slow_zone, self.measure.slow_speed,
+                  self.measure.settle_ms):
             w.valueChanged.connect(self._save_procedure_settings)
+        for attr in self.measure.IDENTITY:
+            getattr(self.measure, attr).textChanged.connect(self._save_identity)
         self.measure.set_hover_text(self._hover_mm())
         self.photo.tag_provider = self._photo_tag
         self.left.calibrationChanged.connect(self.refit)
@@ -684,12 +693,29 @@ class MainWindow(QMainWindow):
         ask=False ('Print and measure', right after its own print): no questions. True if it started."""
         if self._focusfield_hardware_active or self.thread is not None or self._measuring:
             return False
-        if ask and dock.sensor_on_head():
+        st, reason = dock.read_state()
+        if st != dock.IN_HOLDER and not ask:       # 'Print and measure': no questions, so no pickup
+            self.measure.set_status(dock.HOMING_REFUSED if st == dock.ON_HEAD else
+                                    dock.unknown_text(reason, "the pickup is refused"), "error")
+            return False
+        if st == dock.ON_HEAD:
             if QMessageBox.question(self, "Pick up sensor head",
                                     "The app thinks the sensor is already on the head. Is it back in its "
                                     "holder?") != QMessageBox.Yes:
                 return False
-            dock.set_sensor_on_head(False, "confirmed in the holder before a pickup")
+        elif st == dock.UNKNOWN:                    # fail closed: never pick up what may already be on
+            place = ask_sensor_place(self, reason)
+            if place is None:
+                return False
+            if place == dock.ON_HEAD:
+                if save_place(self, dock.ON_HEAD, "confirmed on the head (path programmer)"):
+                    self.measure.set_dock_state(dock.ON_HEAD)
+                    self.measure.set_status("Recorded: the sensor is on the head. No pickup needed.", "ok")
+                return False
+        if st != dock.IN_HOLDER:
+            if not save_place(self, dock.IN_HOLDER, "confirmed in the holder before a pickup"):
+                return False
+            self.measure.set_dock_state(dock.IN_HOLDER)
         import time
         seen = self.printer.finished_at
         if ask and (seen is None or time.time() - seen > self.XY_KEPT_S):
@@ -842,7 +868,10 @@ class MainWindow(QMainWindow):
         if self._seq is None or self._seq["stage"] != "settle":
             return
         self._seq["stage"] = "pickup"
-        if not self.pickup_sensor(ask=False):
+        if not dock.sensor_in_holder():
+            self._seq_fail("The sensor pickup did not start: the app does not know for sure that the sensor "
+                           "is in its holder. " + dock.RESOLVE_UNKNOWN)
+        elif not self.pickup_sensor(ask=False):
             self._seq_fail("The sensor pickup could not start: the printer was busy.")
 
     def _seq_calibrate(self):
@@ -933,7 +962,9 @@ class MainWindow(QMainWindow):
                 "then Z with the nozzle (front right, clear of the plate).\n\n"
                 f"Is the sensor hanging in its holder, NOT on the head?\n\n{where}") != QMessageBox.Yes:
             return
-        dock.set_sensor_on_head(False, "confirmed in the holder (Home and measure)")
+        if not save_place(self, dock.IN_HOLDER, "confirmed in the holder (Home and measure)"):
+            return                              # not saved: the state stays as it was, nothing moves
+        self.measure.set_dock_state(dock.IN_HOLDER)
         if not self.notifier.configured() and QMessageBox.question(
                 self, "Home and measure", "No phone notification is set up (Printer box > Notifications...). "
                 "Go on without one?") != QMessageBox.Yes:
@@ -1136,13 +1167,14 @@ class MainWindow(QMainWindow):
         return True
 
     # ---------------- whole measuring procedure ----------------
-    PROC_SETTLE_MS = 500                  # after a move: let the bed stand still before the photo
+    PROC_SETTLE_MS = 500                  # default photo settle time (measure/settle_ms, Measure box)
     PHOTO_ANSWER_MS = 20000
     PROC_KEYS = (("measure/max_force_g", "max_force", 300.0), ("measure/step_mm", "step_mm", 0.1),
                  ("measure/steps", "n_steps", 10), ("measure/hover_mm", "hover_mm", measure.HOVER_MM),
                  ("measure/fast_speed", "fast_speed", measure.FAST_SPEED),
                  ("measure/slow_zone_mm", "slow_zone", measure.CREEP_SAFE_MM),
-                 ("measure/slow_speed", "slow_speed", measure.SLOW_SPEED))
+                 ("measure/slow_speed", "slow_speed", measure.SLOW_SPEED),
+                 ("measure/settle_ms", "settle_ms", float(PROC_SETTLE_MS)))
 
     def _load_procedure_settings(self):
         for key, attr, default in self.PROC_KEYS:
@@ -1151,6 +1183,8 @@ class MainWindow(QMainWindow):
                 w.setValue(type(w.value())(self.settings.value(key, default)))
             except (TypeError, ValueError):
                 w.setValue(default)
+        for attr in self.measure.IDENTITY:              # material / specimen / sensor ids, notes
+            getattr(self.measure, attr).setText(str(self.settings.value(f"measure/{attr}", "") or ""))
 
     def _save_procedure_settings(self, *_):
         for key, attr, _default in self.PROC_KEYS:
@@ -1158,8 +1192,19 @@ class MainWindow(QMainWindow):
         self.measure.set_hover_text(self._hover_mm())
         self._invalidate_benchmark_plan()
 
+    def _save_identity(self, *_):
+        for attr, text in self.measure.identity().items():
+            self.settings.setValue(f"measure/{attr}", text)
+
     def _hover_mm(self):
         return float(self.measure.hover_mm.value())
+
+    def _settle_ms(self):
+        """Photo settle time of the procedure (ms): the run's own value once it has started."""
+        p = self._proc
+        if p is not None and p.get("settle_ms") is not None:
+            return p["settle_ms"]
+        return int(round(self.measure.settle_ms.value()))
 
     def _hover_text(self):
         return f"{self._hover_mm():g} mm"
@@ -1219,15 +1264,30 @@ class MainWindow(QMainWindow):
                       "camera": measure.camera_orientation(settings),
                       "folder": folder,
                       "stop_g": stop_g, "step_mm": self.measure.step_mm.value(),
+                      "settle_ms": int(round(self.measure.settle_ms.value())),
+                      "label_limits": acquisition.Limits.from_forces(settings.forces),
                       "raw_photos": self.photo.raw_photos.isChecked(),
                       "steps": self.measure.n_steps.value(), "queue": points, "n_points": len(points),
                       "point": None, "done": 0, "photos": [], "points": list(skipped),
                       "photo_name": None, "last_depth": None, "at_limit": False, "wait_hello": False}
-        if benchmark is not None and not self._write_procedure_log(self._proc, "running"):
+        try:                        # the run's provenance snapshot, before anything moves
+            run_manifest.write(folder, self._run_manifest(self._proc, settings), self.model_path)
+        except Exception as e:      # noqa: BLE001 - no manifest, no run
             self._proc = None
             self.photo.lighting.end_capture("procedure")
-            self.measure.set_status("Cannot save the benchmark plan in the run folder.", "error")
+            reason = str(e) if isinstance(e, run_manifest.ManifestError) else \
+                f"Cannot write {run_manifest.FILE_NAME}: {e}"
+            self.measure.set_status(f"{reason} The procedure did not start.", "error")
             return
+        self._proc.update(failed_photos=[], status="running", log_error=None)
+        if not self._write_procedure_log(self._proc, "running"):     # every run: no log, no run
+            error = self._proc["log_error"]
+            self._proc = None
+            self.photo.lighting.end_capture("procedure")
+            self.measure.set_status(f"Cannot write procedure.json in the run folder ({error}). "
+                                    "The procedure did not start.", "error")
+            return
+        self.photo.log_owned.add(folder)      # measurements.csv is written from procedure.json's records
         self._set_measure_buttons(False)
         self._set_contact(None)
         self._measuring = HOME_LABEL
@@ -1239,6 +1299,29 @@ class MainWindow(QMainWindow):
             self._proc["wait_hello"] = True
             self.open_calibrator()
             self.measure.set_status("Procedure: starting the printer connection...", "busy")
+
+    def _run_manifest(self, p, settings):
+        """run_manifest.json for the procedure `p` that is about to start (see run_manifest.py)."""
+        ph = self.photo
+        acquisition = {
+            "camera": {"model": None, "serial": None, "connected": bool(ph.feed.connected),
+                       "exposure_ms": ph.exposure.value(), "gain": ph.gain.value()},
+            "capture_format": "FITS (full-resolution 12-bit raw Bayer)" if p["raw_photos"] else "TIFF",
+            "led_ring": ph.lighting.state(),
+            "photo_settle_ms": p["settle_ms"],
+        }
+        procedure = {
+            "max_force_g": p["stop_g"], "step_mm": p["step_mm"], "steps_per_part": p["steps"],
+            "hover_mm": self._hover_mm(), "fast_speed_mm_s": self.measure.fast_speed.value(),
+            "slow_zone_mm": self.measure.slow_zone.value(), "slow_speed_mm_s": self.measure.slow_speed.value(),
+            "travel_z": p["travel_z"], "points_planned": p["n_points"],
+            "points_skipped_up_front": len(p["points"]), "tactile_mnist": p["benchmark"] is not None,
+        }
+        return run_manifest.build(
+            run_id=p["folder"].name, started=p["start"], settings=settings, plate_path=self.model_path,
+            acquisition=acquisition, sensor=self.measure.identity(),
+            sensor_profile=run_manifest.sensor_profile(getattr(self, "sensor_profiles", None)),
+            procedure=procedure, calibration_source=p["source"], camera_orientation=p.get("camera"))
 
     def _legacy_procedure_targets(self, manifest, settings):
         try:
@@ -1304,8 +1387,8 @@ class MainWindow(QMainWindow):
         rec.update(result=result, steps_done=p["done"])
         if p["benchmark"] is not None:
             rec.setdefault("status", "force_limited" if p["at_limit"] else "completed")
-        if not self._write_procedure_log(p, "running") and p["benchmark"] is not None:
-            self._procedure_finish("Cannot update the benchmark run log.", "error")
+        if not self._write_procedure_log(p, "running"):
+            self._procedure_log_failed()
             return
         self._procedure_next_point()
 
@@ -1355,13 +1438,20 @@ class MainWindow(QMainWindow):
 
     def _procedure_photo(self):
         self._proc["stage"] = "photo"
-        QTimer.singleShot(self.PROC_SETTLE_MS, self, self._procedure_snap)
+        timer = getattr(self, "_settle_timer", None)
+        if timer is None:               # precise: a coarse timer may fire up to 5 % early
+            timer = self._settle_timer = QTimer(self)
+            timer.setSingleShot(True)
+            timer.setTimerType(Qt.TimerType.PreciseTimer)
+            timer.timeout.connect(self._procedure_snap)
+        timer.start(self._settle_ms())
 
     def _procedure_snap(self):
         p = self._proc
         if p is None or p["stage"] != "photo":
             return
         tag = self._photo_tag()
+        requested = time.monotonic()            # S07: the photo is asked for now (acquisition record)
         name = self.photo.take_tagged(p["folder"], tag, raw=p["raw_photos"]) if tag else None
         if name is None:
             self._procedure_finish("No camera connected: photo not taken.", "error")
@@ -1379,15 +1469,75 @@ class MainWindow(QMainWindow):
             "contact_z": None if z0 is None else round(z0, 4),
             "bed_x": t.bed_x, "bed_y": t.bed_y, "part_top_z": t.top_z,
             "at_max_force": bool(p["at_limit"])}
+        if tag.get("force_stale"):              # no fresh live force: null (not NaN, invalid JSON) + why
+            p["pending"]["force_g"] = None
+            p["pending"]["force_stale"], p["pending"]["force_note"] = True, tag.get("force_note", "")
         if t.touch_id is not None:
             p["pending"]["touch_id"] = t.touch_id
+        reported = self._last_touch_z
+        p["acq"] = {"requested": requested, "move_ended": self._move_ended_at, "z_reported": reported,
+                    # press_step commands its start Z (= the previous reported Z) - step_mm
+                    "z_commanded": (p["prev_z"] - p["step_mm"]) if p["done"] > 0 and p.get("prev_z") is not None
+                    else None,
+                    "contact_z": z0, "force_stale": tag.get("force_note") if tag.get("force_stale") else None}
+        p["prev_z"] = reported
         token = self._timeout_token = self._timeout_token + 1
         QTimer.singleShot(self.PHOTO_ANSWER_MS, self, lambda: self._procedure_photo_timed_out(token))
 
     def _procedure_photo_timed_out(self, token):
         p = self._proc
         if p is not None and p["stage"] == "photo" and token == self._timeout_token:
+            self._procedure_photo_failed("The camera did not save the photo in time.")
             self._procedure_finish("The camera did not save the photo in time.", "error")
+
+    def _procedure_photo_failed(self, reason):
+        """A photo that was asked for but is not on disk: kept as an invalid record (failed_photos),
+        never among the valid photos."""
+        p = self._proc
+        rec = p.pop("pending", None) or {"file": p.get("photo_name")}
+        p["failed_photos"].append(run_status.mark_failed(rec, reason))
+        p["photo_name"] = None
+
+    def _procedure_log_failed(self):
+        self._procedure_finish(f"Cannot update procedure.json / {run_status.CSV_NAME}: "
+                               f"{self._proc.get('log_error')}", "error")
+
+    FORCE_STREAM_BASIS = ("calibrator's 10 Hz force stream over IPC: each value is the mean of the newest "
+                          "load cell samples (GUI.GUARD_WINDOW, ~50 ms); t = when its newest sample reached the "
+                          "calibrator (else when the path programmer received it). Coarse: at most one value "
+                          "per 0.1 s; the printer's metrics latency is not included")
+
+    def _procedure_capture_done(self, path, error):
+        """S07: the acquisition record (pathprogrammer/acquisition.py) of the procedure photo that was
+        just saved; runs before _on_procedure_photo, which files p["pending"] into procedure.json."""
+        p = self._proc
+        if p is None or p["stage"] != "photo" or p["photo_name"] is None or error or path is None:
+            return
+        if Path(path) != p["folder"] / p["photo_name"] or "pending" not in p or "acq" not in p:
+            return
+        a = p.pop("acq")
+        saved = time.monotonic()
+        info = self.photo.feed.capture_info(path) if hasattr(self.photo.feed, "capture_info") else None
+        completed, event = (info["frame_mono_s"], "frame_received") if info else (saved, "file_saved")
+        samples = list(self._force_samples)
+        extra = [f"live force stale at the request: {a['force_stale']}"] if a["force_stale"] else []
+        rec = acquisition.record(
+            source="measure_procedure", requested=a["requested"], completed=completed, completed_event=event,
+            limits=p["label_limits"], force_before=acquisition.before(samples, a["requested"]),
+            force_after=acquisition.after(samples, completed), force_basis=self.FORCE_STREAM_BASIS,
+            force_window=acquisition.window(samples, a["requested"], completed,
+                                            "calibrator stream values between request and completion"),
+            move_ended=a["move_ended"], move_ended_basis="the calibrator's touch_done / goto_done arrived",
+            settle_configured_s=p["settle_ms"] / 1000.0,
+            start_after_request=bool(info and info.get("start_after_request")),
+            camera=None if not info else {"exposure_us": info.get("exposure_us"), **(info.get("camera") or {})},
+            z_commanded=a["z_commanded"], z_reported=a["z_reported"],
+            z_reported_source="calibrator touch_done z (printer M114 after the stop)",
+            contact_z=a["contact_z"], contact_z_source="first touch of this part (creep, touch_done z)",
+            extra_reasons=extra)
+        rec["file_saved"] = acquisition.stamp(saved)
+        p["pending"]["acquisition"] = rec
+        p["pending"]["label_valid"] = rec["valid"]
 
     def _on_procedure_photo(self, path, error):
         p = self._proc
@@ -1395,15 +1545,23 @@ class MainWindow(QMainWindow):
             return
         if path is not None and Path(path) != p["folder"] / p["photo_name"]:
             return
+        if not error:
+            try:
+                if Path(path).stat().st_size <= 0:
+                    error = f"{Path(path).name} is empty"
+            except (OSError, TypeError) as e:
+                error = f"{p['photo_name']} is not on disk after saving ({e})"
+        self._timeout_token += 1
         if error:
+            self._procedure_photo_failed(error)
             self._procedure_finish(f"Photo not saved: {error}", "error")
             return
-        self._timeout_token += 1
-        p["photos"].append(dict(p.pop("pending", None) or {"file": p["photo_name"]}, path=str(path)))
+        p["photos"].append(run_status.mark_saved(
+            dict(p.pop("pending", None) or {"file": p["photo_name"]}, path=str(path))))
         p["photo_name"] = None
         p["points"][-1]["photos"] += 1
-        if not self._write_procedure_log(p, "running") and p["benchmark"] is not None:
-            self._procedure_finish("Cannot update the benchmark run log.", "error")
+        if not self._write_procedure_log(p, "running"):
+            self._procedure_log_failed()
             return
         if p["at_limit"]:
             self._procedure_point_done(f"max force {p['stop_g']:g} g reached")
@@ -1421,9 +1579,13 @@ class MainWindow(QMainWindow):
         p = self._proc
         if p is None:
             return
+        if p.get("status", "running") == "running":     # what the data are; a failed retract does not change it
+            p["status"] = run_status.final_status(result, level, p["points"], p["photos"],
+                                                  p.get("failed_photos", ()), p.get("log_error"))
         if retract and p["stage"] != "retract" and p["point"] is not None and self.server.is_running():
             p["stage"], p["result"], p["result_level"] = "retract", result, level
-            self._write_procedure_log(p, result)
+            if not self._write_procedure_log(p, result):
+                p["status"] = "failed"
             self.hover_above_point(p["point"])
             if self._measuring is not None:
                 self.measure.set_status(f"{result} Lifting the sensor back to {self._hover_text()} above the part...", "busy")
@@ -1439,16 +1601,30 @@ class MainWindow(QMainWindow):
             else:
                 if sheet is not None:
                     p["benchmark"]["grid_contact_sheet"] = sheet.name
-        self._write_procedure_log(p, result)
+        self.photo.log_owned.discard(p["folder"])
+        if p.get("log_error") and p["status"] != "aborted":
+            p["status"] = "failed"
+        if not self._write_procedure_log(p, result):
+            p["status"], level = "failed", "error"
+            result = (f"{result} procedure.json could NOT be written ({p['log_error']}): "
+                      "the run folder is incomplete.")
+        elif p["status"] == "failed":
+            level = "error"
         skipped = sum(1 for r in p["points"] if str(r.get("result", "")).startswith("skipped"))
         extra = f", {skipped} part(s) skipped" if skipped else ""
-        self.measure.set_status(f"Procedure: {result} {len(p['photos'])} photos{extra} in {p['folder']}", level)
+        c = run_status.counts(p["photos"], p.get("failed_photos", ()))
+        if c["photos_invalid"]:
+            extra += f", {c['photos_invalid']} photo(s) NOT saved"
+        if c["labels_invalid"]:
+            extra += f", {c['labels_invalid']} photo(s) without a valid force"
+        summary = f"{result} [{p['status']}] {c['photos_valid']} photos{extra} in {p['folder']}"
+        self.measure.set_status(f"Procedure: {summary}", level)
         if self._seq is not None and self._seq["stage"] == "measure":
-            self._seq_end(f"{result} {len(p['photos'])} photos{extra} in {p['folder']}", level == "ok")
+            self._seq_end(summary, level == "ok")
         else:
-            self._notify_procedure(p, result, level, extra)
+            self._notify_procedure(p, result, level, extra, c)
 
-    def _notify_procedure(self, p, result, level, extra):
+    def _notify_procedure(self, p, result, level, extra, c):
         """Phone notification (ntfy, when set up) at the end of a 'Do whole measuring procedure'
         started by hand; Print/Home and measure send their own. Not after STOP: the user is there."""
         if not self.notifier.configured() or str(result).startswith("Stopped with STOP"):
@@ -1457,13 +1633,15 @@ class MainWindow(QMainWindow):
         took = f"{minutes / 60:.1f} h" if minutes >= 90 else f"{minutes:.0f} min"
         plate = Path(self.model_path).stem if self.model_path else "plate"
         if level == "ok":
-            self.notifier.send(f"{plate}: {result} {len(p['photos'])} photos{extra} (took {took})",
+            self.notifier.send(f"{plate}: {result} {c['photos_valid']} photos{extra} (took {took})",
                                "Measuring done", priority=4, tags=("white_check_mark",))
         else:
-            self.notifier.send(f"{plate}: {result} {len(p['photos'])} photos{extra}", "Measuring stopped",
+            self.notifier.send(f"{plate}: {result} {c['photos_valid']} photos{extra}", "Measuring stopped",
                                priority=5, tags=("warning",))
 
     def _write_procedure_log(self, p, result):
+        """Rewrite procedure.json and measurements.csv (both from the same photo records, each via a
+        temp file + replace). False when it failed; the reason is in p["log_error"]."""
         try:
             p["folder"].mkdir(parents=True, exist_ok=True)
             data = {
@@ -1471,16 +1649,28 @@ class MainWindow(QMainWindow):
                 "end": datetime.now().isoformat(timespec="seconds"),
                 "plate": str(self.model_path) if self.model_path else None,
                 "calibration": p["source"], "camera_orientation": p.get("camera"),
+                "manifest": run_manifest.reference(),
                 "max_force_g": p["stop_g"], "step_mm": p["step_mm"],
                 "steps_per_part": p["steps"], "raw_photos": p["raw_photos"], "result": result,
+                "photo_settle_ms": p.get("settle_ms"), "acquisition_schema": acquisition.SCHEMA_VERSION,
                 "points": sorted(p["points"], key=lambda r: r["point"]),
-                "photos": p["photos"]}
+                "photos": p["photos"],
+                "status": p.get("status", "running"),
+                **run_status.counts(p["photos"], p.get("failed_photos", ())),
+                "failed_photos": p.get("failed_photos", [])}
             if p["benchmark"] is not None:
                 data["tactile_mnist"] = p["benchmark"]
+            if p.get("log_error"):
+                data["log_error"] = p["log_error"]          # an earlier write failed
+            text = json.dumps(data, indent=2, allow_nan=False)
+            pending = p["folder"] / (run_status.CSV_NAME + ".tmp")
+            pending.write_text(run_status.csv_text(p["photos"]), encoding="utf-8")
+            pending.replace(p["folder"] / run_status.CSV_NAME)
             pending = p["folder"] / "procedure.json.tmp"
-            pending.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            pending.write_text(text, encoding="utf-8")
             pending.replace(p["folder"] / "procedure.json")
-        except OSError:
+        except (OSError, ValueError) as e:
+            p["log_error"] = str(e) or type(e).__name__
             return False
         return True
 
@@ -1489,12 +1679,13 @@ class MainWindow(QMainWindow):
         self.measure.benchmark.setEnabled(on)
         if self._benchmark_plate:
             for w in (self.measure.max_force, self.measure.n_steps, self.measure.step_mm, self.measure.hover_mm,
-                      self.measure.fast_speed, self.measure.slow_zone, self.measure.slow_speed):
+                      self.measure.fast_speed, self.measure.slow_zone, self.measure.slow_speed,
+                      self.measure.settle_ms):
                 w.setEnabled(on)
         for b in (self.measure.hover_btn, self.measure.touch_btn, self.measure.step_btn, self.measure.proc_btn,
                   self.measure.pickup_btn, self.measure.dock_x_btn, self.left.home_xy_btn):
             b.setEnabled(on)
-        self.measure.set_dock_state(dock.sensor_on_head())
+        self.measure.set_dock_state(dock.state())
         self._update_next_button(on)
 
     def _part_count(self):
@@ -1534,12 +1725,31 @@ class MainWindow(QMainWindow):
             self.measure.depth_label.setText(f"{contact['object']}: indentation {contact['depth_mm']:.3f} mm, "
                                              f"force {contact['force_g']:.1f} g")
 
+    # The calibrator streams the force 10x per second and stops once its load cell data is older than
+    # [forces] telemetry_max_age_s: a last value older than this is no longer "the force now".
+    LIVE_FORCE_MAX_AGE_S = 1.0
+
     def _photo_tag(self):
-        """For 'Take photo' while measuring: object, indentation from the first touch and the force now."""
+        """For 'Take photo' while measuring: object, indentation from the first touch and the force now.
+        A live force that has gone stale is not used: force_g is NaN (not a number, so it can never
+        pass for a measured value; NaN rather than None so every consumer can still format it),
+        force_stale True and force_note says why."""
         if self._contact is None:
             return None
-        force = self._live_force[-1] if self._live_force else self._contact["force_g"]
+        stale = None
+        if self._live_force:
+            age = time.monotonic() - getattr(self, "_live_force_at", float("-inf"))
+            if age <= self.LIVE_FORCE_MAX_AGE_S:
+                force = self._live_force[-1]
+            else:
+                force = float("nan")
+                stale = (f"No fresh force from the calibrator (last value {age:.1f} s old, limit "
+                         f"{self.LIVE_FORCE_MAX_AGE_S:g} s): the force of this photo is unknown.")
+        else:
+            force = self._contact["force_g"]
         tag = {"object": self._contact["object"], "depth_mm": self._contact["depth_mm"], "force_g": force}
+        if stale:
+            tag["force_stale"], tag["force_note"] = True, stale
         if self._hover_target is not None and self._hover_target.touch_id is not None:
             tag["touch_id"] = self._hover_target.touch_id
         return tag
@@ -1587,6 +1797,9 @@ class MainWindow(QMainWindow):
             return
         if kind == "touch_done":
             self._last_touch_status = msg.get("status")
+            self._last_touch_z = msg.get("z")       # the calibrator's M114 after the stop
+        if kind in ("touch_done", "goto_done"):
+            self._move_ended_at = time.monotonic()  # the move ended at or before this (acquisition record)
         if kind == "hello" and self._proc is not None and self._proc.get("wait_hello"):
             self._proc["wait_hello"] = False
             self._procedure_send_home()
@@ -1688,12 +1901,17 @@ class MainWindow(QMainWindow):
         kind = msg.get("type")
         if kind == "force":
             try:
-                self._live_force.append(float(msg["g"]))
+                g = float(msg["g"])
+                self._live_force.append(g)
+                self._live_force_at = time.monotonic()      # _photo_tag: is the live force fresh?
+                t, _basis = acquisition.sample_time(self._live_force_at, msg.get("t"))
+                self._force_samples.append(acquisition.Sample(g, t))
             except (KeyError, TypeError, ValueError):
                 pass
             return
         if kind == "bye":
             self._live_force.clear()
+            self._force_samples.clear()
         if kind == "hello":
             self.left.link_label.setText("Calibrator connected: follow the steps in the calibration window")
         elif kind == "bye":

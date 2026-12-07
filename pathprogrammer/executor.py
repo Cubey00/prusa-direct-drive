@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from . import config, heightmap
+from . import acquisition, config, heightmap
 from . import program as prog_mod
 from .imagesave import ImageSaver
 
@@ -17,6 +17,17 @@ class RunSummary:
     message: str = ""
     log_path: str = ""              # the run folder
     results: list = field(default_factory=list)
+    images_valid: int = 0
+    images_invalid: int = 0         # captures whose file was not written (marked invalid in images.json)
+
+    @property
+    def status(self):
+        """complete | aborted | failed (see run_status.py): an image that was not saved fails the run."""
+        if self.outcome == "aborted":
+            return "aborted"
+        if self.outcome != "completed" or self.images_invalid:
+            return "failed"
+        return "complete"
 
 
 def _now():
@@ -47,7 +58,9 @@ class RunLog(_JsonFile):
         self.flush()
 
     def finish(self, summary):
-        self.data.update(outcome=summary.outcome, message=summary.message, finished=_now())
+        self.data.update(outcome=summary.outcome, message=summary.message, finished=_now(),
+                         status=summary.status, images_valid=summary.images_valid,
+                         images_invalid=summary.images_invalid)
         self.flush()
 
 
@@ -61,11 +74,30 @@ class ImageIndex(_JsonFile):
             "coordinates": "x, y = gantry position in print (face) coordinates, mm: origin back-left "
                            "corner of the touched face, x right, y toward the front. machine = printer X, Y.",
             "naming": "images/point_<point>_<increment>.tiff; increment k = k-th image target of the point",
+            "force_g": "mean of force_before_g and force_after_g (|force|, g), whether or not it is a valid "
+                       "label: use label_valid / acquisition (pathprogrammer/acquisition.py)",
+            "acquisition_schema": acquisition.SCHEMA_VERSION,
             "images": []})
 
     def add(self, records):
         self.data["images"].extend(records)
         self.flush()
+
+    def finish(self, summary):
+        self.data.update(status=summary.status, images_valid=summary.images_valid,
+                         images_invalid=summary.images_invalid, finished=_now())
+        self.flush()
+
+
+def _image_problem(path, error):
+    """Why the image at `path` is not usable (None when it is): the saver's error, or no/empty file."""
+    if error:
+        return f"not saved: {error}"
+    try:
+        size = path.stat().st_size
+    except OSError:
+        return "not saved: the file is missing"
+    return None if size > 0 else "not saved: the file is empty"
 
 
 def image_name(point_no, k, n):
@@ -82,11 +114,22 @@ def run_program(program, transform, hw, on_event=lambda *a: None, should_abort=l
     if run_dir is None:
         run_dir = config.RUNS_DIR / f"run_{datetime.now():%Y%m%d_%H%M%S}"
     run_dir = Path(run_dir)
-    (run_dir / "images").mkdir(parents=True, exist_ok=True)
-    log = RunLog(program, run_dir, run_name)
-    index = ImageIndex(run_dir, run_name)
-    saver = ImageSaver()
     summary.log_path = str(run_dir)
+    try:                            # no run log, no run: nothing moves before these are on disk
+        (run_dir / "images").mkdir(parents=True, exist_ok=True)
+        log = RunLog(program, run_dir, run_name)
+        index = ImageIndex(run_dir, run_name)
+    except (OSError, ValueError) as e:
+        summary.outcome, summary.message = "error", f"Cannot write the run log in {run_dir}: {e}"
+        on_event("status", summary.message)
+        return summary
+    save_errors = {}                # image file name -> the saver's error
+
+    def on_saved(path, error):
+        if error:
+            save_errors[Path(path).name] = error
+
+    saver = ImageSaver(on_saved)
     (x0, x1), (y0, y1) = config.MACHINE_XY_BOUNDS
     try:
         if mesh is not None:
@@ -130,26 +173,44 @@ def run_program(program, transform, hw, on_event=lambda *a: None, should_abort=l
                 name = image_name(i + 1, k, n_img)
                 saver.put(hw.snap(), run_dir / "images" / name)
                 files[k] = name
+                info = getattr(hw, "last_capture_info", None)      # S07: for the acquisition record
+                return info() if info is not None else None
 
             on_event("status", f"Point {i + 1}/{len(pts)}: touching ({p.describe()}, {p.speed:g} mm/s)")
             res = hw.touch(p, program.settings, capture if n_img else None)
+            saver.wait()            # every image of this point on disk (or failed) before it is published
             records = [{"file": f"images/{files[im['increment']]}", "point": i + 1,
                         "increment": im["increment"], "mode": p.mode.value, "target": im["target"],
                         "unit": p.mode.unit, "force_g": im["force_g"],
                         "force_before_g": im["force_before_g"], "force_after_g": im["force_after_g"],
                         "x": round(fx, 3), "y": round(fy, 3),
                         "machine": [round(pos[0], 3), round(pos[1], 3)],
-                        "z_machine": im["z"], "time": im["t"]}
+                        "z_machine": im["z"], "time": im["t"],
+                        **({"acquisition": im["acquisition"], "label_valid": im["acquisition"]["valid"]}
+                           if "acquisition" in im else {})}
                        for im in res.images if im["increment"] in files]
+            for r in records:       # a failed save is an invalid entry, never a valid record
+                problem = _image_problem(run_dir / r["file"], save_errors.get(Path(r["file"]).name))
+                r.update(valid=problem is None, invalid_reason=problem)
+            bad = [r for r in records if not r["valid"]]
+            summary.images_valid += len(records) - len(bad)
+            summary.images_invalid += len(bad)
             if records:
                 index.add(records)
             result = res.to_dict()
             result["images"] = [r["file"] for r in records]
+            if bad:
+                result["invalid_images"] = [r["file"] for r in bad]
             log.add({"index": i + 1, "face": [p.x, p.y], "machine": [X, Y], "measured_face": [fx, fy],
                      "mode": p.mode.value, "value": p.value, "speed": p.speed, "image_step": p.image_step,
                      "started": t_start, "finished": _now(), **result})
             summary.results.append(res)
             on_event("point_finished", i, res)
+            if bad:                 # stop: a full disk or a broken folder will not get better
+                summary.outcome = "failed"
+                summary.message = (f"Point {i + 1}: {len(bad)} image(s) not saved "
+                                   f"({'; '.join(r['invalid_reason'] for r in bad)})")
+                break
             if res.status != "ok":
                 summary.outcome = "aborted" if res.status == "aborted" else "failed"
                 summary.message = f"Point {i + 1}: {res.status}" + (f" ({res.message})" if res.message else "")
@@ -166,9 +227,19 @@ def run_program(program, transform, hw, on_event=lambda *a: None, should_abort=l
         except Exception as e:
             summary.message += f" (close failed: {e})"
         saver.close()
-        if saver.errors:
-            summary.message += f" (image save errors: {'; '.join(saver.errors)})"
-        log.finish(summary)
+        late = [e for e in saver.errors if e.split(":", 1)[0] not in
+                {Path(r["file"]).name for r in index.data["images"]}]
+        if late:            # failed saves of images that never got a record (e.g. the run ended mid-touch)
+            summary.message += f" (image save errors: {'; '.join(late)})"
+        if summary.images_invalid and summary.outcome == "completed":
+            summary.outcome = "failed"
+        for doc in (index, log):
+            try:
+                doc.finish(summary)
+            except (OSError, ValueError) as e:
+                if summary.outcome == "completed":
+                    summary.outcome = "failed"
+                summary.message += f" ({doc.path.name} could NOT be written: {e})"
     on_event("status", summary.message)
     return summary
 

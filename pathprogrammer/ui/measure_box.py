@@ -1,10 +1,12 @@
 """Measure: drive the sensor to the parts of the plate. First step: hover just above point 1."""
-from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel, QPushButton,
-                               QSpinBox, QVBoxLayout)
+from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
+                               QLineEdit, QPushButton, QSpinBox, QVBoxLayout)
 
 from .. import measure, tactile_mnist
 from ..measure import HOVER_TEXT
 from .style import action_button, add_input_help_row
+
+SETTLE_MS = 500.0     # default photo settle time of the whole measuring procedure (measure/settle_ms)
 
 INDIGO, INDIGO_DARK = "#4f46e5", "#4338ca"
 GREEN, GREEN_DARK = "#16a34a", "#15803d"
@@ -51,6 +53,30 @@ class MeasureBox(QGroupBox):
         proc_row.addWidget(self.proc_btn, 1)
         proc_row.addLayout(form)
 
+        # --- what is measured with what: saved in each run's run_manifest.json ---
+        def line(placeholder):
+            w = QLineEdit()
+            w.setPlaceholderText(placeholder)
+            return w
+        self.material_id = line("e.g. PETG, batch 3")
+        self.specimen_id = line("e.g. plate 01, print 2")
+        self.sensor_id = line("e.g. sensor A, elastomer 2")
+        self.notes = line("Notes for this run")
+        ident = QHBoxLayout()
+        ident.setContentsMargins(0, 0, 0, 0)
+        for fields in ((("Material", self.material_id, "Material of the printed objects (and batch). Saved in "
+                         "run_manifest.json of every procedure run; empty = recorded as unknown."),
+                        ("Specimen", self.specimen_id, "Which specimen or print is measured. Saved in "
+                         "run_manifest.json; empty = recorded as unknown.")),
+                       (("Sensor", self.sensor_id, "Which sensor assembly (elastomer, optics, mounting) is on "
+                         "the head. Saved in run_manifest.json; empty = recorded as unknown."),
+                        ("Notes", self.notes, "Free text saved in run_manifest.json with the run."))):
+            column = QFormLayout()
+            column.setContentsMargins(0, 0, 0, 0)
+            for label, widget, explanation in fields:
+                add_input_help_row(column, label, widget, explanation)
+            ident.addLayout(column, 1)
+
         # --- how the sensor approaches a part (also for the buttons below) ---
         def spin(lo, hi, value, decimals, step, suffix, tip):
             w = QDoubleSpinBox()
@@ -74,10 +100,17 @@ class MeasureBox(QGroupBox):
         self.slow_speed = spin(0.02, 0.5, measure.SLOW_SPEED, 2, 0.05, " mm/s",
                                "Contact-search speed in millimeters per second. It applies to the whole search "
                                "in Tactile MNIST. Lower speeds give the load cell more time to detect contact.")
+        self.settle_ms = spin(0.0, 10000.0, SETTLE_MS, 0, 100.0, " ms",
+                              "Whole measuring procedure: how long the bed stands still after each touch or "
+                              "step before the photo is asked for. The force can still relax during this "
+                              "time (force mode stops at the target, it does not hold the force). Saved in "
+                              "procedure.json and run_manifest.json; every photo also records the time that "
+                              "really passed since the move ended.")
         approach = QFormLayout()
         approach.setContentsMargins(0, 0, 0, 0)
         for label, widget in (("Hover height", self.hover_mm), ("Fast approach", self.fast_speed),
-                              ("Slow last part", self.slow_zone), ("Slow speed", self.slow_speed)):
+                              ("Slow last part", self.slow_zone), ("Slow speed", self.slow_speed),
+                              ("Photo settle time", self.settle_ms)):
             add_input_help_row(approach, label, widget, widget.toolTip())
         self.hover_btn = QPushButton(f"Hover {HOVER_TEXT} above point 1")
         self.hover_btn.setToolTip("The bed lowers to a safe height, the head drives to the first part of the "
@@ -169,6 +202,7 @@ class MeasureBox(QGroupBox):
         lay = QVBoxLayout(self)
         lay.addLayout(pickup_row)
         lay.addLayout(proc_row)
+        lay.addLayout(ident)
         lay.addLayout(approach)
         lay.addWidget(self.benchmark)
         lay.addWidget(self.hover_btn)
@@ -208,6 +242,12 @@ class MeasureBox(QGroupBox):
             uncertainty_mm=self.z_uncertainty.value(), positioning_mm=self.xy_uncertainty.value(),
             steps=self.n_steps.value(), step_mm=self.step_mm.value(), hover_mm=self.hover_mm.value())
 
+    IDENTITY = ("material_id", "specimen_id", "sensor_id", "notes")
+
+    def identity(self):
+        """Material / specimen / sensor ids and notes as typed (run_manifest.identity makes "" null)."""
+        return {k: getattr(self, k).text() for k in self.IDENTITY}
+
     def set_hover_text(self, mm):
         """The buttons name the hover height that is set."""
         t = f"{mm:g} mm"
@@ -217,8 +257,19 @@ class MeasureBox(QGroupBox):
         self.next_btn.setToolTip("The bed first lowers to a safe height (the sensor goes up, clear of all "
                                  f"parts), the head drives to the next part and the sensor stops {t} above its top")
 
-    def set_dock_state(self, on_head):
-        self.dock_label.setText("Sensor: on the head" if on_head else "Sensor: in its holder")
+    def set_dock_state(self, state):
+        """dock.ON_HEAD / IN_HOLDER / UNKNOWN (a bool still means on the head / in the holder)."""
+        import dock
+        if isinstance(state, bool):
+            state = dock.ON_HEAD if state else dock.IN_HOLDER
+        text = {dock.ON_HEAD: "Sensor: on the head", dock.IN_HOLDER: "Sensor: in its holder"}.get(
+            state, "Sensor: unknown")
+        self.dock_label.setText(text)
+        self.dock_label.setToolTip("" if state in (dock.ON_HEAD, dock.IN_HOLDER) else
+                                   "The app does not know where the sensor is, so homing is refused. "
+                                   + dock.RESOLVE_UNKNOWN)
+        self.dock_label.setStyleSheet("color: #64748b; font-weight: normal;" if state != dock.UNKNOWN
+                                      else "color: #c00000; font-weight: bold;")
 
     def set_status(self, text, level="info"):
         color = {"info": "#64748b", "ok": "#16a34a", "busy": "#2563eb", "error": "#c00000"}[level]
