@@ -135,6 +135,12 @@ measured = false
 px_per_mm_head = [[225.522, 42.730], [10.149, -193.073]]
 orientation_measured_at = "2026-12-03T12:33:03"
 orientation_source = "C:\\Users\\Semal\\Desktop\\TU Delft\\BEP\\prusa-direct-drive\\photos\\autocal_2026-12-03_12-33-03"
+# The round sensor window in the image: the live preview shows only this circle (outside it the image
+# is often blown out) and the dynamic range per channel is measured inside it. Centre [x, y] as
+# fraction of the frame's width / height, radius as fraction of its short side. Set with "Circle..."
+# in Photo control. NOT measured.
+roi_centre = [0.500, 0.500]
+roi_radius = 0.5
 
 [forces]
 contact_g = 5.0                    # |force| that counts as contact
