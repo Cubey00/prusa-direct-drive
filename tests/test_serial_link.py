@@ -207,3 +207,42 @@ def test_optical_cancel_breaks_forever_busy_acknowledgement_and_allows_stop(fake
 ])
 def test_bed_up_jog_refused_when_the_sensor_touches(dz, force, refused):
     assert (gc.bed_up_refusal(dz, force, 100.0) is not None) == refused
+
+
+class _PositionSerial(FakeSerial):
+    """Also answers M114 with a position line before its ok, like the printer."""
+
+    def write(self, data):
+        for cmd in data.decode().split("\n"):
+            if cmd.strip() == "M114":
+                self.written.append("M114")
+                self.lines.put("X:1.00 Y:2.00 Z:3.00 E:0.00 Count A:0 B:0 Z:0")
+                self.lines.put("ok")
+            elif cmd.strip():
+                super().write((cmd + "\n").encode())
+
+
+def test_a_bare_m410_does_not_leave_the_replies_one_command_behind(fake_port, monkeypatch):
+    """STOP from the path programmer sends M410 without a resync; its 'ok' arrives unasked. Before,
+    the next M114 read that 'ok' (no position: 'Could not parse M114 response') and every reply
+    after it came one command late."""
+    class Lease:
+        def __init__(self, name):
+            pass
+
+        def acquire(self):
+            return self
+
+        def release(self):
+            pass
+    monkeypatch.setattr(gc, "DeviceLease", Lease)
+    port = _PositionSerial()
+    fake_port.append(port)
+    gc.connect()
+    try:
+        gc._quickstop()                                   # bare M410: an unasked 'ok' is now waiting
+        assert gc.read_position() == (1.0, 2.0, 3.0)
+        assert port.written[:2] == ["M410", "M118 resync%d" % gc._sync_count]
+        assert gc.send_gcode("G90").strip() == "ok" and not gc._resync_due.is_set()
+    finally:
+        gc.disconnect()

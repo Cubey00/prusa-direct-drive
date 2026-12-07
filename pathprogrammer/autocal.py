@@ -17,6 +17,10 @@ from scipy import ndimage
 DOWNSAMPLE = 4          # analyse at 1/4 resolution: plenty for a blob of millimetres, 16x faster
 BLUR_PX = 3.0           # gaussian sigma (downsampled pixels) against sensor noise
 MIN_STRENGTH = 10.0     # blob peak / noise level below this: no imprint seen (pure noise reaches ~5)
+FRINGE_BAND = (1.5, 6.0)  # downsampled px: the fine rings of an imprint (difference of two blurs)
+FRINGE_MIN = 15.0       # their local energy / noise: an imprint also counts above this. Measured on
+                        # 2026-12-07 photos: touches 32-92, pure noise <= 7, a smooth light change
+                        # over the gel (sigma >= 60 px) <= 11
 
 
 class AutoCalError(Exception):
@@ -124,11 +128,28 @@ def radial_votes(diff, inside=None):
     return np.where(inside, acc, 0.0) if inside is not None else acc
 
 
+def _strength(full, inside):
+    """(peak inside the window - median) / robust noise, both of the whole frame."""
+    med = float(np.median(full))
+    noise = float(np.median(np.abs(full - med))) * 1.4826 + 1e-6
+    peak = float((full if inside is None else np.where(inside, full, 0.0)).max())
+    return (peak - med) / noise
+
+
+def fringe_strength(diff, inside=None):
+    """Local energy of the fine structure (FRINGE_BAND) of after - before: (peak inside the window -
+    median) / noise. High for the rings of an imprint, low for a smooth change of the light."""
+    lo, hi = FRINGE_BAND
+    band = ndimage.gaussian_filter(diff, lo) - ndimage.gaussian_filter(diff, hi)
+    return _strength(ndimage.gaussian_filter(np.abs(band), hi), inside)
+
+
 def contact_centre(before, after, factor=DOWNSAMPLE, blur=BLUR_PX, min_strength=MIN_STRENGTH,
                    disc=None, polarity=None, inner=0.85):
     """Centre of the imprint: the centre of the rings (or star) in after - before, found by letting
     its edges vote (radial_votes), the centre of the part of the votes above PATTERN_LEVEL of their
-    maximum. The contrast check (no imprint -> AutoCalError) uses the plain difference.
+    maximum. The contrast check (no imprint -> AutoCalError) uses the plain difference, or else the
+    energy of its fine rings (fringe_strength: a light change over the whole gel is no imprint).
     disc: only look inside the sensor's window (inner x its radius: the rim and the corners are no
     imprint). polarity is accepted for compatibility; a star has both signs, so both count.
     Raises AutoCalError when there is no clear imprint."""
@@ -140,19 +161,23 @@ def contact_centre(before, after, factor=DOWNSAMPLE, blur=BLUR_PX, min_strength=
     # noise level from the whole frame, as it is (most of it doesn't change); NOT from the window
     # alone (a star changes nearly all of it) and not with the masked-out zeros counted (they made
     # the noise ~0 and the check pass always)
-    med = float(np.median(full))
-    noise = float(np.median(np.abs(full - med))) * 1.4826 + 1e-6
-    d = full
+    inside = None
     if disc is not None:
-        yy, xx = np.mgrid[0:d.shape[0], 0:d.shape[1]]
+        yy, xx = np.mgrid[0:full.shape[0], 0:full.shape[1]]
         cx, cy, r = (disc.x + 0.5) / factor - 0.5, (disc.y + 0.5) / factor - 0.5, disc.r / factor
         inside = (xx - cx) ** 2 + (yy - cy) ** 2 <= (inner * r) ** 2
-        d = np.where(inside, full, 0.0)
-    peak = float(d.max())                     # the imprint itself: inside the window
-    strength = (peak - med) / noise
+    d = full if inside is None else np.where(inside, full, 0.0)
+    strength = _strength(full, inside)
     if strength < min_strength:
-        raise AutoCalError(f"No imprint of the cone in the photos (contrast {strength:.1f}, need "
-                           f"{min_strength:g}): did the sensor touch it, and is the light on?")
+        # On 2026-12-07 the whole gel got brighter during the touch on cone 2: that counted as
+        # noise (4.5 instead of ~2) and a clear imprint (peak 55; the first touch of cone 1 had 70)
+        # read as contrast 8. An imprint has fine rings, a light change is smooth: their energy
+        # counts as a second measure.
+        fringe = fringe_strength(a - b, inside)
+        if fringe < FRINGE_MIN:
+            raise AutoCalError(f"No imprint of the cone in the photos (contrast {strength:.1f}, need "
+                               f"{min_strength:g}; fine rings {fringe:.1f}, need {FRINGE_MIN:g}): did "
+                               "the sensor touch it, and is the light on?")
     votes = radial_votes(a - b, inside if disc is not None else None)
     w = np.clip(votes - PATTERN_LEVEL * votes.max(), 0, None)
     cy, cx = ndimage.center_of_mass(w)

@@ -107,7 +107,7 @@ polymer_protrusion = 5.0           # how far the polymer sticks out below the ho
 # (parallel to the door) to pickup X; forward to the pickup Y, the last slow_mm at slow_speed; the
 # magnet clicks the sensor on; settle_s still; straight back to lineup_y; on to the first part.
 # The sensor goes back into the holder by hand (the magnets don't let go by themselves).
-pickup = [0.000, -17.500, 112.000]      # head X, Y, Z where the magnet clicks the sensor on (Y 0.5 mm short of the screen value -18)
+pickup = [4.000, -17.500, 112.000]      # head X, Y, Z where the magnet clicks the sensor on (Y 0.5 mm short of the screen value -18)
 lineup_y = 42.0                    # head Y behind the holder where it may move along X (the old front stop)
 slow_mm = 5.0                      # last part of the approach, slower
 fast_speed = 50.0                  # mm/s

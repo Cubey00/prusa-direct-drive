@@ -111,6 +111,35 @@ def test_no_imprint_is_refused():
         autocal.contact_centre(frame(rng), frame(rng))
 
 
+def _glow(amp, sigma, at=(330.0, 400.0)):
+    """The whole gel a bit brighter (the light changed during the touch): smooth, no rings."""
+    return amp * np.exp(-((XX - at[0]) ** 2 + (YY - at[1]) ** 2) / (2 * sigma ** 2))
+
+
+def _rings(at, amp=25.0):
+    """An imprint as on the printer: concentric fine rings around the tip, fading outwards."""
+    r = np.hypot(XX - at[0], YY - at[1])
+    return amp * np.cos(r / 5.0) * np.exp(-r / 60.0)
+
+
+def test_an_imprint_with_rings_counts_although_the_light_changed_too():
+    """2026-12-07, cone 2: a clear imprint, but the whole gel got brighter during the touch; that
+    counted as noise and the contrast read 8 (need 10). The fine rings count as a second measure
+    (min_strength forced out of reach here, so only the ring check can let it through)."""
+    rng = np.random.default_rng(3)
+    before, after = frame(rng), frame(rng) + _glow(40.0, 120.0) + _rings((480.0, 260.0))
+    c = autocal.contact_centre(before, after, disc=autocal.Disc(*DISC), min_strength=1e9)
+    assert np.hypot(c.x - 480.0, c.y - 260.0) < 10.0
+
+
+def test_a_smooth_light_change_alone_is_no_imprint():
+    rng = np.random.default_rng(4)
+    before = frame(rng)
+    with pytest.raises(autocal.AutoCalError, match="fine rings"):
+        autocal.contact_centre(before, frame(rng) + _glow(40.0, 150.0), disc=autocal.Disc(*DISC),
+                               min_strength=1e9)
+
+
 def test_scale_and_correction_bring_the_imprint_to_the_centre():
     c0 = np.array([300.0, 200.0])
     cx, cy = c0 + J_TRUE[:, 0] * 1.0, c0 + J_TRUE[:, 1] * 1.0

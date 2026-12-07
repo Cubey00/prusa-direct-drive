@@ -44,6 +44,11 @@ _write_lock = threading.Lock()  # serialize command dispatch with immediate STOP
 _stop = threading.Event()   # set while a stop is in progress; long-running moves check it
 _closing = threading.Event()  # set by disconnect(): a command still waiting for its 'ok' gives up
 _sync_count = 0
+# Set by every M410 (_quickstop): its 'ok' (and the cut-short command's) is still on the line. The
+# next command resyncs first; without it every reply came one command late after a STOP from the
+# path programmer (2026-12-07: M114 read a bare 'ok', 'Could not parse M114 response', and a G1 got
+# the stale 'ok' at once, so moves were not waited for).
+_resync_due = threading.Event()
 
 _POS_RE = re.compile(r'X:(-?\d+(?:\.\d+)?)\s+Y:(-?\d+(?:\.\d+)?)\s+Z:(-?\d+(?:\.\d+)?)')
 
@@ -161,6 +166,7 @@ def connect():
         try:
             _closing.clear()
             _ser = serial.Serial(port, BAUD, timeout=1)
+            _resync_due.clear()           # a new port has no stale replies
             time.sleep(CONNECT_SETTLE)    # let the printer finish its serial handshake
             _ser.reset_input_buffer()     # discard boot chatter
             _device_lease = lease
@@ -276,6 +282,8 @@ def _send(cmd, timeout=30, *, cancel=None):
     The printer still sends 'ok' after an error, so an error is raised only
     once that 'ok' is read; otherwise the next command would take it as its own."""
     connect()
+    if _resync_due.is_set():
+        _resync_serial()
     ser = _ser
     _last_cmd[:] = [cmd, time.monotonic()]
     _count_move(cmd)
@@ -307,6 +315,8 @@ def _send_nowait(cmd):
     pending 'ok' with _resync_serial() (halt_move does). The printer answers a G1 only once the
     move is done, so this is the only way to watch the load cell while a move runs."""
     connect()
+    if _resync_due.is_set():
+        _resync_serial()
     _last_cmd[:] = [cmd, time.monotonic()]
     _count_move(cmd)
     _write_line(_ser, f"{cmd}\n".encode())
@@ -340,6 +350,7 @@ def _resync_serial(timeout=15):
     Replies come back in order, so everything before the echo of a unique
     marker is left over from aborted commands (including the M410 'ok')."""
     global _sync_count
+    _resync_due.clear()      # the marker below also covers an M410 sent before this point
     _sync_count += 1
     marker = f"resync{_sync_count}"
     ser = _ser
@@ -360,10 +371,13 @@ def _resync_serial(timeout=15):
 def _quickstop():
     """M410: abort the current move and flush the planner.
     Deliberately NOT under _lock: whoever holds it may be blocked waiting on
-    an M400 that only finishes once the motion is stopped. Does nothing when not connected."""
+    an M400 that only finishes once the motion is stopped. Does nothing when not connected.
+    The next _send/_send_nowait resyncs the link first (_resync_due), so a bare M410 (STOP from
+    the path programmer, closing the calibrator) never leaves the replies one command behind."""
     ser = _ser
     if ser is None or not ser.is_open:
         return
+    _resync_due.set()        # its 'ok' arrives unasked: the next command resyncs first
     try:
         _write_line(ser, b"\nM410\n")
     except (serial.SerialException, OSError, PrinterError):

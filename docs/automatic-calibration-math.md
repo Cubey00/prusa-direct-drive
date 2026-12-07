@@ -92,8 +92,21 @@ $$S=\frac{\max_{M=1} d - m}{\hat\sigma}$$
 
 where the maximum is taken only inside the window mask $M$ of step 5.
 
-If $S < 10$ there is **no imprint** and the calibration stops with an error. Pure noise reaches
-about 5; real imprints on the printer scored about 50 to 170.
+If $S < 10$ a second measure decides (below); if that is low too, there is **no imprint** and the
+calibration stops with an error. Pure noise reaches about 5; real imprints on the printer scored
+about 50 to 170.
+
+**Second measure: the fine rings.** On 2026-12-07 the whole gel got brighter during the touch on
+cone 2. That broad change raised $m$ and $\hat\sigma$ (4.5 instead of about 2) and a clear imprint
+(peak 55; the first touch of cone 1 had 70) scored $S = 8$. An imprint has fine rings, a light change
+is smooth, so the fine structure of the difference is measured as well: a difference of two blurs
+($\sigma$ 1.5 and 6 px, `FRINGE_BAND`), its absolute value blurred again with $\sigma = 6$ (the local
+ring energy $e$), and the same robust ratio
+
+$$F=rac{\max_{M=1} e - \operatorname{med}(e)}{1.4826\cdot\operatorname{med}ig(|e-\operatorname{med}(e)|ig)}$$
+
+An imprint also counts when $F \ge 15$ (`FRINGE_MIN`). On the photos of that day: touches 32 to 92,
+pure noise at most 7, a smooth light change over the gel (width $\ge$ 60 px) at most 11.
 
 > **Why the whole frame for the noise?** Most of the frame does not change, so its median and MAD
 > measure the noise. An earlier version took them over the masked image, where the zeros outside
@@ -312,6 +325,7 @@ contact heights, and a computed cone has no measured height.
 | `BUSY_SIGMA` | 10 px | width over which line density is averaged |
 | `PATTERN_LEVEL` | 0.5 | part of the density map used for the centre |
 | `MIN_STRENGTH` | 10 | minimum contrast $S$ for an imprint |
+| `FRINGE_BAND`, `FRINGE_MIN` | 1.5 / 6 px, 15 | the fine rings: an imprint also counts with $F \ge 15$ |
 | inner mask | 0.85 $r$ | part of the window searched |
 | `DAMP` | 0.85 | part of the correction moved |
 | `TOL_MM` | 0.5 mm | accept when the correction is smaller |
