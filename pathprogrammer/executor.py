@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from . import acquisition, config, heightmap
+from . import acquisition, config, heightmap, run_folder
 from . import program as prog_mod
 from .imagesave import ImageSaver
 
@@ -50,7 +50,8 @@ class _JsonFile:
 class RunLog(_JsonFile):
     def __init__(self, program, run_dir, run_name=""):
         super().__init__(Path(run_dir) / "run_log.json",
-                         {"run_name": run_name, "started": _now(), "program": prog_mod.to_dict(program),
+                         {"run_id": Path(run_dir).name, "run_name": run_name, "started": _now(),
+                          "program": prog_mod.to_dict(program),
                           "points": [], "outcome": None})
 
     def add(self, record):
@@ -69,7 +70,7 @@ class ImageIndex(_JsonFile):
 
     def __init__(self, run_dir, run_name=""):
         super().__init__(Path(run_dir) / "images.json", {
-            "run_name": run_name, "started": _now(),
+            "run_id": Path(run_dir).name, "run_name": run_name, "started": _now(),
             "exposure_us": config.CAMERA_EXPOSURE_US,
             "coordinates": "x, y = gantry position in print (face) coordinates, mm: origin back-left "
                            "corner of the touched face, x right, y toward the front. machine = printer X, Y.",
@@ -105,10 +106,16 @@ def image_name(point_no, k, n):
 
 
 def run_program(program, transform, hw, on_event=lambda *a: None, should_abort=lambda: False,
-                run_dir=None, mesh=None, run_name=""):
+                run_dir=None, mesh=None, run_name="", reserved=False):
     """on_event(kind, *args): ("status", msg), ("point_started", i), ("point_finished", i, result).
-    Any touch status other than "ok" ends the run. Everything goes into run_dir: run_log.json,
-    images.json, images/*.tiff and (with a mesh) heightmap.csv/.png."""
+    Any touch status other than "ok" ends the run. Everything goes into the run folder: run_log.json,
+    images.json, images/*.tiff and (with a mesh) heightmap.csv/.png.
+
+    The run folder is always this run's own (run_folder.py): reserved=True means the caller already
+    reserved `run_dir` with run_folder.reserve (it must exist and is never created here); otherwise
+    `run_dir` (default <runs folder>/run_<date_time>) is the wanted name and a new folder is
+    reserved now (name, name_2, ... when taken). summary.log_path is the folder actually used; its
+    name is `run_id` in run_log.json and images.json."""
     pts = program.points
     summary = RunSummary(total=len(pts))
     if run_dir is None:
@@ -116,7 +123,9 @@ def run_program(program, transform, hw, on_event=lambda *a: None, should_abort=l
     run_dir = Path(run_dir)
     summary.log_path = str(run_dir)
     try:                            # no run log, no run: nothing moves before these are on disk
-        (run_dir / "images").mkdir(parents=True, exist_ok=True)
+        run_dir = run_folder.require(run_dir) if reserved else run_folder.reserve(run_dir.parent, run_dir.name)
+        summary.log_path = str(run_dir)
+        (run_dir / "images").mkdir(exist_ok=False)
         log = RunLog(program, run_dir, run_name)
         index = ImageIndex(run_dir, run_name)
     except (OSError, ValueError) as e:
@@ -253,10 +262,11 @@ try:
         status = Signal(str)
         finished = Signal(object)
 
-        def __init__(self, program, transform, hw, run_dir, mesh=None, run_name=""):
+        def __init__(self, program, transform, hw, run_dir, mesh=None, run_name="", reserved=False):
             super().__init__()
             self.program, self.transform, self.hw = program, transform, hw
             self.run_dir, self.mesh, self.run_name = Path(run_dir), mesh, run_name
+            self.reserved = reserved          # run_dir already reserved by the caller (run_folder.reserve)
             self._abort = False
 
         @Slot()
@@ -265,7 +275,8 @@ try:
                 {"status": self.status, "point_started": self.pointStarted,
                  "point_finished": self.pointFinished}[kind].emit(*args)
             summary = run_program(self.program, self.transform, self.hw, on_event, lambda: self._abort,
-                                  run_dir=self.run_dir, mesh=self.mesh, run_name=self.run_name)
+                                  run_dir=self.run_dir, mesh=self.mesh, run_name=self.run_name,
+                                  reserved=self.reserved)
             self.finished.emit(summary)
 
         def abort(self):

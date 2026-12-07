@@ -19,6 +19,8 @@ import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import run_folder
+
 SCHEMA_VERSION = 1
 FILE_NAME = "run_manifest.json"
 PROJECT_DIR = Path(__file__).resolve().parent.parent
@@ -179,15 +181,19 @@ def identity(fields):
 
 def build(*, run_id, started, settings=None, plate_path=None, acquisition=None, sensor=None,
           sensor_profile=None, procedure=None, calibration_source=None, camera_orientation=None,
-          firmware=None, software=None, load_cell_path=LOAD_CELL_FILE):
+          firmware=None, software=None, load_cell_path=LOAD_CELL_FILE, folder_reserved=False):
     """The manifest dict. `started` is a datetime (naive = local time). `software` defaults to
-    `git_info()`; `firmware` stays null unless given (the app does not query the printer for it)."""
+    `git_info()`; `firmware` stays null unless given (the app does not query the printer for it).
+    `folder_reserved` True: `run_id` is the name of a folder this run reserved exclusively
+    (run_folder.reserve), so the id is unique among the runs in that parent folder and
+    validate_run treats a different folder name as an error."""
     if started.tzinfo is None:
         started = started.astimezone()
     data = {
         "schema_version": SCHEMA_VERSION,
         "kind": "measure_procedure",
-        "run": {"id": run_id, "start_local": started.isoformat(timespec="seconds"),
+        "run": {"id": run_id, "folder_reserved": bool(folder_reserved),
+                "start_local": started.isoformat(timespec="seconds"),
                 "start_utc": started.astimezone(timezone.utc).isoformat(timespec="seconds")},
         "software": software if software is not None else git_info(),
         "firmware": {"version": _text(firmware)},
@@ -209,10 +215,15 @@ def build(*, run_id, started, settings=None, plate_path=None, acquisition=None, 
 
 def write(folder, manifest, plate_path=None):
     """Write `manifest` as <folder>/run_manifest.json (tmp + replace) and copy the plate manifest
-    next to it. Raises ManifestError (an OSError) with the reason when either fails."""
+    next to it. `folder` must be the run's own folder, already reserved with
+    `run_folder.reserve` (it is never created here, and a manifest already in it is never
+    overwritten: one folder, one run). Raises ManifestError (an OSError) with the reason when
+    anything fails."""
     folder = Path(folder)
     try:
-        folder.mkdir(parents=True, exist_ok=True)
+        run_folder.require(folder)
+        if (folder / FILE_NAME).exists():
+            raise ManifestError(f"{folder} already holds a {FILE_NAME} (another run): not overwritten")
         copy = (manifest.get("plate") or {}).get("manifest_copy")
         if plate_path and copy:
             source = Path(plate_path).with_suffix(".json")

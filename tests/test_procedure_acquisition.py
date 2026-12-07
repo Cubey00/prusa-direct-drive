@@ -6,6 +6,8 @@ import time
 
 import pytest
 
+from pathprogrammer import acquisition
+
 from tests.test_calibration_wizard import FakeServer, msg, plate, win   # noqa: F401 (fixtures)
 from tests.test_procedure import reach_and_touch, run, start, wait      # noqa: F401 (fixture)
 
@@ -24,7 +26,7 @@ def capture_and_save(w, qtbot, n, *, force_after=None, frame_delay_s=0.0, shift_
                                          "start_after_request": True, "exposure_us": 20000.0,
                                          "camera": {"device_timestamp": 42}}
     if force_after is not None:
-        msg(w, "force", g=force_after, t=time.monotonic())
+        msg(w, "force", g=force_after, t=acquisition.now())
     path.write_bytes(b"tif")
     w.photo.photoSaved.emit(path, None)
     return path

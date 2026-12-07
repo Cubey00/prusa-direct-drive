@@ -114,6 +114,7 @@ def test_write_is_atomic_and_copies_the_plate_manifest(tmp_path):
     assert data["plate"]["plate_id"] == 1 and data["plate"]["manifest_copy"] == "plate_01.json"
     assert data["plate"]["model_sha256"] == rm.sha256_of(plate)
     run = tmp_path / "run"
+    run.mkdir()                                     # reserved by the caller (run_folder.reserve)
     path = rm.write(run, data, plate)
     assert json.loads(path.read_text()) == data
     assert json.loads((run / "plate_01.json").read_text()) == {"plate": 1, "parts": []}
@@ -125,3 +126,16 @@ def test_write_failure_raises_a_clear_error(tmp_path):
     blocker.write_text("not a folder")
     with pytest.raises(rm.ManifestError, match="Cannot write run_manifest.json"):
         rm.write(blocker / "run", build(tmp_path))
+
+
+def test_write_never_creates_the_folder_or_overwrites_a_manifest(tmp_path):
+    with pytest.raises(rm.ManifestError, match="must be reserved first"):
+        rm.write(tmp_path / "not_reserved", build(tmp_path))
+    assert not (tmp_path / "not_reserved").exists()
+    run = tmp_path / "run"
+    run.mkdir()
+    rm.write(run, build(tmp_path))
+    before = (run / rm.FILE_NAME).read_text()
+    with pytest.raises(rm.ManifestError, match="already holds"):
+        rm.write(run, build(tmp_path, run_id="other"))
+    assert (run / rm.FILE_NAME).read_text() == before

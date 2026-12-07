@@ -39,7 +39,7 @@ def save_photo(w, qtbot, n, steady=True):
     frame right at the request and the calibrator then streams the same force again, so the S07
     acquisition record has a fresh, unchanged force before and after the capture (a valid label).
     steady=False: nothing is streamed after the request (for tests of a stale force)."""
-    import time
+    from pathprogrammer import acquisition
     wait(qtbot, lambda: len(w._shots) >= n)
     path = w._shots[n - 1]
     p = w._proc
@@ -47,7 +47,7 @@ def save_photo(w, qtbot, n, steady=True):
         requested = p["acq"]["requested"]
         w.photo.feed._captures[str(path)] = {"requested_mono_s": requested, "frame_mono_s": requested,
                                              "start_after_request": True}
-        msg(w, "force", g=w._live_force[-1], t=time.monotonic())
+        msg(w, "force", g=w._live_force[-1], t=acquisition.now())
     path.write_bytes(b"II*\x00" + bytes(16))                 # a TIFF header, enough for validate_run
     w.photo.photoSaved.emit(path, None)
     return path
@@ -454,7 +454,7 @@ def test_a_stale_force_photo_is_a_valid_image_with_an_invalid_label(run, qtbot):
     assert report.ok and any("no valid force label" in x["message"] for x in report.warnings), report.text()
 
 
-def test_a_failed_log_write_ends_the_run_visibly(run, qtbot):
+def test_a_failed_log_write_ends_the_run_visibly(run, qtbot, monkeypatch):
     w = run
     start(w, steps=2)
     reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
@@ -463,17 +463,23 @@ def test_a_failed_log_write_ends_the_run_visibly(run, qtbot):
     msg(w, "touch_done", ok=True, status="ok", message="", z=93.1, force_g=40.0)
     wait(qtbot, lambda: len(w._shots) == 2)
     w._shots[1].write_bytes(b"II*\x00" + bytes(16))
-    folder.chmod(0o555)                                     # disk full / read-only: procedure.json can't change
-    try:
-        w.photo.photoSaved.emit(w._shots[1], None)
-        wait(qtbot, lambda: len(w.server.gotos) == 2)       # the sensor is still lifted clear
-        assert len(w.server.steps) == 1                     # no further step
-        msg(w, "goto_done", label="point 1", ok=True, message="")
-        wait(qtbot, lambda: w._proc is None)
-        text = w.measure.status.text()
-        assert "procedure.json could NOT be written" in text and "[failed]" in text
-    finally:
-        folder.chmod(0o755)
+    # disk full / read-only: procedure.json can't change. Not chmod: a read-only folder still takes
+    # writes on Windows, so every write into the run folder fails here instead.
+    real_write = Path.write_text
+
+    def full(self, *a, **k):
+        if self.parent == folder:
+            raise OSError(28, "No space left on device")
+        return real_write(self, *a, **k)
+    monkeypatch.setattr(Path, "write_text", full)
+    w.photo.photoSaved.emit(w._shots[1], None)
+    wait(qtbot, lambda: len(w.server.gotos) == 2)           # the sensor is still lifted clear
+    assert len(w.server.steps) == 1                         # no further step
+    msg(w, "goto_done", label="point 1", ok=True, message="")
+    wait(qtbot, lambda: w._proc is None)
+    text = w.measure.status.text()
+    assert "procedure.json could NOT be written" in text and "[failed]" in text
+    monkeypatch.setattr(Path, "write_text", real_write)
     data = json.loads((folder / "procedure.json").read_text())
     assert data["status"] == "running" and len(data["photos"]) == 1     # the last good write
     report = _validate(folder)

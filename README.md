@@ -430,10 +430,43 @@ All settings are remembered per laptop.
    - up to the safe height and on to the next part.
 3. At the end the sensor goes back up above the last part. **STOP** ends it at once.
 
-Each run gets **one folder**: `photos/<date_start time>/` (e.g. `photos/2026-11-25_15-24-13/`) with:
+**What is locked while a run is under way** (normal and Tactile MNIST plates): a run's data are only
+interpretable if the settings it used are the ones its `run_manifest.json` records. So at the start
+the procedure takes one **snapshot** — the effective `machine_settings.toml` (incl. the sensor
+offset), the open plate and its manifest, the calibration points and the cone head positions they
+give, and the approach settings (hover height, fast speed, slow part, slow speed, photo settle
+time) — plans every point from it, and uses it for every point; editing the TOML or a widget
+during the run changes nothing in it. Until the run ends (finished, STOP, an error or a failed
+`procedure.json` write) these controls are greyed out or refuse with *A measuring run is under
+way: … cannot change until it ends*:
+
+- Photo control: **Exposure**, **Gain** and **Save full-resolution raw (FITS)** (a value set any
+  other way is put back and never reaches the camera); the LED ring was already locked during
+  captures and stays so;
+- Print plates: the plate list and the Import buttons (no other plate can be opened, and an import
+  would replace the plate files the run uses); **Open model...**;
+- Calibration: **Calibrate**, the two-cone calibration, **Start manual calibration** and the
+  sensor offset **Adjust...**. An open calibration window cannot go to a cone, jog, send a position,
+  start over or go to point 1 during a run (closing it keeps the calibrator, which the run needs);
+  a position sent with *Send position as F1/F2/F3* from the calibrator window is **not** used:
+  send it again after the run. A run does not start while the calibration window is between a
+  cone move and its sent position;
+- Measure: max force, step, steps, the approach settings, photo settle time and the Material /
+  Specimen / Sensor / Notes fields.
+
+`run_manifest.json` records the snapshot (`procedure`: `hover_mm`, `fast_speed_mm_s`,
+`slow_zone_mm`, `slow_speed_mm_s`, `cone_head_positions`, `settings_locked_during_run: true`;
+`calibration.machine_settings`; `plate`; `acquisition`) and `procedure.json` the same plate and
+`approach`.
+
+Each run gets **one folder of its own**: `photos/<date_start time>/` (e.g.
+`photos/2026-11-25_15-24-13/`). The folder is created new at the start, before anything is written;
+if that name already exists (another run started in the same second, an old folder, even an empty
+one) the run takes `_2`, `_3`, ... (e.g. `photos/2026-11-25_15-24-13_2/`) and never writes into an
+existing folder. The folder name is the run id (`run.id` in `run_manifest.json`). It holds:
 
 - the photos, named `photo_<object>_d<indentation>mm_F<force>g_<date>_<time>.tif` (or ending
-  in `_raw.fits` when raw capture is selected);
+  in `_raw.fits` when raw capture is selected; `F-unknown` when the force was not current, see 5.5);
 - `measurements.csv`: one row per photo on disk, made from the same records as `procedure.json`
   (rewritten with it, so the two always agree): `file`, `time`, `object`, `indentation_mm`,
   `force_g` (empty when the force is not known), then `point`, `step`, `valid`, `invalid_reason`,
@@ -441,7 +474,8 @@ Each run gets **one folder**: `photos/<date_start time>/` (e.g. `photos/2026-11-
   `valid` and `label_valid` are 1;
 - `run_manifest.json`: a snapshot of everything needed to interpret the run later, written once
   **before the head moves** (if it can't be written, the procedure does not start). Top level:
-  `schema_version` (now 1), `kind`, `run` (id = folder name, local and UTC start), `software`
+  `schema_version` (now 1), `kind`, `run` (id = folder name, `folder_reserved: true` = the run
+  created that folder itself, local and UTC start), `software`
   (git `commit`, `branch`, `dirty`), `firmware` (`version`), `calibration` (`load_cell`: the whole
   `calibration.json` with its scale and sha256; `machine_settings`: the effective `[calibration]`,
   `[sensor]`, `[camera]`, `[forces]`, `[work_area]` and `[fiducials]` sections and the file's
@@ -461,7 +495,9 @@ Each run gets **one folder**: `photos/<date_start time>/` (e.g. `photos/2026-11-
   rewritten after every photo, so it is complete even when a run stops halfway.
   `photo_settle_ms` is the settle time the run used. A photo's `force_g` is the calibrator's
   latest streamed force when the photo was asked for (`null` with `force_stale` and `force_note`
-  when that stream had stopped); whether it may be used as a label says `label_valid` and the
+  when that stream had stopped, or when nothing was streamed and the touch force is older than 1 s
+  or was not reported); `force_settled_g` is the force the last touch / step reported (`null` when
+  it reported none, never 0) and the point's `contact_force_g` likewise; whether it may be used as a label says `label_valid` and the
   photo's `acquisition` record (see **Force labels** below);
   `camera_orientation` says how the photos lie on the bed, from the last automatic calibration:
   `rotation_deg` (counter-clockwise on screen; 0 = bed +X to the right and +Y up, seen from
@@ -497,7 +533,10 @@ needed), that `run_manifest.json`'s plate hashes still match the copied plate ma
 plate model if it is on this computer), that numbers are finite and forces have a unit or a
 reason, that counts and `measurements.csv` agree with `procedure.json`, and it reports the final
 status (an unfinished `running` run is an error; `partial` / `aborted` / `failed` and correctly
-marked invalid photos are warnings). Exit code 0 = no errors, 1 = errors, 2 = not a run folder.
+marked invalid photos are warnings). The run id must be the folder name: for runs that created
+their own folder (`run.folder_reserved` in `run_manifest.json`, `run_id` in `run_log.json` /
+`images.json`) a different name is an error (the folder was renamed: rename it back); for older
+folders only a warning. Exit code 0 = no errors, 1 = errors, 2 = not a run folder.
 
 **Force labels (`acquisition`)**: every procedure photo (and every image of a touch program, in
 `images.json`) has an `acquisition` record (`pathprogrammer/acquisition.py`, `schema_version` 1):
@@ -536,7 +575,11 @@ known-free part of the approach only a real push (100 g) stops it.
 **Photo control** shows the live camera image. **Take photo** saves a TIFF in `photos/` (or the
 folder chosen with **Folder...**). **Exposure** (ms) and **Gain** are below the image and remembered.
 After a first touch in Measure, a photo is named with object, indentation and force and logged in
-`measurements.csv`.
+`measurements.csv`. The force is only written when it is current: the newest force streamed by the
+calibrator, or (when the calibrator never streamed one) the force of the last touch or step, each at
+most 1 s old. Otherwise the name says `F-unknown` and the force cell stays empty: a photo taken
+minutes after the touch is never labelled with that old touch force. A touch or step answer without
+a force gives *force unknown* (never 0 g).
 
 Tick **Save full-resolution raw (FITS)** in Photo control before taking a photo or starting **Do whole
 measuring procedure**. For the IDS U3-38L1XLS-C, this captures the full **4056 × 3040** sensor
@@ -559,13 +602,17 @@ Trinkey. The lighting stays at its last applied setting during automated image c
 
 Open **Model control** and **Points in ascending order**, click on the model to place touch points,
 set per point force or depth (and photos per step), then **Execute program** (with the simulator or
-the printer). Each run gets its own folder in the **Runs folder** (`runs/` by default) with
+the printer). Each run gets its own folder in the **Runs folder** (`runs/` by default), named after
+**Run name** (or `run_<date>_<time>` when empty). The folder is created new when you press Execute
+(the confirmation shows it, and cancelling removes it again while it is still empty); if the name
+is taken, even by an empty folder, the run gets `<name>_2`, `<name>_3`, .... It holds
 `run_log.json`, `images.json`, the images and a height map. The calibrator must be closed for this.
 The run does not start if `run_log.json` can't be written. Each point's images are written before
 the point is logged; an image that could not be saved stays in `images.json` with `valid: false`
 and its `invalid_reason` (the others get `valid: true`), the point lists it under
 `invalid_images`, and the run stops with outcome `failed`. Both files end with `status`
-(`complete` / `aborted` / `failed`, as in 5.4), `images_valid` and `images_invalid`.
+(`complete` / `aborted` / `failed`, as in 5.4), `images_valid` and `images_invalid`, and start with
+`run_id` (= the folder name).
 
 Each image in `images.json` has `force_before_g` / `force_after_g` (read with the bed standing still
 before and after the exposure), `force_g` (their mean, as before) and, from this version on,
@@ -739,9 +786,9 @@ the press, so the real force stays near each target even when the current scale 
 |---|---|
 | `plates/<dataset>/` | `plate_NN.3mf`, `plate_NN.json` (positions of parts and cones), G-code, slicer logs, `summary.json`. |
 | `photos/` | Single photos (**Take photo**). |
-| `photos/<date_start time>/` | One measuring procedure: photos, `measurements.csv`, `procedure.json` (with final `status` and valid/invalid counts), `run_manifest.json` (provenance snapshot), a copy of `plate_NN.json`. Check with `python -m pathprogrammer.validate_run`. |
+| `photos/<date_start time>/` (`_2`, `_3`... when taken) | One measuring procedure: photos, `measurements.csv`, `procedure.json` (with final `status` and valid/invalid counts), `run_manifest.json` (provenance snapshot), a copy of `plate_NN.json`. Check with `python -m pathprogrammer.validate_run`. |
 | `photos/autocal_<date_time>/` | One automatic calibration: before / after / difference images per touch, `autocal.json`. |
-| `runs/<run name>/` | Touch programs: `run_log.json`, `images.json` (per image `valid` / `invalid_reason`, final `status`), images, height map. |
+| `runs/<run name>/` (`_2`, `_3`... when taken) | Touch programs: `run_log.json`, `images.json` (per image `valid` / `invalid_reason`, final `status`), images, height map. |
 | `runs/repeatability/`, repeatability CSVs | Positioning Repeatability sequences and logs. |
 | `runs/repeatability/camera_xy/` | Camera XY targets, images, per-arrival CSV, session data and reports. |
 | `logs/runs/focusfield/` | Focus-Field scans and analyses. |

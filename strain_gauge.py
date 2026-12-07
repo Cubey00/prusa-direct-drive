@@ -35,6 +35,7 @@ class StrainGauge:
         self._count = 0                        # samples received in total
         self._seen = 0                         # _count at the last drain()
         self.last_sample_at = None             # time.monotonic() when the last valid sample arrived
+        self.last_sample_pc = None             # time.perf_counter() of the same (pathprogrammer.acquisition clock)
         self.invalid = 0                       # loadcell lines whose value was not a finite number
         self._stop = threading.Event()
         self._thread = None
@@ -188,6 +189,7 @@ class StrainGauge:
             self.samples.append(value)
             self._count += 1
             self.last_sample_at = time.monotonic()
+            self.last_sample_pc = time.perf_counter()   # same moment, acquisition clock (photo labels)
         elif pm := _POS_RE.search(line):
             self.pos[pm.group(1)] = float(pm.group(2))
             self.pos_time[pm.group(1)] = time.monotonic()

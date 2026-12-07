@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
+from .acquisition import now as acq_now
 from .imagesave import ImageSaver
 
 RETRY_S = 3.0               # between attempts to open a camera that isn't there (yet)
@@ -141,7 +142,7 @@ class CameraFeed:
         if not self.connected:
             return False
         with self._lock:
-            self._photo.append([Path(folder), name or photo_name(), raw, time.monotonic(), None])
+            self._photo.append([Path(folder), name or photo_name(), raw, acq_now(), None])
         return True
 
     def capture_info(self, path):
@@ -157,7 +158,7 @@ class CameraFeed:
         camera = {k: info[k] for k in CAMERA_INFO_KEYS if k in info}
         with self._lock:
             exposure = self._settings.get("exposure_us")
-            self._captures[str(path)] = {"requested_mono_s": requested, "frame_mono_s": time.monotonic(),
+            self._captures[str(path)] = {"requested_mono_s": requested, "frame_mono_s": acq_now(),
                                          "start_after_request": start_after,
                                          "exposure_us": info.get("exposure_us", exposure),
                                          "camera": camera or None}

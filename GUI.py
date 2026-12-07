@@ -859,8 +859,8 @@ class App:
             return
         self._last_force_sent = now
         g = self.gauge.force_g(GUARD_WINDOW)
-        if g is not None:       # t: when its newest sample arrived (photo labels; same host clock)
-            self.link.send_force(-g, t=getattr(self.gauge, "last_sample_at", None), n=GUARD_WINDOW)
+        if g is not None:       # t: when its newest sample arrived, in the acquisition clock (perf_counter)
+            self.link.send_force(-g, t=getattr(self.gauge, "last_sample_pc", None), n=GUARD_WINDOW)
 
     # --- Load cell calibration ---
 
