@@ -40,7 +40,7 @@ def tagged_name(tag, when=None):
     force = f"{tag['force_g']:.1f}g" if force_known(tag) else "-unknown"
     return (f"photo_{obj}_d{tag['depth_mm']:.3f}mm_F{force}_"
             + photo_name(when).removeprefix("photo_"))
-EXPOSURE_MS_RANGE = (0.05, 2000.0)
+EXPOSURE_MS_RANGE = machine_settings.CAMERA_EXPOSURE_MS
 SUGGEST_SETTLE_FRAMES = 3   # frames ignored after the light / exposure / gain changed
 BALANCE_MAX_STEPS = 6       # "Balance LED ring" applies at most this many suggestions in a row
 GAIN_RANGE = (1.0, 16.0)
@@ -113,11 +113,7 @@ class PhotoPanel(QGroupBox):
         self.range_label = QLabel("")
         self.range_label.setWordWrap(True)
         self.range_label.setStyleSheet("color: #64748b; font-weight: normal;")
-        self.range_label.setToolTip(
-            "Share of the camera's range (0 to full scale) the image spreads over inside the sensor circle, "
-            f"per colour channel ({roi_stats.LOW_PCT:g}th to {roi_stats.HIGH_PCT:g}th percentile). Clipped = "
-            "pixels at full scale (saturated). Use it to set the lighting and exposure: high use, nothing "
-            "clipped.")
+        self.balance = machine_settings.SETTINGS.lighting     # [lighting]: how the balance fills the camera
         self.last_stats = {}
         self.suggestion = None
         self._suggest_key, self._suggest_wait = None, 0
@@ -125,17 +121,13 @@ class PhotoPanel(QGroupBox):
         self.suggest_label = QLabel("")
         self.suggest_label.setWordWrap(True)
         self.suggest_label.setStyleSheet("color: #64748b; font-weight: normal;")
-        self.suggest_label.setToolTip(
-            "The LED ring colour (at the ring's brightness limit) and the exposure time that fill every "
-            f"colour channel inside the sensor circle to about {roi_stats.TARGET:.0%} of full scale, computed "
-            "from the live image with the ring's applied setting. The colour balances the channels, the "
-            "exposure sets the level. The camera's colour filters overlap a little: apply, then use it again.")
         self.suggest_btn = QPushButton("Balance LED ring")
-        self.suggest_btn.setToolTip(
-            "Apply the suggested colour, brightness and exposure, wait for new images and repeat until every "
-            f"channel is well filled (at most {BALANCE_MAX_STEPS} times; the colour filters overlap, so one "
-            "step is not enough). Press again to stop.")
         self.suggest_btn.setEnabled(False)
+        self.balance_settings_btn = QPushButton("Balance settings...")
+        self.balance_settings_btn.setToolTip(
+            "Target level, accepted band, brightest percentile, clip tolerance and exposure range of the "
+            "LED balance (saved in machine_settings.toml [lighting])")
+        self._show_balance_settings()
         self.state_label = QLabel("Looking for the camera...")
         self.state_label.setWordWrap(True)
         self.state_label.setStyleSheet("color: #64748b; font-weight: normal;")
@@ -197,6 +189,7 @@ class PhotoPanel(QGroupBox):
         sgrow = QHBoxLayout()
         sgrow.addWidget(self.suggest_label, 1)
         sgrow.addWidget(self.suggest_btn)
+        sgrow.addWidget(self.balance_settings_btn)
         lay.addLayout(sgrow)
         row = QHBoxLayout()
         row.addWidget(self.photo_btn, 2)
@@ -214,11 +207,13 @@ class PhotoPanel(QGroupBox):
         self.roi_only.toggled.connect(self._roi_only_changed)
         self.roi_btn.clicked.connect(self.edit_roi)
         self.suggest_btn.clicked.connect(self.balance_lighting)
+        self.balance_settings_btn.clicked.connect(self.edit_balance_settings)
         self.stateChanged.connect(self._on_state)
         self.photoSaved.connect(self._on_saved)
         self.feed = CameraFeed(self.frameReady.emit, self.stateChanged.emit, self.photoSaved.emit,
                                open_camera or default_camera, on_stats=self.statsReady.emit)
         self.feed.set_roi(self.roi)
+        self.feed.set_high_percentile(self.balance.high_percentile)
         self.exposure.valueChanged.connect(self._settings_changed)
         self.gain.valueChanged.connect(self._settings_changed)
         self._settings_changed()
@@ -236,7 +231,7 @@ class PhotoPanel(QGroupBox):
             self.suggest_btn.setEnabled(False)
         else:
             self._run_locked = None
-        for w in (self.exposure, self.gain, self.raw_photos):
+        for w in (self.exposure, self.gain, self.raw_photos, self.balance_settings_btn):
             w.setEnabled(not locked)
         self.lock_label.setText(f"Exposure, gain and format: {reason}" if locked else "")
         self.lock_label.setVisible(bool(locked))
@@ -349,6 +344,43 @@ class PhotoPanel(QGroupBox):
     def _roi_only_changed(self, on):
         self.settings.setValue("camera/roi_only", bool(on))
 
+    # ---------------- balance settings ([lighting]) ----------------
+    def _show_balance_settings(self):
+        b = self.balance
+        self.range_label.setToolTip(
+            "Share of the camera's range (0 to full scale) the image spreads over inside the sensor circle, "
+            f"per colour channel ({roi_stats.LOW_PCT:g}th to {b.high_percentile:g}th percentile). Clipped = "
+            "pixels at full scale (saturated). Use it to set the lighting and exposure: high use, nothing "
+            "clipped.")
+        self.suggest_label.setToolTip(
+            "The LED ring colour (at the ring's brightness limit) and the exposure time that bring every "
+            f"colour channel's {b.high_percentile:g}th percentile inside the sensor circle to "
+            f"{b.target_level:.0%} of full scale, computed from the live image with the ring's applied "
+            "setting. The colour balances the channels, the exposure sets the level "
+            f"({b.exposure_min_ms:g}-{b.exposure_max_ms:g} ms). The camera's colour filters overlap a "
+            "little: apply, then use it again.")
+        self.suggest_btn.setToolTip(
+            "Apply the suggested colour, brightness and exposure, wait for new images and repeat until every "
+            f"channel lies within {b.band[0]:.0%}-{b.band[1]:.0%} with at most {b.clip_pct:g} % clipped (at "
+            f"most {BALANCE_MAX_STEPS} times; the colour filters overlap, so one step is not enough). "
+            "Press again to stop.")
+
+    def set_balance_settings(self, lighting):
+        """Use these [lighting] values from now on (after "Balance settings..." saved them)."""
+        self.balance = lighting
+        self.feed.set_high_percentile(lighting.high_percentile)
+        self._stop_balance()
+        self.suggestion = None
+        self._suggest_key = None                 # stats taken with the old percentile: wait for new ones
+        self.suggest_btn.setEnabled(False)
+        self._show_balance_settings()
+
+    def edit_balance_settings(self):
+        if self.run_locked():
+            return
+        from .balance_settings import BalanceSettingsDialog
+        BalanceSettingsDialog(self, self).exec()
+
     def edit_roi(self):
         from .roi_dialog import RoiDialog
         RoiDialog(self, self).exec()
@@ -379,7 +411,7 @@ class PhotoPanel(QGroupBox):
         if not stats:
             self.range_label.setText("Dynamic range: the sensor circle lies outside the image")
             return
-        warn = roi_stats.advice(stats)
+        warn = roi_stats.advice(stats, clip_warn_pct=self.balance.clip_pct)
         self.range_label.setText("Dynamic range in circle: " + roi_stats.summary(stats)
                                  + (f" — {warn}" if warn else ""))
         self.range_label.setStyleSheet(f"color: {'#b45309' if warn else '#64748b'}; font-weight: normal;")
@@ -407,8 +439,10 @@ class PhotoPanel(QGroupBox):
         elif not applied[1]:
             text = "LED suggestion: the ring is off; Apply a colour first"
         else:
+            b = self.balance
             sug = roi_stats.suggest_lighting(stats, applied[0], applied[1], self.exposure.value(),
-                                             self.lighting.limit or 100, EXPOSURE_MS_RANGE)
+                                             self.lighting.limit or 100, (b.exposure_min_ms, b.exposure_max_ms),
+                                             target=b.target_level, band=b.band, clip_pct=b.clip_pct)
             if sug is None:
                 text = ""
             elif sug.balanced:

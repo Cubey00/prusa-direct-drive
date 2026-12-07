@@ -27,7 +27,7 @@ PROJECT_DIR = Path(__file__).resolve().parent.parent
 LOAD_CELL_FILE = PROJECT_DIR / "calibration.json"       # strain_gauge.CALIB_FILE
 GIT_TIMEOUT_S = 5
 # machine_settings.toml sections that describe the calibration and the sensor ([prusalink] never)
-SETTINGS_SECTIONS = ("calibration", "sensor", "camera", "forces", "work_area", "fiducials")
+SETTINGS_SECTIONS = ("calibration", "sensor", "camera", "lighting", "forces", "work_area", "fiducials")
 SECRET_KEY = re.compile(r"pass(word|wd)?|secret|token|api[_-]?key|apikey|credential|auth|topic|cookie|session",
                         re.IGNORECASE)
 # sensor / material identity typed in the Measure box (free text, "" = not entered = null)

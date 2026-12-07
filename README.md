@@ -488,7 +488,7 @@ existing folder. The folder name is the run id (`run.id` in `run_manifest.json`)
   created that folder itself, local and UTC start), `software`
   (git `commit`, `branch`, `dirty`), `firmware` (`version`), `calibration` (`load_cell`: the whole
   `calibration.json` with its scale and sha256; `machine_settings`: the effective `[calibration]`,
-  `[sensor]`, `[camera]`, `[forces]`, `[work_area]` and `[fiducials]` sections and the file's
+  `[sensor]`, `[camera]`, `[lighting]`, `[forces]`, `[work_area]` and `[fiducials]` sections and the file's
   sha256; `source` of the cone positions; `camera_orientation`), `acquisition` (exposure, gain,
   capture format TIFF or raw FITS, LED ring selected and last applied colour/brightness, photo settle
   time), `sensor` (`material_id`, `specimen_id`, `sensor_id`, `notes` from the Measure box, and the
@@ -624,6 +624,19 @@ to stop. When the suggestion is the setting already applied (the exposure at the
 stops with *can't get closer*. Not during a measuring run; ambient light that does not come from the
 ring makes it take a step more.
 
+**Balance settings...** (next to **Balance LED ring**) sets how the balance works. The values are saved
+in `machine_settings.toml` `[lighting]` (shared with the team through git) and every measuring run
+records them in its `run_manifest.json`. **Save** checks them first and writes nothing when they don't
+fit together; **Defaults** fills in the first choices (saved only with **Save**). Not during a run.
+
+| Setting | Default | What it does |
+|---|---|---|
+| Target level | 85 % | Where the balance puts the brightest part of each channel. Lower leaves more headroom, so a press that brightens the image is less likely to saturate. |
+| Accepted from / up to | 75 % / 92 % | A channel within this band counts as balanced. The target must lie inside it. |
+| Brightest percentile | 99.5 | Which percentile of the pixels in the circle counts as "the brightest part". 100 = the single brightest pixel (sensitive to hot pixels and glints). Also used by the dynamic range line. |
+| Clip tolerance | 0.5 % | Share of the circle's pixels allowed at full scale before a channel counts as clipped (and is turned down). 0 = no saturated pixel at all. |
+| Shortest / longest exposure | 0.05 / 2000 ms | The range the balance may use. Below the shortest it dims the ring instead (raise it if short exposures flicker); above the longest it says to raise the gain (lower it to limit blur). |
+
 **Warming up.** A fully driven NeoPixel ring gets warm. LED output drops as the LEDs warm up, and not
 equally for red, green and blue, so the brightness and the colour balance drift for a while after the
 ring is switched on or turned up (and the gel under it may warm a little too). Let the ring run at its
@@ -742,6 +755,7 @@ starts; a wrong value gives a clear error with section and key. Change values he
 | `[forces]` | Contact detection, force limits (a touch aborts above 1100 g), force guard (trip 1200 g, 2000 g while the printer homes or picks up the sensor (`guard_homing_trip_g`), drop ≤ 30 mm), `telemetry_max_age_s` (moves stop when the newest load cell sample is older; 0.25 s, not yet measured), `label_force_tolerance_g` / `label_max_force_gap_s` / `label_max_capture_s` (when a photo's force label counts as valid, see 5.4; 5 g, 0.5 s, 3 s, not yet measured). |
 | `[calibration]` | Tolerances and the saved cone positions (`cone_F1..F3`). |
 | `[camera]`, `[focusfield]` | Camera scale and orientation (written by the automatic calibration) and Focus-Field defaults. |
+| `[lighting]` | How **Balance LED ring** fills the camera (set with **Balance settings...**, see 5.5): `target_level` 0.85, `band` [0.75, 0.92], `high_percentile` 99.5, `clip_pct` 0.5 %, `exposure_min_ms` / `exposure_max_ms` 0.05 / 2000. Optional section, first choices, not measured. |
 
 A calibration writes the new cone position and offset into this file. Commit it if your team
 should use it too; a `git pull` can bring in someone else's calibration.

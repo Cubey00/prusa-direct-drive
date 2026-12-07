@@ -15,7 +15,7 @@ import numpy as np
 
 from .acquisition import now as acq_now
 from .imagesave import ImageSaver
-from .roi_stats import Roi, dynamic_range
+from .roi_stats import HIGH_PCT, Roi, dynamic_range
 
 RETRY_S = 3.0               # between attempts to open a camera that isn't there (yet)
 FRAME_INTERVAL_S = 0.1      # at most ~10 preview frames a second
@@ -97,6 +97,7 @@ class CameraFeed:
         self.on_frame, self.on_state, self.on_saved = on_frame, on_state, on_saved
         self.on_stats = on_stats
         self.roi = Roi()
+        self.high_pct = HIGH_PCT             # percentile that counts as the circle's brightest part
         self.open_camera = open_camera
         self._stop = threading.Event()
         self._thread = None
@@ -131,6 +132,10 @@ class CameraFeed:
     def set_roi(self, roi):
         """The sensor circle (roi_stats.Roi) the statistics are taken in."""
         self.roi = roi
+
+    def set_high_percentile(self, pct):
+        """The percentile the statistics report as `high` ([lighting] high_percentile)."""
+        self.high_pct = float(pct)
 
     def is_running(self):
         return self._thread is not None
@@ -277,7 +282,7 @@ class CameraFeed:
                         saver.put(frame, path)
                 if self.on_stats is not None:
                     try:
-                        self.on_stats(dynamic_range(frame, self.roi))
+                        self.on_stats(dynamic_range(frame, self.roi, high_pct=self.high_pct))
                     except Exception as e:      # noqa: BLE001  statistics never stop the feed
                         print(f"Image statistics failed: {e}")
                 self.on_frame(preview_of(frame))

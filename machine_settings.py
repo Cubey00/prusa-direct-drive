@@ -145,6 +145,26 @@ class Camera:
     roi_radius: float = 0.5
 
 
+# exposure times the camera panel offers (ms); the [lighting] balance range must lie inside it
+CAMERA_EXPOSURE_MS = (0.05, 2000.0)
+
+
+@dataclass(frozen=True)
+class Lighting:
+    """How "Balance LED ring" (pathprogrammer/roi_stats.suggest_lighting) fills the camera inside the
+    sensor circle. Optional section and keys: these defaults are first choices, NOT measured."""
+    target_level: float = 0.85            # the brightest part of each channel, fraction of full scale
+    band: tuple = (0.75, 0.92)            # every channel in here (and nothing clipped): balanced
+    high_percentile: float = 99.5         # which percentile of the circle counts as its brightest part
+    clip_pct: float = 0.5                 # more pixels at full scale than this (%): the channel clips
+    exposure_min_ms: float = 0.05         # the balance keeps the exposure in this range: below it the
+    exposure_max_ms: float = 2000.0       # ring dims, above it the image stays dark (raise the gain)
+
+
+LIGHTING_KEYS = {"target_level": float, "band": "pair", "high_percentile": float, "clip_pct": float,
+                 "exposure_min_ms": float, "exposure_max_ms": float}
+
+
 @dataclass(frozen=True)
 class Forces:
     contact_g: float
@@ -285,6 +305,7 @@ class Settings:
     calibration: Calibration
     dock: Dock = None
     focusfield: FocusFixture = FocusFixture()
+    lighting: Lighting = Lighting()
 
     def unmeasured(self):
         """Sections whose values are still first guesses (measured = false)."""
@@ -467,6 +488,17 @@ def _check(s, where):
         fail("[camera] roi_centre must be fractions of the frame (0..1)")
     if not 0.05 <= s.camera.roi_radius <= 1:
         fail("[camera] needs 0.05 <= roi_radius <= 1 (fraction of the frame's short side)")
+    li = s.lighting
+    if not (math.isfinite(li.target_level) and all(math.isfinite(v) for v in li.band)
+            and 0.05 <= li.band[0] <= li.target_level <= li.band[1] <= 1.0):
+        fail("[lighting] needs 0.05 <= band[0] <= target_level <= band[1] <= 1 (fractions of full scale)")
+    if not 50.0 <= li.high_percentile <= 100.0:
+        fail("[lighting] needs 50 <= high_percentile <= 100")
+    if not 0.0 <= li.clip_pct <= 10.0:
+        fail("[lighting] needs 0 <= clip_pct <= 10 (% of the circle's pixels)")
+    lo, hi = CAMERA_EXPOSURE_MS
+    if not lo <= li.exposure_min_ms < li.exposure_max_ms <= hi:
+        fail(f"[lighting] needs {lo:g} <= exposure_min_ms < exposure_max_ms <= {hi:g} (ms)")
     check_focus_fixture(s.focusfield, s.printer.z_max, where)
 
 
@@ -540,6 +572,8 @@ def parse(data, where="settings"):
         focusfield=(_build(FocusFixture, data, "focusfield", where,
                           **{k: type(v) for k, v in vars(FocusFixture()).items() if k in data["focusfield"]})
                     if "focusfield" in data else FocusFixture()),
+        lighting=_build(Lighting, data, "lighting", where,
+                        **{k: kind for k, kind in LIGHTING_KEYS.items() if k in data.get("lighting", {})}),
     )
     _check(s, where)
     return s

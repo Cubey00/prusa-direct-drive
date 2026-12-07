@@ -11,6 +11,7 @@ from pathprogrammer.camera_feed import CameraFeed
 from pathprogrammer.roi_stats import Roi
 from pathprogrammer.ui import photo_panel
 from pathprogrammer.ui.photo_panel import PhotoPanel
+from pathprogrammer.ui.balance_settings import BalanceSettingsDialog, lighting_values, save_lighting
 from pathprogrammer.ui.roi_dialog import RoiDialog, save_roi
 
 
@@ -290,5 +291,116 @@ def test_balance_repeats_until_balanced(qtbot, tmp_path):
             frame()
         assert panel.balance_lighting()
         assert not panel.balance_lighting() and panel._balance_steps == 0
+    finally:
+        panel.shutdown()
+
+
+# ---------------- balance settings ([lighting]) ----------------
+def test_high_percentile_is_settable():
+    f = np.zeros((100, 100), np.uint8)
+    f[:, :] = 100
+    f[:2, :] = 250                                  # 2 % bright pixels (inside the circle: some of them)
+    roi = Roi(radius=1.0)                           # the whole frame
+    assert roi_stats.dynamic_range(f, roi)["Gray"]["high"] == 250
+    assert roi_stats.dynamic_range(f, roi, high_pct=95)["Gray"]["high"] == 100
+
+
+def test_suggestion_uses_the_given_target_band_and_clip_tolerance():
+    target, band = 0.6, (0.55, 0.65)
+    color, brightness, exposure = (255, 255, 255), 10, 10.0
+    for _ in range(8):
+        sug = roi_stats.suggest_lighting(simulated_stats(color, brightness, exposure), color, brightness,
+                                         exposure, 75, EXPOSURES, target=target, band=band)
+        if sug.balanced:
+            break
+        color, brightness, exposure = sug.color, sug.brightness, sug.exposure_ms
+    assert sug.balanced
+    highs = [s["high"] / 255 for s in simulated_stats(color, brightness, exposure).values()]
+    assert all(0.55 <= h <= 0.65 for h in highs)
+    clipped = simulated_stats((255, 255, 255), 75, 1.0)          # every channel clips ~25 %
+    assert not roi_stats.suggest_lighting(clipped, (255, 255, 255), 75, 1.0, 75, EXPOSURES).balanced
+    # with a huge clip tolerance nothing counts as clipped (but the levels are still out of band)
+    sug = roi_stats.suggest_lighting(clipped, (255, 255, 255), 75, 1.0, 75, EXPOSURES, clip_pct=50)
+    assert "clipped" not in sug.note
+
+
+def test_lighting_settings_save(tmp_path):
+    path = tmp_path / "s.toml"
+    shutil.copy(machine_settings.DEFAULT_PATH, path)
+    s = save_lighting(lighting_values(0.7, (0.6, 0.8), 99.9, 0.1, 0.5, 100), path)
+    li = machine_settings.load(path).lighting
+    assert li == s.lighting == machine_settings.Lighting(0.7, (0.6, 0.8), 99.9, 0.1, 0.5, 100.0)
+    with pytest.raises(machine_settings.SettingsError):
+        save_lighting(lighting_values(0.9, (0.6, 0.8), 99.9, 0.1, 0.5, 100), path)   # target out of band
+    assert machine_settings.load(path).lighting == li                                # nothing written
+
+
+def test_balance_settings_dialog_saves_and_the_panel_uses_them(qtbot, tmp_path, monkeypatch):
+    path = tmp_path / "s.toml"
+    shutil.copy(machine_settings.DEFAULT_PATH, path)
+    settings = QSettings(str(tmp_path / "q.ini"), QSettings.IniFormat)
+    panel = PhotoPanel(settings)
+    qtbot.addWidget(panel)
+    warnings = []
+    monkeypatch.setattr("pathprogrammer.ui.balance_settings.QMessageBox.warning",
+                        lambda *a: warnings.append(a[2]))
+    try:
+        assert panel.balance == machine_settings.SETTINGS.lighting
+        assert panel.balance_settings_btn.isEnabled()
+        dlg = BalanceSettingsDialog(panel, path=path)
+        dlg.target.setValue(95)                     # above the accepted band: refused, nothing written
+        dlg.save()
+        assert warnings and "band" in warnings[0] and dlg.saved is None
+        assert machine_settings.load(path).lighting == machine_settings.SETTINGS.lighting
+        dlg.target.setValue(70)
+        dlg.band_low.setValue(65)
+        dlg.band_high.setValue(75)
+        dlg.percentile.setValue(99.9)
+        dlg.exp_min.setValue(1.0)
+        dlg.save()
+        li = machine_settings.load(path).lighting
+        assert li.target_level == 0.7 and li.band == (0.65, 0.75) and li.exposure_min_ms == 1.0
+        assert panel.balance == li and panel.feed.high_pct == 99.9
+        assert "70%" in panel.suggest_label.toolTip() and "99.9th" in panel.range_label.toolTip()
+
+        dlg = BalanceSettingsDialog(panel, path=path)
+        dlg._defaults()
+        assert dlg.values() == lighting_values(0.85, (0.75, 0.92), 99.5, 0.5, 0.05, 2000.0)
+        dlg.reject()
+
+        panel.set_run_locked(True, "run")           # not during a measuring run
+        assert not panel.balance_settings_btn.isEnabled()
+        panel.set_run_locked(False)
+        assert panel.balance_settings_btn.isEnabled()
+    finally:
+        panel.shutdown()
+
+
+def test_panel_balances_to_the_saved_target(qtbot, tmp_path):
+    settings = QSettings(str(tmp_path / "q.ini"), QSettings.IniFormat)
+    panel = PhotoPanel(settings)
+    qtbot.addWidget(panel)
+    ring = panel.lighting
+    try:
+        panel.set_balance_settings(machine_settings.Lighting(0.6, (0.55, 0.65), 99.5, 0.5, 0.05, 2000.0))
+        ring._limit, ring._applied = 75, ("#FFFFFF", 10)
+        panel.exposure.setValue(10.0)
+
+        def frame():
+            ring._apply_finished("") if ring.applying else None
+            c, b = ring.applied_setting()
+            panel._on_stats(simulated_stats(c, b, panel.exposure.value()))
+
+        for _ in range(photo_panel.SUGGEST_SETTLE_FRAMES + 1):
+            frame()
+        assert panel.balance_lighting()
+        for _ in range(60):
+            frame()
+            if not panel._balance_steps:
+                break
+        assert "balanced" in panel.suggest_label.text()
+        c, b = ring.applied_setting()
+        highs = [s["high"] / 255 for s in simulated_stats(c, b, panel.exposure.value()).values()]
+        assert all(0.55 <= h <= 0.65 for h in highs)
     finally:
         panel.shutdown()

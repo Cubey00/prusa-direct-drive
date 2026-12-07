@@ -142,6 +142,18 @@ orientation_source = "C:\\Users\\Semal\\Desktop\\TU Delft\\BEP\\prusa-direct-dri
 roi_centre = [0.500, 0.500]
 roi_radius = 0.5
 
+[lighting]
+# "Balance LED ring" in Photo control (pathprogrammer/roi_stats.py): the LED colour balances the camera
+# channels, the ring runs at its brightness limit and the exposure time sets the level. Set with
+# "Balance settings..." in Photo control. Every Measure run copies this section into run_manifest.json.
+# First choices, NOT measured.
+target_level = 0.85                # the brightest part of each channel, fraction of full scale
+band = [0.750, 0.920]              # every channel in here and nothing clipped: balanced
+high_percentile = 99.5             # which percentile of the sensor circle counts as its brightest part
+clip_pct = 0.5                     # more pixels at full scale than this (%): the channel clips
+exposure_min_ms = 0.05             # the balance keeps the exposure in this range (the panel allows
+exposure_max_ms = 2000.0           # 0.05..2000 ms): below it the ring dims, above it raise the gain
+
 [forces]
 contact_g = 5.0                    # |force| that counts as contact
 max_force_g = 1100.0               # a touch is aborted above this (Measure allows presses up to 1000 g)
