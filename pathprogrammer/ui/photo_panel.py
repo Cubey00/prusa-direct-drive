@@ -8,12 +8,14 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from PySide6.QtCore import QSettings, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices, QImage, QPixmap
+from PySide6.QtCore import QPointF, QSettings, Qt, QUrl, Signal
+from PySide6.QtGui import QColor, QDesktopServices, QImage, QPainter, QPen, QPixmap
 from PySide6.QtWidgets import (QAbstractSpinBox, QCheckBox, QDoubleSpinBox, QFileDialog, QGroupBox, QHBoxLayout, QLabel,
                                QPushButton, QSizePolicy, QVBoxLayout)
 
-from .. import config
+import machine_settings
+
+from .. import config, roi_stats
 from ..camera_feed import CameraFeed, default_camera, photo_name
 from .led_ring_controls import LedRingControls
 from .style import ACCENT, ACCENT_DARK, action_button
@@ -39,6 +41,8 @@ def tagged_name(tag, when=None):
     return (f"photo_{obj}_d{tag['depth_mm']:.3f}mm_F{force}_"
             + photo_name(when).removeprefix("photo_"))
 EXPOSURE_MS_RANGE = (0.05, 2000.0)
+SUGGEST_SETTLE_FRAMES = 3   # frames ignored after the light / exposure / gain changed
+BALANCE_MAX_STEPS = 6       # "Balance LED ring" applies at most this many suggestions in a row
 GAIN_RANGE = (1.0, 16.0)
 
 
@@ -86,6 +90,7 @@ class PhotoPanel(QGroupBox):
     stateChanged = Signal(bool, str)
     photoSaved = Signal(object, object)  # path, error or None
     frameGrabbed = Signal(object, object)  # tag, full frame (numpy), asked with grab()
+    statsReady = Signal(object)          # dynamic range per channel in the sensor circle (feed thread)
 
     def __init__(self, settings=None, open_camera=None, parent=None):
         super().__init__("Photo control", parent)
@@ -97,6 +102,39 @@ class PhotoPanel(QGroupBox):
         # from procedure.json's records): photos saved there are not appended here
         self.log_owned = set()
         self.view = LiveView()
+        self.roi = roi_stats.roi_from_settings(machine_settings.SETTINGS.camera)
+        self.roi_only = QCheckBox("Sensor circle only")
+        self.roi_only.setToolTip("Show only the round sensor window: the blown-out edge outside it is hidden. "
+                                 "Off: the whole image with the circle drawn on it.")
+        self.roi_only.setChecked(self.settings.value("camera/roi_only", True, type=bool))
+        self.roi_btn = QPushButton("Circle...")
+        self.roi_btn.setToolTip("Set where the sensor circle lies in the image (saved in machine_settings.toml)")
+        self._roi_editing = False        # the circle dialog is open: show the whole image + outline
+        self.range_label = QLabel("")
+        self.range_label.setWordWrap(True)
+        self.range_label.setStyleSheet("color: #64748b; font-weight: normal;")
+        self.range_label.setToolTip(
+            "Share of the camera's range (0 to full scale) the image spreads over inside the sensor circle, "
+            f"per colour channel ({roi_stats.LOW_PCT:g}th to {roi_stats.HIGH_PCT:g}th percentile). Clipped = "
+            "pixels at full scale (saturated). Use it to set the lighting and exposure: high use, nothing "
+            "clipped.")
+        self.last_stats = {}
+        self.suggestion = None
+        self._suggest_key, self._suggest_wait = None, 0
+        self._balance_steps = 0          # > 0: balancing, suggestions are applied by themselves
+        self.suggest_label = QLabel("")
+        self.suggest_label.setWordWrap(True)
+        self.suggest_label.setStyleSheet("color: #64748b; font-weight: normal;")
+        self.suggest_label.setToolTip(
+            "The LED ring colour and brightness that fill every colour channel inside the sensor circle "
+            f"to about {roi_stats.TARGET:.0%} of full scale, computed from the live image with the ring's "
+            "applied setting. The camera's colour filters overlap a little: apply, then use it again.")
+        self.suggest_btn = QPushButton("Balance LED ring")
+        self.suggest_btn.setToolTip(
+            "Apply the suggested colour and brightness, wait for new images and repeat until every "
+            f"channel is well filled (at most {BALANCE_MAX_STEPS} times; the colour filters overlap, so one "
+            "step is not enough). Press again to stop.")
+        self.suggest_btn.setEnabled(False)
         self.state_label = QLabel("Looking for the camera...")
         self.state_label.setWordWrap(True)
         self.state_label.setStyleSheet("color: #64748b; font-weight: normal;")
@@ -139,6 +177,12 @@ class PhotoPanel(QGroupBox):
         lay = QVBoxLayout(self)
         lay.addWidget(self.view, 1)
         lay.addWidget(self.state_label)
+        rrow = QHBoxLayout()
+        rrow.addWidget(self.roi_only)
+        rrow.addWidget(self.roi_btn)
+        rrow.addStretch()
+        lay.addLayout(rrow)
+        lay.addWidget(self.range_label)
         srow = QHBoxLayout()
         for text, w in (("Exposure", self.exposure), ("Gain", self.gain)):
             lbl = QLabel(text)
@@ -149,6 +193,10 @@ class PhotoPanel(QGroupBox):
         lay.addLayout(srow)
         lay.addWidget(self.lock_label)
         lay.addWidget(self.lighting)
+        sgrow = QHBoxLayout()
+        sgrow.addWidget(self.suggest_label, 1)
+        sgrow.addWidget(self.suggest_btn)
+        lay.addLayout(sgrow)
         row = QHBoxLayout()
         row.addWidget(self.photo_btn, 2)
         row.addWidget(self.folder_btn)
@@ -161,10 +209,15 @@ class PhotoPanel(QGroupBox):
         self.folder_btn.clicked.connect(self.choose_folder)
         self.open_btn.clicked.connect(lambda: self._open_folder())
         self.frameReady.connect(self._on_frame)
+        self.statsReady.connect(self._on_stats)
+        self.roi_only.toggled.connect(self._roi_only_changed)
+        self.roi_btn.clicked.connect(self.edit_roi)
+        self.suggest_btn.clicked.connect(self.balance_lighting)
         self.stateChanged.connect(self._on_state)
         self.photoSaved.connect(self._on_saved)
         self.feed = CameraFeed(self.frameReady.emit, self.stateChanged.emit, self.photoSaved.emit,
-                               open_camera or default_camera)
+                               open_camera or default_camera, on_stats=self.statsReady.emit)
+        self.feed.set_roi(self.roi)
         self.exposure.valueChanged.connect(self._settings_changed)
         self.gain.valueChanged.connect(self._settings_changed)
         self._settings_changed()
@@ -178,6 +231,8 @@ class PhotoPanel(QGroupBox):
         (they are in its run_manifest.json). The LED ring has its own capture lock."""
         if locked:
             self._run_locked = (self.exposure.value(), self.gain.value())
+            self._stop_balance()
+            self.suggest_btn.setEnabled(False)
         else:
             self._run_locked = None
         for w in (self.exposure, self.gain, self.raw_photos):
@@ -281,8 +336,132 @@ class PhotoPanel(QGroupBox):
         self.feed.release()
         self.lighting.shutdown()
 
+    # ---------------- sensor circle ----------------
+    def set_roi(self, roi):
+        """Use another sensor circle (roi_stats.Roi) for the preview and the statistics."""
+        self.roi = roi
+        self.feed.set_roi(roi)
+
+    def set_roi_editing(self, editing):
+        self._roi_editing = bool(editing)
+
+    def _roi_only_changed(self, on):
+        self.settings.setValue("camera/roi_only", bool(on))
+
+    def edit_roi(self):
+        from .roi_dialog import RoiDialog
+        RoiDialog(self, self).exec()
+
+    def preview_image(self, a):
+        """The QImage shown for preview array `a`: only the circle, or the whole image with the circle
+        drawn on it (also while the circle is being set)."""
+        if self.roi_only.isChecked() and not self._roi_editing:
+            return to_qimage(roi_stats.masked_preview(a, self.roi))
+        img = to_qimage(a)
+        if img.format() == QImage.Format_Grayscale8:
+            img = img.convertToFormat(QImage.Format_RGB888)
+        cx, cy, r = self.roi.pixels(a.shape)
+        p = QPainter(img)
+        p.setRenderHint(QPainter.Antialiasing)
+        pen = QPen(QColor("#22d3ee"))
+        pen.setWidthF(max(1.5, a.shape[1] / 400))
+        p.setPen(pen)
+        p.drawEllipse(QPointF(cx, cy), r, r)
+        p.end()
+        return img
+
     def _on_frame(self, a):
-        self.view.set_image(to_qimage(a))
+        self.view.set_image(self.preview_image(a))
+
+    def _on_stats(self, stats):
+        self.last_stats = stats
+        if not stats:
+            self.range_label.setText("Dynamic range: the sensor circle lies outside the image")
+            return
+        warn = roi_stats.advice(stats)
+        self.range_label.setText("Dynamic range in circle: " + roi_stats.summary(stats)
+                                 + (f" — {warn}" if warn else ""))
+        self.range_label.setStyleSheet(f"color: {'#b45309' if warn else '#64748b'}; font-weight: normal;")
+        self._update_suggestion(stats)
+
+    def _update_suggestion(self, stats):
+        """Suggest the LED colour from these stats, only when they were taken with a setting the
+        ring confirmed (a selected but not applied colour says nothing about this image)."""
+        applied = self.lighting.applied_setting()
+        self.suggestion = None
+        # frames already on their way when the light, exposure or gain changed show the old setting:
+        # wait for SUGGEST_SETTLE_FRAMES new ones
+        key = (applied, self.exposure.value(), self.gain.value())
+        if key != self._suggest_key:
+            self._suggest_key, self._suggest_wait = key, SUGGEST_SETTLE_FRAMES
+        if self._suggest_wait > 0:
+            self._suggest_wait -= 1
+            if applied is not None:
+                self.suggest_label.setText("LED suggestion: waiting for a new image...")
+                self.suggest_btn.setEnabled(self._balance_steps > 0)
+                return
+        if applied is None:
+            text = ("LED suggestion: connect the LED ring and Apply a setting first"
+                    if self.lighting.limit is not None else "")
+        elif not applied[1]:
+            text = "LED suggestion: the ring is off; Apply a colour first"
+        else:
+            sug = roi_stats.suggest_lighting(stats, applied[0], applied[1], self.lighting.limit or 100)
+            if sug is None:
+                text = ""
+            elif sug.balanced:
+                text = f"LED ring is balanced: {sug.note}"
+                if self._balance_steps:
+                    self._stop_balance()
+            else:
+                self.suggestion = sug
+                text = f"Suggested LED ring: {sug.hex} at {sug.brightness}%" + (f" ({sug.note})" if sug.note else "")
+        if self._balance_steps and self.suggestion is not None:
+            if self._balance_steps > BALANCE_MAX_STEPS:
+                self._stop_balance()
+                text = f"Not balanced after {BALANCE_MAX_STEPS} steps; {text}"
+            elif self.apply_suggestion():
+                self._balance_steps += 1
+                return
+            else:
+                self._stop_balance()
+        elif self._balance_steps and applied is None and not self.lighting.applying:
+            self._stop_balance()        # the ring went away or the update failed
+        self.suggest_label.setText(text)
+        self.suggest_btn.setEnabled((self.suggestion is not None or self._balance_steps > 0)
+                                    and not self.run_locked())
+
+    def balance_lighting(self):
+        """Apply suggestions until the ring is balanced (pressed again while balancing: stop)."""
+        if self._balance_steps:
+            self._stop_balance()
+            return False
+        if self.suggestion is None or self.run_locked():
+            return False
+        self._balance_steps = 1
+        self.suggest_btn.setText("Stop balancing")
+        if not self.apply_suggestion():
+            self._stop_balance()
+            return False
+        self._balance_steps += 1
+        return True
+
+    def _stop_balance(self):
+        self._balance_steps = 0
+        self.suggest_btn.setText("Balance LED ring")
+
+    def apply_suggestion(self):
+        sug = self.suggestion
+        if sug is None or self.run_locked():
+            return False
+        if not self.lighting.use_setting(sug.hex, sug.brightness):
+            return False
+        if sug.exposure_factor > 1.05:
+            self.exposure.setValue(min(EXPOSURE_MS_RANGE[1], self.exposure.value() * sug.exposure_factor))
+        self.suggestion = None
+        self.suggest_btn.setEnabled(self._balance_steps > 0)
+        self.suggest_label.setText(f"Applied {sug.hex} at {sug.brightness}%: waiting for a new image...")
+        return True
 
     def _on_state(self, connected, message):
         self.photo_btn.setEnabled(connected)
@@ -293,6 +472,13 @@ class PhotoPanel(QGroupBox):
                                     " (keeps looking automatically)"))
         if not connected and self.feed.is_running():
             self.view.clear_image("No camera image")
+        if not connected:
+            self.last_stats = {}
+            self.range_label.setText("")
+            self.suggestion = None
+            self._stop_balance()
+            self.suggest_label.setText("")
+            self.suggest_btn.setEnabled(False)
 
     def _on_saved(self, path, error):
         tag = self._tags.pop(Path(path).name, None) if path is not None else None

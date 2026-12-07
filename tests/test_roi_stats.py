@@ -1,0 +1,249 @@
+"""Sensor circle: the preview shows only the circle, the dynamic range is measured inside it."""
+import shutil
+
+import numpy as np
+import pytest
+from PySide6.QtCore import QSettings
+
+import machine_settings
+from pathprogrammer import camera_feed, roi_stats
+from pathprogrammer.camera_feed import CameraFeed
+from pathprogrammer.roi_stats import Roi
+from pathprogrammer.ui import photo_panel
+from pathprogrammer.ui.photo_panel import PhotoPanel
+from pathprogrammer.ui.roi_dialog import RoiDialog, save_roi
+
+
+def blown_out_frame(h=300, w=400, inside=(40, 120, 200)):
+    """Saturated outside the central circle (radius = half the height), a known level per channel inside."""
+    f = np.full((h, w, 3), 255, np.uint8)
+    m = roi_stats.mask(f.shape, Roi())
+    f[m] = inside
+    return f
+
+
+def test_mask_is_the_central_circle():
+    m = roi_stats.mask((100, 200), Roi())
+    assert m[50, 100] and not m[0, 0] and not m[50, 0] and not m[50, 199]
+    assert m.sum() == pytest.approx(np.pi * 50 ** 2, rel=0.02)
+    m = roi_stats.mask((100, 200), Roi((0.25, 0.5), 0.2))
+    assert m[50, 50] and not m[50, 100]
+
+
+def test_blown_out_edge_does_not_count():
+    s = roi_stats.dynamic_range(blown_out_frame(), Roi())
+    assert list(s) == ["R", "G", "B"]
+    for name, level in zip("RGB", (40, 120, 200)):
+        assert s[name]["clipped_pct"] == 0 and s[name]["mean"] == pytest.approx(level)
+        assert s[name]["low"] == s[name]["high"] == level and s[name]["used_pct"] == 0
+    whole = roi_stats.dynamic_range(blown_out_frame(), Roi(radius=1.0))
+    assert whole["R"]["clipped_pct"] > 10
+
+
+def test_used_share_and_clipping_per_channel():
+    f = np.zeros((200, 200, 3), np.uint8)
+    f[..., 0] = np.tile(np.linspace(0, 255, 200).astype(np.uint8), (200, 1))   # R: whole range
+    f[..., 1] = np.tile(np.linspace(100, 150, 200).astype(np.uint8), (200, 1))  # G: a fifth
+    f[..., 2] = 255                                                             # B: saturated
+    s = roi_stats.dynamic_range(f, Roi(radius=0.5))
+    assert s["R"]["used_pct"] > 90
+    assert 15 < s["G"]["used_pct"] < 22
+    assert s["B"]["clipped_pct"] == 100
+    assert "B saturated" in roi_stats.advice(s)
+    assert roi_stats.summary(s).startswith("R ")
+
+
+def test_dark_image_and_16_bit_frames():
+    dark = np.full((100, 100), 30, np.uint16)          # 12-bit samples
+    s = roi_stats.dynamic_range(dark, Roi())
+    assert list(s) == ["Gray"] and s["Gray"]["full_scale"] == 4095
+    assert "dark" in roi_stats.advice(s)
+    s = roi_stats.dynamic_range(np.full((100, 100), 4095, np.uint16), Roi())
+    assert s["Gray"]["clipped_pct"] == 100
+
+
+def test_masked_preview_hides_the_edge_and_crops_to_the_circle():
+    p = roi_stats.masked_preview(blown_out_frame(), Roi())
+    assert p.shape == (300, 300, 3)
+    assert (p[0, 0] == 0).all() and tuple(p[150, 150]) == (40, 120, 200)
+    assert p.flags["C_CONTIGUOUS"]
+
+
+def test_circle_settings_load_and_save(tmp_path):
+    path = tmp_path / "s.toml"
+    shutil.copy(machine_settings.DEFAULT_PATH, path)
+    assert roi_stats.roi_from_settings(machine_settings.load(path).camera) == Roi()
+    s = save_roi(Roi((0.45, 0.55), 0.4), path)
+    assert s.camera.roi_centre == (0.45, 0.55) and s.camera.roi_radius == 0.4
+    with pytest.raises(machine_settings.SettingsError):
+        save_roi(Roi((1.5, 0.5), 0.4), path)
+    assert machine_settings.load(path).camera.roi_radius == 0.4     # nothing written
+
+
+class Cam:
+    def snap(self):
+        return blown_out_frame()
+
+    def set_exposure(self, us):
+        pass
+
+    def set_gain(self, g):
+        pass
+
+    def close(self):
+        pass
+
+
+@pytest.fixture
+def live(monkeypatch):
+    monkeypatch.setattr(camera_feed, "FRAME_INTERVAL_S", 0.01)
+    monkeypatch.delenv(camera_feed.DISABLE_ENV, raising=False)
+
+
+def test_feed_reports_statistics_of_the_full_frame(live):
+    stats = []
+    feed = CameraFeed(lambda f: None, lambda c, m: None, lambda *a: None, Cam, on_stats=stats.append)
+    feed.start()
+    try:
+        for _ in range(200):
+            if stats:
+                break
+            import time
+            time.sleep(0.01)
+    finally:
+        feed.release()
+    assert stats and stats[0]["G"]["mean"] == pytest.approx(120)
+
+
+def test_panel_shows_only_the_circle_and_the_range(qtbot, tmp_path, live):
+    settings = QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat)
+    panel = PhotoPanel(settings, open_camera=Cam)
+    qtbot.addWidget(panel)
+    try:
+        qtbot.waitUntil(lambda: bool(panel.last_stats), timeout=5000)
+        qtbot.waitUntil(lambda: "Dynamic range in circle" in panel.range_label.text(), timeout=5000)
+        assert "R 0 %" in panel.range_label.text()
+        assert panel.roi_only.isChecked()
+        img = panel.preview_image(blown_out_frame())
+        assert (img.width(), img.height()) == (300, 300)
+        assert img.pixelColor(0, 0).red() == 0                 # the blown-out corner is black
+        panel.roi_only.setChecked(False)
+        assert settings.value("camera/roi_only", type=bool) is False
+        img = panel.preview_image(blown_out_frame())
+        assert (img.width(), img.height()) == (400, 300)
+
+        panel.roi_only.setChecked(True)
+        dlg = RoiDialog(panel, path=tmp_path / "unused.toml")
+        assert panel.preview_image(blown_out_frame()).width() == 400   # whole image while setting it
+        dlg.r.setValue(25)
+        assert panel.roi.radius == 0.25 and panel.feed.roi.radius == 0.25
+        dlg.reject()
+        assert panel.roi == Roi() and panel.preview_image(blown_out_frame()).width() == 300
+    finally:
+        panel.shutdown()
+
+
+# ---------------- LED colour suggestion ----------------
+# camera channel response per LED channel (counts per LED value x brightness %): mostly diagonal, a
+# little overlap of the colour filters, like a real Bayer sensor
+RESPONSE = np.array([[0.060, 0.010, 0.002],
+                     [0.012, 0.090, 0.015],
+                     [0.003, 0.012, 0.030]])
+
+
+def simulated_stats(color, brightness, response=RESPONSE):
+    """Stats of a flat-lit circle: the brightest part of each channel from the linear response."""
+    level = response @ (np.array(color, float) * brightness)
+    f = np.zeros((100, 100, 3), np.uint8)
+    for i in range(3):
+        f[..., i] = np.tile(np.linspace(0.3, 1.0, 100) * min(level[i], 255), (100, 1)).astype(np.uint8)
+        if level[i] > 255:
+            f[:, -30:, i] = 255
+    return roi_stats.dynamic_range(f, Roi(radius=0.5))
+
+
+def test_suggestion_balances_all_channels_in_a_few_steps():
+    color, brightness = (255, 255, 255), 10        # white: G saturates, B dim
+    for _ in range(6):
+        sug = roi_stats.suggest_lighting(simulated_stats(color, brightness), color, brightness, limit=100)
+        if sug.balanced:
+            break
+        color, brightness = sug.color, sug.brightness
+    assert sug.balanced
+    highs = [s["high"] / 255 for s in simulated_stats(color, brightness).values()]
+    assert all(0.75 <= h <= 0.92 for h in highs)
+    assert max(color) >= 200                       # lowest brightness that does it: fine colour steps
+
+
+def test_suggestion_asks_for_more_exposure_at_the_ring_limit():
+    sug = roi_stats.suggest_lighting(simulated_stats((255, 255, 255), 5), (255, 255, 255), 5, limit=10)
+    assert sug.brightness == 10 and sug.exposure_factor > 1.05 and "exposure" in sug.note
+
+
+def test_no_suggestion_without_colour_or_light():
+    gray = roi_stats.dynamic_range(np.full((50, 50), 100, np.uint8), Roi())
+    assert roi_stats.suggest_lighting(gray, (255, 255, 255), 10) is None
+    stats = simulated_stats((255, 255, 255), 10)
+    assert roi_stats.suggest_lighting(stats, (255, 255, 255), 0) is None
+    sug = roi_stats.suggest_lighting(simulated_stats((255, 0, 255), 10), (255, 0, 255), 10)
+    assert sug.color[1] > 0 and "G LED was off" in sug.note
+
+
+def test_panel_suggests_and_applies_after_new_frames(qtbot, tmp_path):
+    settings = QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat)
+    panel = PhotoPanel(settings)                    # no camera: stats are fed by hand
+    qtbot.addWidget(panel)
+    try:
+        stats = simulated_stats((255, 255, 255), 10)
+        panel._on_stats(stats)
+        assert panel.suggestion is None and not panel.suggest_btn.isEnabled()
+        panel.lighting._limit, panel.lighting._applied = 50, ("#FFFFFF", 10)   # ring applied white 10 %
+        for _ in range(photo_panel.SUGGEST_SETTLE_FRAMES):
+            panel._on_stats(stats)
+            assert panel.suggestion is None and "waiting" in panel.suggest_label.text()
+        panel._on_stats(stats)
+        sug = panel.suggestion
+        assert sug is not None and panel.suggest_btn.isEnabled() and sug.hex in panel.suggest_label.text()
+        assert panel.apply_suggestion()
+        assert panel.lighting.color.name().upper() == sug.hex
+        assert panel.lighting.brightness.value() == sug.brightness and panel.lighting.applying
+        assert not panel.suggest_btn.isEnabled()
+        panel.set_run_locked(True, "run")
+        panel.suggestion = sug
+        assert not panel.apply_suggestion()             # never during a measuring run
+    finally:
+        panel.shutdown()
+
+
+def test_balance_repeats_until_balanced(qtbot, tmp_path):
+    """The panel's balance loop against the simulated camera: apply, new frames, suggest again."""
+    settings = QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat)
+    panel = PhotoPanel(settings)
+    qtbot.addWidget(panel)
+    ring = panel.lighting
+    try:
+        ring._limit, ring._applied = 100, ("#FFFFFF", 10)
+
+        def frame():
+            ring._apply_finished("") if ring.applying else None      # the ring confirms at once
+            c, b = ring.applied_setting()
+            panel._on_stats(simulated_stats(c, b))
+
+        for _ in range(photo_panel.SUGGEST_SETTLE_FRAMES + 1):
+            frame()
+        assert panel.balance_lighting() and panel.suggest_btn.text() == "Stop balancing"
+        for _ in range(60):
+            frame()
+            if not panel._balance_steps:
+                break
+        assert "balanced" in panel.suggest_label.text() and panel.suggest_btn.text() == "Balance LED ring"
+        c, b = ring.applied_setting()
+        assert all(0.75 <= s["high"] / 255 <= 0.92 for s in simulated_stats(c, b).values())
+
+        ring._applied = ("#FFFFFF", 10)                 # pressing again while balancing stops it
+        for _ in range(photo_panel.SUGGEST_SETTLE_FRAMES + 1):
+            frame()
+        assert panel.balance_lighting()
+        assert not panel.balance_lighting() and panel._balance_steps == 0
+    finally:
+        panel.shutdown()

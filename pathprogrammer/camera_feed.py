@@ -15,6 +15,7 @@ import numpy as np
 
 from .acquisition import now as acq_now
 from .imagesave import ImageSaver
+from .roi_stats import Roi, dynamic_range
 
 RETRY_S = 3.0               # between attempts to open a camera that isn't there (yet)
 FRAME_INTERVAL_S = 0.1      # at most ~10 preview frames a second
@@ -89,9 +90,13 @@ def photo_name(when=None):
 
 
 class CameraFeed:
-    def __init__(self, on_frame, on_state, on_saved, open_camera=default_camera):
-        """on_frame(array) small preview; on_state(connected, message); on_saved(path, error or None)."""
+    def __init__(self, on_frame, on_state, on_saved, open_camera=default_camera, on_stats=None):
+        """on_frame(array) small preview; on_state(connected, message); on_saved(path, error or None);
+        on_stats(dict) the dynamic range per channel inside the sensor circle (roi_stats.dynamic_range
+        of the FULL frame, in camera counts), just before each preview."""
         self.on_frame, self.on_state, self.on_saved = on_frame, on_state, on_saved
+        self.on_stats = on_stats
+        self.roi = Roi()
         self.open_camera = open_camera
         self._stop = threading.Event()
         self._thread = None
@@ -122,6 +127,10 @@ class CameraFeed:
         self._stop.set()
         t.join(timeout)
         self._thread = None
+
+    def set_roi(self, roi):
+        """The sensor circle (roi_stats.Roi) the statistics are taken in."""
+        self.roi = roi
 
     def is_running(self):
         return self._thread is not None
@@ -266,6 +275,11 @@ class CameraFeed:
                     else:
                         self._note_capture(path, requested, True, cam)
                         saver.put(frame, path)
+                if self.on_stats is not None:
+                    try:
+                        self.on_stats(dynamic_range(frame, self.roi))
+                    except Exception as e:      # noqa: BLE001  statistics never stop the feed
+                        print(f"Image statistics failed: {e}")
                 self.on_frame(preview_of(frame))
                 if not waiting:              # a photo waits for fresh frames: no pause
                     self._stop.wait(FRAME_INTERVAL_S)
