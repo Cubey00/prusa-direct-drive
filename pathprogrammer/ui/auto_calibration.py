@@ -56,6 +56,8 @@ STILL_MIN_MM = 1.0        # after a head move of at least this, the imprint must
 STILL_PART = 0.3          # ...at least this part of what the scale predicts (else: not the imprint)
 SETTLE_MS = 400           # bed standing still before a photo
 ANSWER_MS = 120000        # no answer from the calibrator within this: stop
+CONE_LOW_MM = 3.0         # a contact this far below the expected tip is the plate: the cone is gone
+MIN_CONES = 2             # a lost cone is skipped; the calibration needs at least this many
 LABEL = "auto "           # goto labels: "auto F2"
 
 
@@ -90,6 +92,10 @@ class AutoCalibration(QObject):
         # a cone with a saved position first: the other one is then predicted from it
         self._tries = {}
         self.queue = sorted(cones, key=lambda c: self.settings.calibration.cone_position(c) is None)
+        # a cone can come loose from the plate: then it is skipped, and a two-cone run tries the
+        # cone it left out instead
+        self.spare = [c for c in calibration.POINTS if c in self.fids and c not in cones]
+        self.skipped = {}                 # cone -> why it was skipped
         self.results = {}                 # cone -> dict(x, y, z, touches, reached)
         self.j = None                     # pixels per mm of head movement (2x2)
         self.j0 = None                    # ...as measured on the first cone (J is refined later)
@@ -185,6 +191,7 @@ class AutoCalibration(QObject):
             return self._finish()
         self.cone = self.queue.pop(0)
         x, y, z = self._expected(self.cone)
+        self.expect_z = z if self.search_mm == SEARCH_MM else None   # None: only the offset guess
         self.expect = (x, y)              # the cone must be found within self.search_mm of this
         self.target = self._clamp(x, y)
         self.contact_z = z
@@ -229,11 +236,15 @@ class AutoCalibration(QObject):
         if kind == "touch_done" and self.phase == "touch":
             if not msg.get("ok"):
                 if msg.get("status") == "no_contact":
-                    return self._end(False, f"Automatic calibration stopped: no cone under the sensor at "
-                                            f"X{self.at[0]:.2f} Y{self.at[1]:.2f} (is the plate on the bed, "
-                                            "and the calibration roughly right?).", "error")
+                    return self._skip_cone(f"no cone under the sensor at X{self.at[0]:.2f} Y{self.at[1]:.2f} "
+                                           "(did it come loose from the plate, or is the calibration far off?)")
                 return self._end(False, f"Automatic calibration stopped: {msg.get('message', '')}", "error")
             self.contact_z = float(msg.get("z") or self.contact_z)
+            if self.expect_z is not None and self.contact_z < self.expect_z - CONE_LOW_MM:
+                # touched far below the tip: the plate, not the cone (it came loose)
+                return self._skip_cone(f"the sensor touched at Z{self.contact_z:.2f}, "
+                                       f"{self.expect_z - self.contact_z:.1f} mm below the expected tip: "
+                                       "the cone is not there (did it come loose from the plate?)")
             self.phase = "press"
             if not self.main.server.step(PRESS_MM, PRESS_G):
                 return self._end(False, "Automatic calibration stopped: the printer connection does not respond.",
@@ -311,7 +322,7 @@ class AutoCalibration(QObject):
                 self.log["touches"].append({"cone": self.cone, "head_x": self.at[0], "head_y": self.at[1],
                                             "error": str(e)})
                 return self._cone_done(self.best[1], self.best[2], reached=True, approx=self.best[0])
-            return self._end(False, f"Automatic calibration stopped at cone {self.cone[1]}: {e}", "error")
+            return self._skip_cone(str(e))
         if self.polarity is None:
             self.polarity = c.polarity            # learned on a clean gel: the first touch
             self.log["imprint_polarity"] = c.polarity
@@ -362,8 +373,8 @@ class AutoCalibration(QObject):
         if self.touches >= MAX_TOUCHES:
             if self.best[0] < ACCEPT_MM:          # not perfect, but no reason to throw the run away
                 return self._cone_done(self.best[1], self.best[2], reached=True, approx=self.best[0])
-            return self._end(False, f"Automatic calibration stopped: cone {self.cone[1]} not found after "
-                                    f"{MAX_TOUCHES} touches (still {self.best[0]:.2f} mm off at best).", "error")
+            return self._skip_cone(f"not found after {MAX_TOUCHES} touches (still {self.best[0]:.2f} mm off "
+                                   "at best)")
         self._say(f"Automatic calibration, cone {self.cone[1]}: {np.hypot(dx, dy):.2f} mm off, correcting...",
                   "busy")
         self._goto((nx, ny), travel=False, hover=RETOUCH_HOVER_MM)
@@ -409,10 +420,8 @@ class AutoCalibration(QObject):
         self.prev_err = float(np.hypot(dx, dy))
         if not self._plausible(self.at[0] + dx, self.at[1] + dy):
             self.best = None
-            return self._end(False, f"Automatic calibration stopped: the photos put cone {self.cone[1]} "
-                                    f"{self._far(dx, dy):.1f} mm from where it was expected (more than "
-                                    f"{self.search_mm:g} mm). Is the plate where the calibration says? See "
-                                    f"{self.folder}.", "error")
+            return self._skip_cone(f"the photos put it {self._far(dx, dy):.1f} mm from where it was expected "
+                                   f"(more than {self.search_mm:g} mm)")
         self.best = (self.prev_err, self.at[0] + dx, self.at[1] + dy)
         if np.hypot(dx, dy) < TOL_MM:
             return self._cone_done(self.at[0] + dx, self.at[1] + dy, reached=True)
@@ -458,13 +467,28 @@ class AutoCalibration(QObject):
         if self.touches >= MAX_TOUCHES:
             if self.best is not None and self.best[0] < ACCEPT_MM:
                 return self._cone_done(self.best[1], self.best[2], reached=True, approx=self.best[0])
-            return self._end(False, f"Automatic calibration stopped: {why}. See the photos in {self.folder}.",
-                             "error")
+            return self._skip_cone(why)
         self.prev = None                        # no scale learning across a rejected photo
         self.prev_err = None
         back = self._clamp(*(self.best[1:] if self.best is not None else self.expect))
         self._say(f"Automatic calibration, cone {self.cone[1]}: {why}; touching again...", "busy")
         self._goto(back, travel=False, hover=RETOUCH_HOVER_MM)
+
+    def _skip_cone(self, why):
+        """This cone could not be found (it may have come loose from the plate): go on with the next
+        one. The calibration needs MIN_CONES; a two-cone run takes the cone it left out instead. Only
+        when too few cones are left does it stop."""
+        self.skipped[self.cone] = why
+        self.log.setdefault("skipped", {})[self.cone] = why
+        if len(self.results) + len(self.queue) < MIN_CONES and self.spare:
+            self.queue.append(self.spare.pop(0))
+        if len(self.results) + len(self.queue) < MIN_CONES:
+            lost = "; ".join(f"cone {c[1]}: {w}" for c, w in self.skipped.items())
+            return self._end(False, f"Automatic calibration stopped: fewer than {MIN_CONES} cones found "
+                                    f"({lost}). See the photos in {self.folder}.", "error")
+        self._say(f"Automatic calibration: cone {self.cone[1]} skipped ({why}); going on with cone "
+                  f"{self.queue[0][1]}...", "busy")
+        self._next_cone()
 
     def _cone_done(self, x, y, reached, approx=None):
         self.results[self.cone] = {"x": round(x, 3), "y": round(y, 3), "z": round(self.contact_z, 3),
@@ -534,7 +558,10 @@ class AutoCalibration(QObject):
                 return " (computed from the photo: out of the head's reach)"
             return f" (best estimate, ~{v['approx_mm']:.1f} mm off centre)" if "approx_mm" in v else ""
         parts = ", ".join(f"cone {p[1]} X{v['x']:.3f} Y{v['y']:.3f}{note(v)}" for p, v in self.results.items())
-        self._end(True, f"Automatic calibration successful: {parts}.{rot}{saved} Photos in {self.folder}.", "ok")
+        lost = "".join(f" Cone {p[1]} skipped ({w}); its position follows from the other two."
+                       for p, w in self.skipped.items())
+        self._end(True, f"Automatic calibration successful: {parts}.{lost}{rot}{saved} Photos in {self.folder}.",
+                  "ok")
 
     def _save_images(self, k, after, contact, centre=None):
         try:

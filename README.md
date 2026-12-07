@@ -359,6 +359,13 @@ counts (if it was within 2 mm). A cone the head cannot reach (with the lower sen
 about 5 mm left of the head's travel) is computed from the photo. The result says which cones were
 a best estimate or computed.
 
+A cone can come loose from the plate. When a cone is not found (no contact, the sensor touches the
+plate more than 3 mm below the expected tip, no imprint, or not found after 6 touches), the
+calibration **skips it and goes on** with the next cone; two cones are enough, the third follows
+from them (it is saved empty, and the result names the skipped cone and why). A two-cone run then
+tries the cone it left out. Only with fewer than two cones found does it stop. A Tactile MNIST plate
+still needs all three measured cones. Printer or camera trouble still stops the calibration.
+
 Under **More calibration options**, **Calibrate these two cones only** does the same on two chosen
 cones (a little quicker; the third follows for this session and is saved empty).
 

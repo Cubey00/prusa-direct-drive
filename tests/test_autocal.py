@@ -177,9 +177,18 @@ class SimPrinter(FakeServer):
         QTimer.singleShot(0, lambda: msg(self.w, "goto_done", label=label, ok=True, message=""))
         return True
 
+    lost = ()                 # cones that came loose: the creep finds nothing there
+    low = {}                  # cone -> contact Z (it touched the plate below a missing cone)
+
     def creep(self, fast_mm, max_mm, fast_speed=None, speed=None):
         self.creeps.append((round(fast_mm, 3), round(max_mm, 3), fast_speed, speed))
-        QTimer.singleShot(0, lambda: msg(self.w, "touch_done", ok=True, status="ok", message="", z=85.0,
+        cone = self.w.autocal.cone
+        if cone in self.lost:
+            QTimer.singleShot(0, lambda: msg(self.w, "touch_done", ok=False, status="no_contact",
+                                             message="No contact."))
+            return True
+        z = self.low.get(cone, 85.0)
+        QTimer.singleShot(0, lambda: msg(self.w, "touch_done", ok=True, status="ok", message="", z=z,
                                          force_g=12.0))
         return True
 
@@ -549,3 +558,62 @@ def test_an_imprint_that_does_not_move_with_the_head_is_not_followed(sim, qtbot)
     assert log["touches"][1].get("rejected") == "the imprint did not move with the head"
     s = machine_settings.load()
     assert s.calibration.cone_position("F1")[:2] == pytest.approx(truth["F1"], abs=0.1)
+
+
+# ---------------- a cone that came loose from the plate ----------------
+
+def _all_three_truth(truth, fids):
+    for p, (dx, dy) in {"F1": (0.42, -0.31), "F2": (0.35, -0.12), "F3": (0.30, -0.40)}.items():
+        truth[p] = (fids[p]["x"] + dx, fids[p]["y"] + 40 + dy)
+
+
+def _calibrate_all(w, qtbot):
+    w.left.auto_btn.click()
+    qtbot.waitUntil(lambda: not w.autocal.active, timeout=30000)
+    return w.left.auto_status.text()
+
+
+def test_a_lost_cone_is_skipped_and_the_other_two_calibrate(sim, qtbot):
+    """A cone can come loose from the plate: no contact there is no reason to stop, two are enough."""
+    w, truth, fids = sim
+    _all_three_truth(truth, fids)
+    w.server.lost = ("F2",)
+    text = _calibrate_all(w, qtbot)
+    assert "successful" in text and "Cone 2 skipped" in text and "no cone under the sensor" in text, text
+    s = machine_settings.load()
+    for p in ("F1", "F3"):
+        assert s.calibration.cone_position(p)[:2] == pytest.approx(truth[p], abs=0.05)
+    assert s.calibration.cone_position("F2") is None               # not measured: follows from the two
+    assert "no cone" in json.loads((w.autocal.folder / "autocal.json").read_text())["skipped"]["F2"]
+    manifest = json.loads(w.model_path.with_suffix(".json").read_text())
+    assert set(measure.machine_points(None, s, manifest)[0]) == {"F1", "F2", "F3"}
+
+
+def test_touching_the_plate_far_below_the_tip_counts_as_a_lost_cone(sim, qtbot):
+    w, truth, fids = sim
+    _all_three_truth(truth, fids)
+    w.server.low = {"F2": 85.0 - auto_mod.CONE_LOW_MM - 1.0}        # the plate, not the tip
+    text = _calibrate_all(w, qtbot)
+    assert "successful" in text and "Cone 2 skipped" in text and "below the expected tip" in text, text
+    assert machine_settings.load().calibration.cone_position("F2") is None
+
+
+def test_a_two_cone_run_takes_the_third_cone_when_one_is_lost(sim, qtbot):
+    w, truth, fids = sim
+    _all_three_truth(truth, fids)
+    w.server.lost = ("F2",)
+    run(w, qtbot, cones=("F1", "F2"))
+    text = w.left.auto_status.text()
+    assert "successful" in text and "Cone 2 skipped" in text, text
+    s = machine_settings.load()
+    for p in ("F1", "F3"):
+        assert s.calibration.cone_position(p)[:2] == pytest.approx(truth[p], abs=0.05)
+
+
+def test_fewer_than_two_cones_stops(sim, qtbot):
+    w, truth, fids = sim
+    _all_three_truth(truth, fids)
+    w.server.lost = ("F2", "F3")
+    text = _calibrate_all(w, qtbot)
+    assert "stopped" in text and "fewer than 2 cones" in text and "cone 2" in text and "cone 3" in text, text
+    assert w.left.auto_btn.isEnabled()
