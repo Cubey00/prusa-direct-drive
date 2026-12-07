@@ -91,7 +91,7 @@ mount = "side mount"               # which bracket is fitted (side mount / fan m
 offset_x = 0.0
 offset_y = -40.0
 # Lower (shorter) sensor head since 2026-12-02: it touches a cone tip (5 mm) at head Z 50.
-offset_z = -50.15
+offset_z = -50.08
 measured = false
 hover_clearance = 10.0             # mm the sensor stays above the plate (cones, parts) when it travels
 # Size of the sensor housing, for clearance checks between neighbouring parts. TODO measure.
@@ -132,9 +132,15 @@ measured = false
 # pixels per mm of head move [[du/dx, du/dy], [dv/dx, dv/dy]] (u right, v down in the image), and
 # when / where (its autocal folder) it was measured. Every Measure run copies it, as rotation,
 # mirroring and scale, into procedure.json ("camera_orientation"). [] = not measured yet.
-px_per_mm_head = [[205.486, -12.757], [-24.028, -141.687]]
-orientation_measured_at = "2026-12-07T15:50:41"
-orientation_source = "C:\\Users\\Semal\\Desktop\\TU Delft\\BEP\\prusa-direct-drive\\photos\\autocal_2026-12-07_15-50-41"
+px_per_mm_head = [[192.232, 5.594], [2.992, -179.096]]
+orientation_measured_at = "2026-12-07T16:51:35"
+orientation_source = "C:\\Users\\Semal\\Desktop\\TU Delft\\BEP\\prusa-direct-drive\\photos\\autocal_2026-12-07_16-51-35"
+# The round sensor window in the image: the live preview shows only this circle (outside it the image
+# is often blown out) and the dynamic range per channel is measured inside it. Centre [x, y] as
+# fraction of the frame's width / height, radius as fraction of its short side. Set with "Circle..."
+# in Photo control. NOT measured.
+roi_centre = [0.500, 0.500]
+roi_radius = 0.5
 
 [forces]
 contact_g = 5.0                    # |force| that counts as contact
@@ -190,9 +196,9 @@ residual_tol = 0.5                 # mm: warn if a point is further than this of
 # Z moved 17.175 mm down for the lower sensor head (contact at Z 50 instead of 67.175). X/Y moved
 # with the cones (inset 10 -> 15: F1 +5/+5, F2 -5/+5 mm); only a first guess for plates printed
 # after that change: the next calibration measures them.
-cone_F1 = [2.012, 110.812, 55.440]
-cone_F2 = [172.401, 110.638, 55.230]
-cone_F3 = [1.742, 203.474, 54.790]
+cone_F1 = [2.030, 110.388, 55.480]
+cone_F2 = []
+cone_F3 = [0.836, 203.782, 54.670]
 
 [focusfield]
 # Deliberately disabled. Measure the optical fixture independently before enabling.

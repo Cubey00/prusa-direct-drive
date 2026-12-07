@@ -26,6 +26,10 @@ class PrusaLinkError(Exception):
     pass
 
 
+class PrusaLinkConnectionError(PrusaLinkError):
+    """The HTTP request could not connect or timed out."""
+
+
 @dataclass
 class PrintStatus:
     state: str                      # printer state: IDLE, PRINTING, PAUSED, FINISHED, ...
@@ -80,10 +84,11 @@ class PrusaLink:
         try:
             r = self.session.request(method, url, timeout=timeout, **kw)
         except requests.ConnectionError:
-            raise PrusaLinkError(f"Cannot reach the printer at {self.base}. Check the address and that "
-                                 "PrusaLink is enabled (Settings > Network on the printer).") from None
+            raise PrusaLinkConnectionError(
+                f"Cannot reach the printer at {self.base}. Check the address and that "
+                "PrusaLink is enabled (Settings > Network on the printer).") from None
         except requests.Timeout:
-            raise PrusaLinkError(f"The printer at {self.base} did not answer in time.") from None
+            raise PrusaLinkConnectionError(f"The printer at {self.base} did not answer in time.") from None
         if r.status_code == 401:
             raise PrusaLinkError("PrusaLink refused the login: check the user and password "
                                  "(Settings > Network > PrusaLink on the printer).")

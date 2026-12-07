@@ -18,6 +18,9 @@ def _write_raw_fits(path, pixels, metadata):
     header["PIXFMT"] = (metadata["native_pixel_format"], "Camera transport pixel format")
     header["EXPTIME"] = (metadata["exposure_us"] / 1_000_000, "Exposure time in seconds")
     header["CAMGAIN"] = (metadata["gain"], "Camera gain setting")
+    gain_unit = metadata.get("gain_unit")
+    if gain_unit and gain_unit.isascii() and gain_unit.isprintable():
+        header["GAINUNIT"] = (gain_unit, "Gain unit reported by the camera")
     header["DETSER"] = (metadata["camera_serial"], "Camera serial number")
     header["DATE-HST"] = (metadata["timestamp"].removesuffix("+00:00"), "UTC timestamp recorded by host")
     if "device_frame_id" in metadata:

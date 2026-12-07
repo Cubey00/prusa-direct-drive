@@ -47,6 +47,9 @@ troubleshooting. Deeper background is in the [`docs/`](docs) folder (linked wher
 Do this once per laptop. The full step-by-step version with screenshots-in-words is in
 [How to start.md](How%20to%20start.md).
 
+On a Mac, use the [macOS install and camera guide](docs/macos-setup.md) and the
+[macOS direct Ethernet setup](docs/connecting-the-printer.md#macos).
+
 1. **Python 3.12 (64-bit)** from [python.org](https://www.python.org/downloads/). Tick
    **"Add python.exe to PATH"** in the installer.
 2. **Git** from [git-scm.com](https://git-scm.com/download/win), then get the code:
@@ -581,6 +584,31 @@ known-free part of the approach only a real push (100 g) stops it.
 
 **Photo control** shows the live camera image. **Take photo** saves a TIFF in `photos/` (or the
 folder chosen with **Folder...**). **Exposure** (ms) and **Gain** are below the image and remembered.
+
+**Sensor circle only** (ticked by default, remembered) shows only the round sensor window: the
+often blown-out edge outside it is black and cut off. Untick it to see the whole image with the
+circle drawn on it in cyan. **Circle...** sets where the circle lies (centre X/Y as % of the image,
+radius as % of its height); while the dialog is open the whole image and the circle follow every
+change, **Save** writes `[camera] roi_centre` / `roi_radius` in `machine_settings.toml`.
+
+Below it, **Dynamic range in circle** says per colour channel how much of the camera's range
+(0 to full scale, 255 for the 8-bit preview frames) the image uses inside the circle, from the 0.5th
+to the 99.5th percentile, and the share of clipped (saturated) pixels, e.g.
+`R 78 % · G 85 % (1.2 % clipped) · B 52 %`. It is measured on every full frame, not on the scaled
+preview. A warning in amber says *saturated: less light or a shorter exposure* when more than 0.5 %
+of a channel is clipped, or *image is dark* when no channel reaches 40 % of full scale. Aim for a high
+share with nothing clipped by changing the LED ring, the exposure or the gain.
+
+With the LED ring connected and a setting applied, the line under the ring suggests the colour and
+brightness that fill every channel to about 85 % of full scale (e.g. *Suggested LED ring: #7E29FB at
+26%*). It is computed from the live image with the ring's applied setting: the ring is linear, so each
+LED colour is scaled by how far its camera channel is from the target, then the brightest LED colour is
+put near 255 and the rest goes into the brightness (the lowest brightness that does it, for fine colour
+steps). At the ring's brightness limit it also lengthens the exposure. **Balance LED ring** applies the
+suggestion, waits for three new images and repeats (at most 6 times) until every channel lies between
+75 % and 92 % with nothing clipped: the camera's colour filters overlap (green also sees the red and blue
+LEDs), so one step is not enough. Press it again (**Stop balancing**) to stop. Not during a measuring
+run; ambient light that does not come from the ring makes it take a step more.
 After a first touch in Measure, a photo is named with object, indentation and force and logged in
 `measurements.csv`. The force is only written when it is current: the newest force streamed by the
 calibrator, or (when the calibrator never streamed one) the force of the last touch or step, each at

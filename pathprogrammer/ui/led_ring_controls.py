@@ -166,6 +166,32 @@ class LedRingControls(QWidget):
                 "selected_color": self.color.name().upper(), "selected_brightness_pct": self.brightness.value(),
                 "applied": applied}
 
+    @property
+    def limit(self):
+        """Highest brightness % the Trinkey allows, or None when not connected."""
+        return self._limit
+
+    def applied_setting(self):
+        """((r, g, b), brightness %) this app last applied and the ring confirmed, or None (not known,
+        or an update is still on its way)."""
+        if self._applied is None or self.applying:
+            return None
+        color, brightness = self._applied
+        c = QColor(color)
+        return (c.red(), c.green(), c.blue()), brightness
+
+    def use_setting(self, color, brightness):
+        """Select `color` (QColor or '#RRGGBB') at `brightness` % and apply it. False when the ring
+        can't take it now (not connected, busy, or locked by a capture)."""
+        if self._limit is None or self.applying or self._captures:
+            return False
+        self.color = QColor(color)
+        self.settings.setValue("led_ring/color", self.color.name())
+        self._show_color()
+        self.brightness.setValue(min(int(brightness), self._limit))
+        self._apply()
+        return True
+
     def shutdown(self):
         if self._thread is not None:
             self._thread.requestInterruption()

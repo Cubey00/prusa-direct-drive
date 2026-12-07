@@ -138,6 +138,11 @@ class Camera:
     px_per_mm_head: tuple = ()
     orientation_measured_at: str = ""     # when that automatic calibration ran
     orientation_source: str = ""          # its folder (autocal.json and photos)
+    # The round sensor window in the image (pathprogrammer/roi_stats.py): centre as fraction of the
+    # frame's width / height, radius as fraction of its short side. The preview shows only this circle
+    # and the dynamic range is measured inside it.
+    roi_centre: tuple = (0.5, 0.5)
+    roi_radius: float = 0.5
 
 
 @dataclass(frozen=True)
@@ -457,6 +462,11 @@ def _check(s, where):
     if jm and not (all(math.isfinite(v) for r in jm for v in r)
                    and abs(jm[0][0] * jm[1][1] - jm[0][1] * jm[1][0]) > 1e-6):
         fail("[camera] px_per_mm_head must be finite and not singular (or [] when not measured)")
+    rcx, rcy = s.camera.roi_centre
+    if not (0 <= rcx <= 1 and 0 <= rcy <= 1):
+        fail("[camera] roi_centre must be fractions of the frame (0..1)")
+    if not 0.05 <= s.camera.roi_radius <= 1:
+        fail("[camera] needs 0.05 <= roi_radius <= 1 (fraction of the frame's short side)")
     check_focus_fixture(s.focusfield, s.printer.z_max, where)
 
 
@@ -511,7 +521,9 @@ def parse(data, where="settings"):
         camera=_build(Camera, data, "camera", where, mm_per_px=float, centre_px="pair", measured=bool,
                       **{k: kind for k, kind in (("px_per_mm_head", "matrix_or_empty"),
                                                  ("orientation_measured_at", str),
-                                                 ("orientation_source", str))
+                                                 ("orientation_source", str),
+                                                 ("roi_centre", "pair"),
+                                                 ("roi_radius", float))
                          if k in data.get("camera", {})}),
         forces=_build(Forces, data, "forces", where, contact_g=float, max_force_g=float,
                       guard_trip_g=float, guard_release_g=float, jog_stop_g=float,
