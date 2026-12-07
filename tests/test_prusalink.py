@@ -1,5 +1,9 @@
+from types import SimpleNamespace
+
 import pytest
+import requests
 from PySide6.QtCore import QSettings
+from PySide6.QtNetwork import QHostAddress, QNetworkAddressEntry, QNetworkInterface
 
 from fake_prusalink import API_KEY, FakePrinter
 from prusalink import PrusaLink, PrusaLinkError, fmt_duration, safe_name
@@ -71,6 +75,45 @@ def test_helpers():
 
 
 # ---------------- UI ----------------
+
+@pytest.mark.parametrize("host, platform, prefix, failure, show_hint", [
+    ("192.168.50.2", "darwin", None, requests.ConnectionError, True),
+    ("http://192.168.50.2/", "darwin", 16, requests.Timeout, True),
+    ("192.168.50.2", "darwin", 24, requests.ConnectionError, False),
+    ("192.168.50.2", "darwin", None, None, False),
+    ("192.168.50.2", "win32", None, requests.ConnectionError, False),
+    ("192.168.1.2", "darwin", None, requests.ConnectionError, False),
+])
+def test_connection_dialog_mac_direct_link_hint(qtbot, tmp_path, monkeypatch, host, platform,
+                                                prefix, failure, show_hint):
+    from pathprogrammer.ui import printer_box
+
+    def request(*args, **kwargs):
+        if failure is not None:
+            raise failure()
+        return SimpleNamespace(status_code=401)
+
+    entry = QNetworkAddressEntry()
+    entry.setIp(QHostAddress("192.168.50.1" if prefix is not None else "169.254.100.1"))
+    entry.setPrefixLength(prefix if prefix is not None else 16)
+    interface = SimpleNamespace(flags=lambda: QNetworkInterface.InterfaceFlag.IsUp,
+                                addressEntries=lambda: [entry])
+    monkeypatch.setattr(QNetworkInterface, "allInterfaces", lambda: [interface])
+    monkeypatch.setattr(printer_box, "sys", SimpleNamespace(platform=platform))
+    monkeypatch.setattr(requests.Session, "request", request)
+    settings = QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat)
+    settings.setValue("printer/host", host)
+    dialog = printer_box.PrinterDialog(settings)
+    qtbot.addWidget(dialog)
+    dialog.test()
+
+    message = dialog.result_label.text()
+    assert ("192.168.50.1" in message) == show_hint
+    if show_hint:
+        assert "255.255.255.0" in message and "leave Router blank" in message
+    if failure is None:
+        assert "refused the login" in message
+
 
 @pytest.fixture
 def box(qtbot, tmp_path, printer, gcode, monkeypatch):

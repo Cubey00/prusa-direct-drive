@@ -21,7 +21,10 @@ class CountingCam:
     def snap(self):
         time.sleep(0.005)
         self.n += 1
-        self._last_frame_info = {"device_frame_id": self.n, "device_timestamp": 1000 * self.n}
+        self._last_frame_info = {
+            "device_frame_id": self.n, "device_timestamp": 1000 * self.n,
+            "gain": 2.5, "gain_unit": "dB",
+        }
         return np.full((4, 4, 3), self.n % 256, dtype=np.uint8)
 
     def flush(self):
@@ -58,5 +61,8 @@ def test_photo_frame_is_exposed_after_the_request(tmp_path, monkeypatch):
     info = feed.capture_info(tmp_path / "p.tif")
     assert info["requested_mono_s"] >= before and info["frame_mono_s"] >= info["requested_mono_s"]
     assert info["start_after_request"] is True
-    assert info["camera"] == {"device_frame_id": frame_no, "device_timestamp": 1000 * frame_no}
+    assert info["camera"] == {
+        "device_frame_id": frame_no, "device_timestamp": 1000 * frame_no,
+        "gain": 2.5, "gain_unit": "dB",
+    }
     assert feed.capture_info(tmp_path / "p.tif") is None          # handed out once

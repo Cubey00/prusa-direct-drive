@@ -161,6 +161,35 @@ def test_explicit_selection_and_bad_indices(monkeypatch):
 
 
 @needs_camera_package
+@pytest.mark.parametrize("camera_id, expected_mode", [(None, "sync"), ("aravis:gige", None)])
+def test_macos_selects_sync_for_the_selected_usb_camera(monkeypatch, camera_id, expected_mode):
+    import scientific_camera
+    from scientific_camera.backends import aravis
+    from macos_camera import IDS_Camera
+
+    driver = SimpleNamespace(usb_mode=None)
+    session = Mock()
+    session.configuration.pixel_format = "BayerRG12g24IDS"
+    manager = Mock(diagnostics={})
+    manager.discover.return_value = [
+        scientific_camera.CameraInfo("aravis:usb", "aravis", transport="usb3vision"),
+        scientific_camera.CameraInfo("aravis:gige", "aravis", transport="gigevision"),
+    ]
+
+    def open_camera(selected_id):
+        assert selected_id == (camera_id or "aravis:usb")
+        assert driver.usb_mode == expected_mode
+        return session
+
+    manager.open.side_effect = open_camera
+    monkeypatch.delenv("PRUSA_CAMERA_ID", raising=False)
+    monkeypatch.setattr(aravis, "AravisBackend", lambda: driver)
+    monkeypatch.setattr(scientific_camera, "CameraManager", lambda **kwargs: manager)
+    camera = IDS_Camera(backend="aravis", camera_id=camera_id)
+    camera.close()
+
+
+@needs_camera_package
 @pytest.mark.parametrize("formats, expected", [(("BayerRG8",), "BayerRG8"),
                                               (("BayerRG10g40IDS", "BayerRG12g24IDS"), "BayerRG12g24IDS"),
                                               (("BayerRG10g40IDS",), None)])
@@ -193,8 +222,11 @@ def test_unverified_native_format_is_not_guessed(formats, expected, monkeypatch)
 def test_missing_native_backend_does_not_fall_back_to_simulator(monkeypatch):
     from macos_camera import IDS_Camera
     monkeypatch.setitem(sys.modules, "gi", None)
-    with pytest.raises(RuntimeError, match="backend unavailable"):
+    with pytest.raises(RuntimeError, match="backend unavailable") as error:
         IDS_Camera(backend="aravis")
+    assert "Set up Aravis 0.8 and PyGObject" in str(error.value)
+    assert "Python environment running this app" in str(error.value)
+    assert "docs/macos-setup.md" in str(error.value)
 
 
 @needs_camera_package
@@ -284,6 +316,7 @@ def test_macos_photo_panel_saves_full_resolution_fits_and_resumes_preview(qtbot,
                 assert raw.header["PIXFMT"] == "BayerRG12g24IDS"
                 assert raw.header["BAYERPAT"] == "RGGB" and raw.header["BITDEPTH"] == 12
                 assert raw.header["EXPTIME"] == 0.005 and raw.header["CAMGAIN"] == 2
+                assert raw.header["GAINUNIT"] == "dB"
                 frame_id = raw.header["FRAMEID"]
                 assert np.all(raw.data[:, ::2] == frame_id % 4096)
                 assert np.all(raw.data[:, 1::2] == (frame_id + 1) % 4096)

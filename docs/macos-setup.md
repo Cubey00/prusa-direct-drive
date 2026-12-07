@@ -44,18 +44,89 @@ dialog; install the complete macOS requirements, which include development's
 require validation with the installed PrusaSlicer and printer.
 
 The macOS requirements pin Scientific Camera Capture 0.1.0 to commit
-`bf13a9220cbbee61526ee53062c8c6150870740e`, including its NumPy/TIFF export extra.
+`218673571c9645fa7d46a7cc3ebde17a8b9a7097`, including its NumPy/TIFF export extra.
 If you installed an earlier revision, pip can keep it because the package version
 is still 0.1.0. After installing the requirements above, reinstall only the pinned
 camera package:
 
 ```sh
-python -m pip install --no-deps --force-reinstall 'scientific-camera-capture @ git+https://github.com/stefberends/scientific-camera-capture.git@bf13a9220cbbee61526ee53062c8c6150870740e'
+python -m pip install --no-deps --force-reinstall 'scientific-camera-capture @ git+https://github.com/stefberends/scientific-camera-capture.git@218673571c9645fa7d46a7cc3ebde17a8b9a7097'
 ```
 
-For an actual camera, follow its [native macOS setup guide](https://github.com/stefberends/scientific-camera-capture/blob/bf13a9220cbbee61526ee53062c8c6150870740e/docs/macos-setup.md)
-to install compatible Aravis/PyGObject libraries. These native libraries are not
-installed automatically. Do not mix arm64 and Intel Python/native dependencies.
+## Set up the USB camera
+
+The IDS camera needs Aravis 0.8 with USB support and PyGObject (`gi`) in the Python
+environment that runs the app. An error containing `No module named 'gi'` means
+camera discovery could not start.
+
+Use the same architecture for Python and the native libraries (`arm64` on Apple
+Silicon or `x86_64` on Intel). Check the active Python and Homebrew before installing:
+
+```sh
+python -c 'import platform, sys; print(sys.executable, platform.machine())'
+brew --prefix
+```
+
+With the project's Python 3.12 virtual environment active and Homebrew available,
+install the native libraries and build PyGObject into that environment:
+
+```sh
+brew install aravis gobject-introspection cairo libffi pkgconf
+export PKG_CONFIG_PATH="$(brew --prefix libffi)/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+python -m pip install PyGObject
+```
+
+This uses [Homebrew's Aravis formula](https://formulae.brew.sh/formula/aravis) and
+the [PyGObject macOS development prerequisites](https://pygobject.gnome.org/devguide/dev_environ.html).
+On Intel, Homebrew may need to build Aravis from source. Use `python -m pip`
+from the active environment so the bindings are built for the app's Python 3.12.
+
+Verify the backend from that same environment, then connect the camera and check
+discovery:
+
+```sh
+python -c 'import gi; gi.require_version("Aravis", "0.8"); from gi.repository import Aravis; print(Aravis.Camera)'
+python -m scientific_camera.cli discover --backend aravis --json
+```
+
+The import check verifies that Python can load Aravis 0.8 even with no camera
+connected. If it reports that the Aravis namespace is missing, locate
+`Aravis-0.8.typelib` with `find -H "$(brew --prefix aravis)" -name Aravis-0.8.typelib`
+and add its containing directory to `GI_TYPELIB_PATH` in the shell that launches
+the app. See the [Scientific Camera Capture macOS guide](https://github.com/stefberends/scientific-camera-capture/blob/218673571c9645fa7d46a7cc3ebde17a8b9a7097/docs/macos-setup.md)
+for USB discovery and device troubleshooting.
+
+### Intel source build with Conda
+
+If Homebrew cannot install Aravis on Intel, an isolated Conda environment can
+provide Python 3.12 and the native build dependencies. With the Xcode command-line
+tools installed, create and activate that environment:
+
+```sh
+conda create -n prusa-camera --override-channels -c conda-forge python=3.12 pygobject \
+  meson ninja pkg-config glib glib-tools gobject-introspection libusb libxml2 libzlib gettext
+conda activate prusa-camera
+```
+
+Download and unpack the [Aravis 0.8.37 source release](https://github.com/AravisProject/aravis/releases/tag/0.8.37).
+From the unpacked source folder, build and install into the active environment:
+
+```sh
+CC=/usr/bin/clang PKG_CONFIG_PATH="$CONDA_PREFIX/lib/pkgconfig" \
+  meson setup build --prefix "$CONDA_PREFIX" -Dusb=enabled -Dintrospection=enabled \
+  -Dviewer=disabled -Dgst-plugin=disabled -Dtests=false
+meson compile -C build
+meson install -C build
+export GI_TYPELIB_PATH="$CONDA_PREFIX/lib/girepository-1.0${GI_TYPELIB_PATH:+:$GI_TYPELIB_PATH}"
+```
+
+Return to the Prusa Direct Drive folder, run `python -m pip install -r requirements-macos.txt`,
+then run the import and discovery checks above. Keep this environment active
+when launching the app and export `GI_TYPELIB_PATH` in each launch shell.
+
+If camera startup reports `[Gain]` and `<Inc> node not found`, reinstall the pinned
+Scientific Camera Capture revision using the command above. It preserves the
+camera's gain readback when the camera omits the optional gain increment.
 
 ## Existing camera API
 
@@ -76,7 +147,9 @@ finally:
 
 On macOS, Aravis is the default SCC backend. `camera_index` retains main's indexed
 selection behavior. Set `PRUSA_CAMERA_ID` to an exact discovered SCC ID to choose a
-specific camera instead. No simulator fallback occurs unless explicitly selected:
+specific camera instead. The app uses synchronous USB transfers for USB3 Vision
+cameras on macOS to avoid intermittent stream startup timeouts seen with the IDS
+camera. To use the simulator, select it explicitly:
 
 ```sh
 export PRUSA_CAMERA_BACKEND=simulated
@@ -97,9 +170,11 @@ In **Photo control**, enable **Save full-resolution raw (FITS)** before taking a
 or starting a whole measuring procedure. The IDS U3-38L1XLS-C capture requests
 **4056 × 3040** pixels at zero ROI offset with binning, decimation and reversal off
 where available. It saves the camera's 12-bit RGGB Bayer samples and transport format
-in the FITS file. The app restores the previous preview configuration after capture.
-The software path was tested using simulated frames. Physical capture over Aravis
-on macOS remains unverified.
+in the FITS file along with the camera's gain readback (`CAMGAIN`) and reported unit
+when available (`GAINUNIT`). The app restores the previous preview configuration after capture.
+Live capture on Intel macOS with Aravis 0.8.37 produced 4056 × 3040 raw FITS files
+with matching pixel data and valid checksums. The test camera reported gain 1.0
+without a gain unit.
 
 On macOS only, `imaging.py` uses a working-directory `photos/` default, and the legacy
 camera benchmark uses `fototest/`. `PRUSA_PHOTO_DIR` overrides those defaults; the
@@ -113,6 +188,15 @@ Camera support and simulator tests do not establish printer compatibility. The
 README states that parts of this application require custom Core One firmware
 that has not been published. Obtain and identify the exact modified firmware
 before planning hardware acceptance; stock firmware compatibility is not established.
+
+### PrusaLink over direct Ethernet
+
+Connect the printer's Ethernet cable to the Mac or its USB Ethernet adapter. For
+the team's printer at `192.168.50.2`, configure that Ethernet service once with
+manual IPv4 address `192.168.50.1`, subnet mask `255.255.255.0`, and an empty
+Router field. See the [macOS Ethernet steps](connecting-the-printer.md#macos).
+Open `http://192.168.50.2` in a browser to verify that the PrusaLink login page
+loads, then use **Test connection** in the app.
 
 ### USB serial selection and ownership
 

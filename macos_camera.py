@@ -47,12 +47,24 @@ class IDS_Camera:
         manager = CameraManager(backends=[driver])
         devices = manager.discover(backends=[backend])
         if manager.diagnostics:
-            raise RuntimeError(f"macOS camera backend unavailable: {manager.diagnostics[backend]}")
+            detail = manager.diagnostics[backend]
+            if backend == "aravis":
+                raise RuntimeError(
+                    "macOS camera backend unavailable. Set up Aravis 0.8 and PyGObject "
+                    "for the Python environment running this app. "
+                    f"See docs/macos-setup.md.\n{detail}"
+                )
+            raise RuntimeError(f"macOS camera backend unavailable: {detail}")
         camera_id = camera_id or os.environ.get("PRUSA_CAMERA_ID")
         if camera_id is None:
             if not isinstance(camera_index, int) or camera_index < 0 or camera_index >= len(devices):
                 raise RuntimeError(f"Camera {camera_index} does not exist. Found {len(devices)} camera(s).")
             camera_id = devices[camera_index].id
+        if backend == "aravis" and any(
+            info.id == camera_id and info.transport == "usb3vision" for info in devices
+        ):
+            # Asynchronous USB transfers can stall at acquisition startup on macOS.
+            driver.usb_mode = "sync"
         try:
             from device_session import DeviceBusy, DeviceLease
             try:
@@ -174,6 +186,8 @@ class IDS_Camera:
             info['exposure_us'] = m.exposure_us
         if m.gain is not None:
             info['gain'] = m.gain
+        if m.gain_unit:
+            info['gain_unit'] = m.gain_unit
         return info
 
     def capture_raw(self):

@@ -1,21 +1,29 @@
 """Upload and follow prints over PrusaLink, with an optional post-print USB bed command."""
 import math
+import sys
 import threading
 from dataclasses import dataclass
 from pathlib import Path
 from time import time
+from urllib.parse import urlsplit
 
 from PySide6.QtCore import QSettings, Qt, QTimer, Signal
+from PySide6.QtNetwork import QNetworkInterface
 from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout, QGroupBox,
                                QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QVBoxLayout)
 
 from machine_settings import SETTINGS
-from prusalink import PrusaLink, PrusaLinkError, fmt_duration, safe_name
+from prusalink import PrusaLink, PrusaLinkConnectionError, PrusaLinkError, fmt_duration, safe_name
 from .style import GO, GO_DARK, action_button
 
 POLL_MS = 2000              # while the printer answers
 POLL_OFFLINE_MS = 3000      # after it didn't: retried often, so it connects soon after it is plugged in
 BED_HOLD_FRESH_S = 15       # a long polling gap or computer sleep must never cause a delayed reheat
+
+# The team's fixed printer cable configuration, documented in docs/connecting-the-printer.md.
+DIRECT_PRINTER_IP = "192.168.50.2"
+DIRECT_LAPTOP_IP = "192.168.50.1"
+DIRECT_PREFIX_LENGTH = 24
 
 STATE_COLORS = {"PRINTING": "#2d7be5", "PAUSED": "#b36b00", "FINISHED": "#1b7a1b", "STOPPED": "#b36b00",
                 "ERROR": "#c00000", "ATTENTION": "#c00000", "BUSY": "#b36b00"}
@@ -44,6 +52,15 @@ def has_login(settings):
 def link_from_settings(settings):
     return PrusaLink(printer_host(settings), password=settings.value("printer/password", "") or None,
                      user=printer_user(settings), api_key=settings.value("printer/api_key", "") or None)
+
+
+def _has_direct_link_address():
+    return any(
+        entry.ip().toString() == DIRECT_LAPTOP_IP and entry.prefixLength() == DIRECT_PREFIX_LENGTH
+        for interface in QNetworkInterface.allInterfaces()
+        if interface.flags() & QNetworkInterface.InterfaceFlag.IsUp
+        for entry in interface.addressEntries()
+    )
 
 
 class PrinterDialog(QDialog):
@@ -94,12 +111,23 @@ class PrinterDialog(QDialog):
     def test(self):
         QApplication.setOverrideCursor(Qt.WaitCursor)
         try:
-            st = self._link().status()
+            link = self._link()
+            st = link.status()
             self.result_label.setStyleSheet("color: #1b7a1b;")
             self.result_label.setText(f"Connected: printer is {st.state}")
         except PrusaLinkError as e:
             self.result_label.setStyleSheet("color: #c00000;")
-            self.result_label.setText(str(e))
+            message = str(e)
+            if (isinstance(e, PrusaLinkConnectionError) and sys.platform == "darwin"
+                    and urlsplit(link.base).hostname == DIRECT_PRINTER_IP and not _has_direct_link_address()):
+                message = (
+                    f"{message}\n\n"
+                    "For the direct printer cable, connect the USB Ethernet adapter. In System Settings > "
+                    "Network > USB Ethernet > Details > TCP/IP, set Configure IPv4 to Manually. "
+                    f"Use {DIRECT_LAPTOP_IP}, subnet mask 255.255.255.0, and leave Router blank. "
+                    "See docs/connecting-the-printer.md."
+                )
+            self.result_label.setText(message)
         finally:
             QApplication.restoreOverrideCursor()
 
