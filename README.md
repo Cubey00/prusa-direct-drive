@@ -205,7 +205,7 @@ The upstream repository and mesh dataset license are recorded in the
    drive into it (the firmware always homes Y before X; even `G28 X` homes Y first, so the order
    cannot be changed in the G-code). When the app knows where the head is (the printer connection
    is open and the head is homed or was picked up), it first moves the head **along the door to
-   the right** of the holder (`[dock] park` X), only then back (`[dock] park` Y), and only then
+   the right** of the holder (`[dock] park` X; it stays where it is in Y), and only then
    starts the print: its homing then goes Y towards the door at a safe X, then X, then Z. It
    assumes the head is never far left in front of the holder (the printer never goes there).
    Then the G-code goes over the network and starts; the box shows state,
@@ -232,7 +232,7 @@ head drives:
    else moves, and the next **Pick up sensor head** asks where the sensor is. Without fresh load
    cell data the pickup does not start;
 5. **X and Y are homed again** (the pickup often shifts the head a little): the bed stays low, the
-   head first drives right of the holder (`[dock] park`, along the door first), then the printer
+   head first drives right of the holder (`[dock] park` X, along the door), then the printer
    homes Y (towards the door) and X. Z is not homed;
 6. on to the first printed part (when a plate is open).
 
@@ -710,9 +710,9 @@ starts; a wrong value gives a clear error with section and key. Change values he
 | `[printing]` | Filament, bed probe points, purge line position (`purge_start_x`, `purge_y`). |
 | `[printer]`, `[work_area]` | Bed size, travel limits, usable area, Z max. |
 | `[raster]`, `[fiducials]` | Cell pitch and margins; cone size and positions (the tip is rounded, radius 1.5 mm in `slicing/config.py`, because a sharp tip prints badly). |
-| `[dock]` | Sensor holder: pickup position, line-up row, approach speeds, keep-out X range in front of the holder, park position. |
+| `[dock]` | Sensor holder: pickup position, line-up row, approach speeds, keep-out X range in front of the holder, park X (the head only moves along the door to it). |
 | `[sensor]` | Nozzle → sensor offset (measured by the calibration), hover clearance, size. |
-| `[forces]` | Contact detection, force limits (a touch aborts above 1100 g), force guard (trip 1200 g, 2000 g while the printer homes (`guard_homing_trip_g`), drop ≤ 30 mm), `telemetry_max_age_s` (moves stop when the newest load cell sample is older; 0.25 s, not yet measured), `label_force_tolerance_g` / `label_max_force_gap_s` / `label_max_capture_s` (when a photo's force label counts as valid, see 5.4; 5 g, 0.5 s, 3 s, not yet measured). |
+| `[forces]` | Contact detection, force limits (a touch aborts above 1100 g), force guard (trip 1200 g, 2000 g while the printer homes or picks up the sensor (`guard_homing_trip_g`), drop ≤ 30 mm), `telemetry_max_age_s` (moves stop when the newest load cell sample is older; 0.25 s, not yet measured), `label_force_tolerance_g` / `label_max_force_gap_s` / `label_max_capture_s` (when a photo's force label counts as valid, see 5.4; 5 g, 0.5 s, 3 s, not yet measured). |
 | `[calibration]` | Tolerances and the saved cone positions (`cone_F1..F3`). |
 | `[camera]`, `[focusfield]` | Camera scale and orientation (written by the automatic calibration) and Focus-Field defaults. |
 
@@ -772,7 +772,7 @@ the press, so the real force stays near each target even when the current scale 
   current bed height "Z 0": every height is then wrong, and the sensor stops far above (or runs
   into) the parts. Fix: hang the sensor in its holder, move the head right of the holder, let the printer home all axes, then **Pick up sensor head**.
 - **Force guard**: above 1200 g (2000 g while the printer homes: G28 probes the bed with the load
-  cell itself) the bed drops by at most 30 mm, and it drops again only after a new
+  cell itself; and while the sensor is picked up: pushing into the holder's magnets) the bed drops by at most 30 mm, and it drops again only after a new
   move (so drift or a hand on the sensor can't walk the bed to the bottom).
 - **Load cell data lost**: the force arrives over the network (UDP metrics). When the newest valid
   sample is older than `[forces] telemetry_max_age_s` (0.25 s, a conservative starting value still

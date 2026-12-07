@@ -23,7 +23,7 @@ def test_default_file_loads_with_the_known_values():
     assert s.printer.travel == ((-2.0, 201.0), (-19.0, 221.0))
     assert len(s.sensor.offset) == 3            # the value itself is this laptop's last calibration
     assert s.work_area.probe_points == ((189.0, -9.0), (194.0, -17.0))
-    assert s.dock.pickup == (0.0, -17.5, 112.0)
+    assert s.dock.pickup == (4.0, -17.5, 112.0)
     assert s.dock.in_keepout(s.dock.pickup[0]) and not s.dock.in_keepout(s.dock.park[0])
     assert (s.fiducials.inset, s.fiducials.height) == (15.0, 5.0)
     assert (s.forces.contact_g, s.forces.max_force_g, s.forces.guard_trip_g) == (5.0, 1100.0, 1200.0)

@@ -6,6 +6,7 @@ Z convention: a higher Z means the bed is LOWER. Z_MAX is the lowest the bed
 can safely go.
 """
 import atexit
+import contextlib
 import os, queue, re, socket, tempfile, threading, time
 
 import serial
@@ -449,6 +450,19 @@ def read_position_snapshot(*, cancel=None):
 
 
 _homing = threading.Event()  # set while G28 runs; force_guard trips only above homing_trip_g then
+_high_guard = threading.Event()  # set while the sensor is picked up (dock): same higher trip level
+
+
+@contextlib.contextmanager
+def high_guard():
+    """While inside: force_guard trips only above homing_trip_g ([forces] guard_homing_trip_g),
+    as during G28. The sensor pickup pushes the head into the holder's magnets, which tripped the
+    normal guard (2026-12-07)."""
+    _high_guard.set()
+    try:
+        yield
+    finally:
+        _high_guard.clear()
 
 
 def home():
@@ -598,8 +612,9 @@ def force_guard(gauge, trip_g=500.0, release_g=50.0, window=16, on_trip=None, st
     A stale force never trips a drop nor counts as "under trip_g". Moves started while the data is
     lost are not stopped by the guard (lowering the bed must stay possible); the touch functions
     refuse to move without fresh data.
-    During G28 (home/home_xy) the firmware probes the bed with the load cell itself: the guard then
-    trips only above homing_trip_g (default [forces] guard_homing_trip_g, 2000 g), and lost telemetry
+    During G28 (home/home_xy) the firmware probes the bed with the load cell itself, and the sensor
+    pickup (high_guard) presses into the holder's magnets: the guard then trips only above
+    homing_trip_g (default [forces] guard_homing_trip_g, 2000 g), and lost telemetry
     does not stop the homing.
     Returns the event that ends the guard when set."""
     stop_event = stop_event or threading.Event()
@@ -630,7 +645,7 @@ def force_guard(gauge, trip_g=500.0, release_g=50.0, window=16, on_trip=None, st
                 time.sleep(0.005)
                 continue
             f = abs(gauge.force_g(window) or 0)
-            level = homing_trip_g if _homing.is_set() else trip_g
+            level = homing_trip_g if (_homing.is_set() or _high_guard.is_set()) else trip_g
             if not armed:
                 was_under = was_under or f <= level
                 if was_under and _moves[0] != moves_at_drop:

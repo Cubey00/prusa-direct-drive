@@ -171,5 +171,30 @@ def test_during_homing_the_guard_trips_only_above_the_homing_level(monkeypatch):
         time.sleep(0.05)
 
 
+def test_during_the_sensor_pickup_the_guard_also_uses_the_homing_level(monkeypatch):
+    """Pushing into the holder's magnets tripped the normal guard (1200 g) during a pickup."""
+    sent = fake_link(monkeypatch)
+    gauge = SwitchGauge(z=100.0, force=1500.0)
+
+    def move(cmd):
+        sent.append(cmd)
+        if cmd.startswith("G1 Z"):
+            gauge.pos["z"] += float(cmd.split()[1][1:])
+    monkeypatch.setattr(gc, "_send_nowait", move)
+    pickup = gc.high_guard()
+    pickup.__enter__()                  # before the guard starts: its first look already counts
+    stop = gc.force_guard(gauge, trip_g=500, release_g=50, max_drop=30.0, homing_trip_g=2000.0)
+    try:
+        time.sleep(0.2)
+        assert not any(c.startswith("G1 Z") for c in sent), sent   # 1500 g while picking up: no drop
+        pickup.__exit__(None, None, None)
+        time.sleep(0.3)
+        assert any(c.startswith("G1 Z") for c in sent)              # after it: the normal level again
+    finally:
+        gc._high_guard.clear()
+        stop.set()
+        time.sleep(0.05)
+
+
 def test_the_homing_trip_level_comes_from_the_settings():
     assert gc.HOMING_TRIP_G == machine_settings.SETTINGS.forces.guard_homing_trip_g == 2000.0

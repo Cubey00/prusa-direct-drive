@@ -119,7 +119,7 @@ pickup_detect_g = 35.0             # the load cell (head still) must change by m
 # the head is: in this range it would hit the holder. Before a print the app parks the head at
 # `park` (right of it) when it knows where the head is; otherwise the print question asks.
 keepout_x = [-2.0, 150.0]
-park = [195.0, 200.0]              # head X, Y: clear of the holder for the next print's homing
+park = [195.0, 200.0]              # head X (right of the holder) before homing; Y is not used any more
 measured = true                    # pickup route checked on the printer (2026-12-02)
 
 [camera]

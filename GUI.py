@@ -15,7 +15,7 @@ from PIL import Image, ImageTk
 #from imaging import single_image, set_photo_folder
 from gantry_controls import (MotionController, force_guard, home, motionstop, _stop, enable_metrics,
                              disconnect, move_absolute, _quickstop as quickstop, _lock as gantry_lock,
-                             home_xy, send_gcode, read_position, bed_up_refusal, busy_text, XY_HOLD_S,
+                             home_xy, send_gcode, read_position, bed_up_refusal, busy_text, XY_HOLD_S, high_guard,
                              telemetry_problem)
 import dock
 import machine_settings
@@ -463,7 +463,8 @@ class App:
                         # From the first move on, the sensor may or may not end up on the head: a
                         # pickup that does not finish leaves the state unknown (refuses homing).
                         dock.set_state(dock.UNKNOWN, "a sensor pickup started and did not finish")
-                        dock.run(plan, move)
+                        with high_guard():       # pushing into the magnets: guard at 2000 g, not 1200
+                            dock.run(plan, move)
                         time.sleep(self.PICKUP_SETTLE_S)
                         after = self._still_load_g("after the pickup")
                         picked, change = dock.pickup_verdict(before, after, dock_cfg.pickup_detect_g)
@@ -480,8 +481,7 @@ class App:
                         text = f"The sensor head is picked up (load cell {change:+.0f} g)."
                     else:
                         dock.run(dock.park_plan(dock_cfg, here), move)
-                        x, y = dock_cfg.park
-                        text = f"Head parked at X{x:g} Y{y:g}, clear of the sensor holder."
+                        text = f"Head parked at X{dock_cfg.park[0]:g}, clear of the sensor holder."
                     ok = True
                 except Exception as e:
                     ok, text = False, f"{label.capitalize()} failed: {e}"

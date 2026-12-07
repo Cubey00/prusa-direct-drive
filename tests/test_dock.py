@@ -45,7 +45,7 @@ def test_pickup_from_in_front_of_the_line_goes_back_first():
 def test_park_goes_along_the_door_first_and_ends_right_of_the_holder():
     m = moves(dock.park_plan(D, (60.0, 120.0, 80.0)))
     assert m[0].x == D.park[0] and m[0].y is None              # X first, parallel to the door
-    assert m[1].y == D.park[1] and m[1].x is None              # only then Y
+    assert len(m) == 1                                         # no move back afterwards
     assert not D.in_keepout(m[0].x)
     assert all(s.z is None for s in m)
     m = moves(dock.park_plan(D, (D.pickup[0], D.pickup[1], 80.0)))   # still at the pickup spot
@@ -81,7 +81,7 @@ def test_rehome_after_pickup_lowers_the_bed_and_parks_right_of_the_holder_first(
     m = moves(plan)
     assert m[0].z == pz and m[0].x is None and m[0].y is None   # bed down first, nothing else
     assert m[1].x == D.park[0] and m[1].y is None             # then along the door, right of the holder
-    assert m[2].y == max(D.park[1], D.lineup_y)
+    assert len(m) == 2                                        # then G28: no move back first
     assert moves(dock.rehome_plan(D, (px, D.lineup_y, 150.0)))[0].z == 150.0   # never raises the bed
     assert len(moves(dock.rehome_plan(D, (px, D.lineup_y, 60.0), park=False))) == 1
 
