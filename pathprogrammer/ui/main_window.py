@@ -1034,6 +1034,7 @@ class MainWindow(QMainWindow):
             if ok and then is not None:
                 QTimer.singleShot(0, self, then)
             return
+        self.measure.set_dock_state(dock.state())   # the calibrator decided it (load cell check)
         if not ok:
             self._measure_done(text, "error")
             return

@@ -185,6 +185,7 @@ class Dock:
     keepout_x: tuple              # head X range in front of the holder (no Y homing there)
     park: tuple                   # head (x, y) clear of the holder
     measured: bool
+    pickup_detect_g: float = 80.0  # load cell change that means the sensor is on the head
 
     def in_keepout(self, x):
         return self.keepout_x[0] <= x <= self.keepout_x[1]
@@ -385,6 +386,8 @@ def _check(s, where):
         fail("[dock] needs pickup Y < lineup_y (inside the travel) and 0 < slow_mm < lineup_y - pickup Y")
     if not 0 < d.slow_speed <= d.fast_speed <= 200 or not 0 <= d.settle_s <= 10:
         fail("[dock] needs 0 < slow_speed <= fast_speed <= 200 mm/s and 0 <= settle_s <= 10")
+    if not 0 < d.pickup_detect_g <= 1000:
+        fail("[dock] pickup_detect_g must lie between 0 and 1000 g")
     if not (d.keepout_x[0] < d.keepout_x[1] and d.in_keepout(px)):
         fail("[dock] keepout_x must be a range around the pickup X")
     kx, ky = d.park
@@ -515,7 +518,8 @@ def parse(data, where="settings"):
                            cone_F3="xyz_or_empty"),
         dock=_build(Dock, data, "dock", where, pickup="xyz_or_empty", lineup_y=float, slow_mm=float,
                     fast_speed=float, slow_speed=float, settle_s=float, keepout_x="pair", park="pair",
-                    measured=bool),
+                    measured=bool, **({"pickup_detect_g": float}
+                                      if "pickup_detect_g" in data.get("dock", {}) else {})),
         focusfield=(_build(FocusFixture, data, "focusfield", where,
                           **{k: type(v) for k, v in vars(FocusFixture()).items() if k in data["focusfield"]})
                     if "focusfield" in data else FocusFixture()),

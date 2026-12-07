@@ -184,6 +184,35 @@ def test_write_is_atomic(monkeypatch):
 
 # ---------------- the calibrator (GUI.py) with an unknown state ----------------
 
+class _FakeGauge:
+    """Load cell: `levels` are the readings of the successive still reads (before / after a pickup);
+    `problem` is a telemetry problem (None = fresh)."""
+
+    def __init__(self, levels=(0.0, 150.0)):
+        self.pos = {"z": 50.0}
+        self.levels = list(levels)
+        self.problem = None
+        self._now = 0.0
+
+    def live_pos(self, axis):
+        return self.pos.get(axis)
+
+    def telemetry_problem(self, max_age_s):
+        return self.problem
+
+    def wait_samples(self, n, timeout=5.0):
+        if self.levels:
+            self._now = self.levels.pop(0)
+        return True
+
+    def recent(self, n):
+        return [self._now] * n
+
+    @staticmethod
+    def grams(value):
+        return value
+
+
 class _FakeCalibrator:
     """Just enough of GUI.App for its IPC handlers: records the answers to the path programmer."""
 
@@ -196,7 +225,9 @@ class _FakeCalibrator:
         self.progress_label = SimpleNamespace(config=lambda **k: None)
         self.link = SimpleNamespace(send_goto_done=lambda label, ok, text: self.answers.append((label, ok, text)))
         self.root = SimpleNamespace(after=lambda ms, f: None)
-        self.gauge = SimpleNamespace(pos={"z": 50.0}, live_pos=lambda axis: {"z": 50.0}.get(axis))
+        self.gauge = _FakeGauge()
+        self.PICKUP_SETTLE_S, self.PICKUP_SAMPLES = 0.0, 10
+        self._still_load_g = lambda when: GUI.App._still_load_g(self, when)
 
     def _wait_for_printer(self, what):
         return self.GUI.gantry_lock.acquire(timeout=5)
@@ -259,5 +290,40 @@ def test_calibrator_refuses_pickup_when_unknown_and_a_broken_pickup_leaves_it_un
     assert dock.state() == dock.UNKNOWN                      # half a pickup: not known where the sensor is
     monkeypatch.setattr(dock, "run", lambda plan, move: None)
     dock.set_sensor_on_head(False, "confirmed")
+    c.gauge.levels = [0.0, 150.0]
     GUI.App.link_dock(c, "dock_pickup")
     assert c.answers[-1][:2] == ("sensor pickup", True) and dock.state() == dock.ON_HEAD
+
+
+# ---------------- the load cell decides whether the sensor was picked up ----------------
+
+def test_pickup_counts_only_with_more_than_the_detect_change_on_the_load_cell(calibrator, monkeypatch):
+    GUI, c = calibrator.GUI, calibrator
+    monkeypatch.setattr(dock, "run", lambda plan, move: None)
+    for before, after in ((500.0, 579.0), (500.0, 421.0)):   # 79 g either way: not enough
+        dock.set_sensor_on_head(False, "confirmed")
+        c.gauge.levels = [before, after]
+        GUI.App.link_dock(c, "dock_pickup")
+        assert c.answers[-1][:2] == ("sensor pickup", False) and "NOT picked up" in c.answers[-1][2]
+        st, reason = dock.read_state()
+        assert st == dock.UNKNOWN and "probably still in its holder" in reason   # asked next time
+    for before, after in ((500.0, 581.0), (500.0, 380.0)):   # the sign depends on the wiring
+        dock.set_sensor_on_head(False, "confirmed")
+        c.gauge.levels = [before, after]
+        GUI.App.link_dock(c, "dock_pickup")
+        assert c.answers[-1][:2] == ("sensor pickup", True) and dock.state() == dock.ON_HEAD
+        assert "load cell" in c.answers[-1][2]
+
+
+def test_pickup_without_fresh_load_cell_data_does_not_move(calibrator):
+    GUI, c = calibrator.GUI, calibrator
+    dock.set_sensor_on_head(False, "confirmed")
+    c.gauge.problem = "Load cell data lost."
+    GUI.App.link_dock(c, "dock_pickup")
+    assert c.answers[-1][:2] == ("sensor pickup", False) and "Load cell data lost" in c.answers[-1][2]
+    assert c.moves == [] and dock.state() == dock.IN_HOLDER
+
+
+def test_pickup_verdict():
+    assert dock.pickup_verdict(10.0, 100.0, 80.0) == (True, 90.0)
+    assert dock.pickup_verdict(10.0, 90.0, 80.0) == (False, 80.0)

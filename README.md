@@ -223,6 +223,11 @@ head drives:
    the holder (never sideways into it);
 3. straight forward to the sensor, the last 5 mm a little slower; the magnet clicks the sensor on;
 4. 1 s still, then straight back out;
+   the app compares the load cell before and after the pickup (head standing still): only when
+   it changed by more than 80 g (`[dock] pickup_detect_g`, the sensor's weight) does the sensor
+   count as picked up. Otherwise the pickup stops with *the sensor was NOT picked up*, nothing
+   else moves, and the next **Pick up sensor head** asks where the sensor is. Without fresh load
+   cell data the pickup does not start;
 5. **X and Y are homed again** (the pickup often shifts the head a little): the bed stays low, the
    head first drives right of the holder (`[dock] park`, along the door first), then the printer
    homes Y (towards the door) and X. Z is not homed;

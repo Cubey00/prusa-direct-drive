@@ -456,12 +456,28 @@ class App:
                             raise ValueError(dock.unknown_text(dock_reason, "the pickup is refused, the sensor "
                                                                             "may already be on the head"))
                         plan = dock.pickup_plan(dock_cfg, here)
+                        # the load cell with the head still, to check afterwards that the sensor
+                        # hangs on it (its weight changes the reading); refused before any move
+                        # when there is no fresh load cell data
+                        before = self._still_load_g("before the pickup")
                         # From the first move on, the sensor may or may not end up on the head: a
                         # pickup that does not finish leaves the state unknown (refuses homing).
                         dock.set_state(dock.UNKNOWN, "a sensor pickup started and did not finish")
                         dock.run(plan, move)
-                        dock.set_sensor_on_head(True, "picked up from the holder")
-                        text = "The sensor head is picked up."
+                        time.sleep(self.PICKUP_SETTLE_S)
+                        after = self._still_load_g("after the pickup")
+                        picked, change = dock.pickup_verdict(before, after, dock_cfg.pickup_detect_g)
+                        if not picked:
+                            dock.set_state(dock.UNKNOWN, (
+                                f"after the pickup the load cell changed only {change:+.0f} g (needs more "
+                                f"than {dock_cfg.pickup_detect_g:g} g): the sensor is probably still in "
+                                "its holder"))
+                            raise ValueError(
+                                f"the sensor was NOT picked up: the load cell changed only {change:+.0f} g "
+                                f"(more than {dock_cfg.pickup_detect_g:g} g means the sensor hangs on the "
+                                "head). Look whether it is still in its holder.")
+                        dock.set_sensor_on_head(True, f"picked up from the holder (load cell {change:+.0f} g)")
+                        text = f"The sensor head is picked up (load cell {change:+.0f} g)."
                     else:
                         dock.run(dock.park_plan(dock_cfg, here), move)
                         x, y = dock_cfg.park
@@ -479,6 +495,21 @@ class App:
             finally:
                 gantry_lock.release()      # held since _wait_for_printer
         threading.Thread(target=work, daemon=True).start()
+
+    PICKUP_SETTLE_S = 0.5       # head still after the pickup before the load cell is read
+    PICKUP_SAMPLES = 100        # load cell samples averaged before / after a pickup
+
+    def _still_load_g(self, when):
+        """Untared load cell value in grams, averaged over fresh samples with the head standing
+        still. Raises ValueError when the load cell data is missing or stale."""
+        problem = telemetry_problem(self.gauge)
+        if problem:
+            raise ValueError(f"cannot check the pickup with the load cell ({when}): {problem}")
+        n = self.PICKUP_SAMPLES
+        values = self.gauge.recent(n) if self.gauge.wait_samples(n, timeout=5.0) else []
+        if len(values) < n:
+            raise ValueError(f"cannot check the pickup with the load cell ({when}): too few samples")
+        return self.gauge.grams(sum(values) / len(values))
 
     BUSY_WAIT_S = 30.0          # how long a command from the path programmer waits for a busy printer
     BUSY_REPORT_S = 3.0         # ... telling it every this many seconds what it waits for

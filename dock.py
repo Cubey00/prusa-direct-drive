@@ -175,6 +175,15 @@ def pickup_plan(dock, here):
     return plan
 
 
+def pickup_verdict(before_g, after_g, threshold_g):
+    """Did the head take the sensor? The load cell carries the sensor's weight once it hangs on
+    the head, so its reading (head standing still) changes by more than threshold_g between before
+    and after the pickup. Either sign counts (which way the reading goes depends on the load cell
+    wiring). Returns (picked_up, change_g)."""
+    change = after_g - before_g
+    return abs(change) > threshold_g, change
+
+
 def park_plan(dock, here):
     """Head to [dock] park (right of the holder) before a print. The firmware's G28 always homes Y
     towards the door first, at whatever X the head is (HOME_Y_BEFORE_X + CODEPENDENT_XY_HOMING:

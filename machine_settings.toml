@@ -113,6 +113,8 @@ slow_mm = 5.0                      # last part of the approach, slower
 fast_speed = 50.0                  # mm/s
 slow_speed = 10.0                  # mm/s: a little slower at the end, but not a crawl
 settle_s = 1.0                     # wait after the click before moving off
+pickup_detect_g = 80.0             # the load cell (head still) must change by more than this between
+                                   # before and after the pickup, else the pickup counts as failed
 # Head X range in front of the holder. The printer homes Y towards the door first, at whatever X
 # the head is: in this range it would hit the holder. Before a print the app parks the head at
 # `park` (right of it) when it knows where the head is; otherwise the print question asks.
