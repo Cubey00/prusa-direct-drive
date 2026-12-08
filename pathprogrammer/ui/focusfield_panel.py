@@ -80,6 +80,9 @@ def _working_distance_message(result):
     return "\n".join(lines)
 
 
+IDLE_TEXT = "The live camera view appears here; a task shows the frames it captures."
+
+
 class OpticalWorker(QObject):
     finished = Signal(object)
     event = Signal(str, object)
@@ -381,9 +384,15 @@ class FocusFieldPanel(QWidget):
         layout.addWidget(self.chart_check_group)
 
         self.preview = LiveView()
-        self.preview.setText("The captured frame will appear here.")
+        self.preview.setText(IDLE_TEXT)
         self.preview.setMinimumSize(300, 150)
         layout.addWidget(self.preview, 1)
+        # Between tasks the preview follows the Photo control's live camera feed; while a task has
+        # borrowed the camera it shows the frames the task captures.
+        photo = getattr(main_window, "photo", None)
+        if photo is not None:
+            photo.frameReady.connect(self.on_live_frame)
+            photo.stateChanged.connect(self.on_live_state)
         self.status = QTextEdit()
         self.status.setReadOnly(True)
         self.status.setFixedHeight(88)
@@ -529,6 +538,8 @@ class FocusFieldPanel(QWidget):
         elif motion_identity(old) != motion_identity(fixture):
             self.checks["collision_free_dry_run"].setChecked(False)
         self.update_lens_label()
+        if self.thread is None:
+            self.preview.clear_image(IDLE_TEXT)  # no live frame left over from the other mode
         self.invalidate_preview()
 
     def _profile_controls_busy(self):
@@ -1525,6 +1536,21 @@ class FocusFieldPanel(QWidget):
             if array.dtype != np.uint8:
                 array = np.ascontiguousarray(array / (2**record["bit_depth"]-1) * 255, dtype=np.uint8)
             self.preview.set_image(to_qimage(np.ascontiguousarray(array)))
+
+    def _shows_live_feed(self):
+        """Live frames only between tasks, for the real camera, while the preview can be seen."""
+        return (self.thread is None and not self._borrowed_camera and not self.simulate.isChecked()
+                and self.preview.isVisible())
+
+    @Slot(object)
+    def on_live_frame(self, array):
+        if self._shows_live_feed():
+            self.preview.set_image(to_qimage(array))
+
+    @Slot(bool, str)
+    def on_live_state(self, connected, message):
+        if not connected and self._shows_live_feed():
+            self.preview.clear_image(IDLE_TEXT)
 
     @Slot(object)
     def finished(self, result):

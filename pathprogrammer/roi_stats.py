@@ -78,13 +78,19 @@ def channel_names(frame):
     return ("Gray",) if frame.ndim == 2 or frame.shape[2] == 1 else ("R", "G", "B")[:frame.shape[2]]
 
 
-def dynamic_range(frame, roi=Roi(), bits=None, high_pct=HIGH_PCT):
+def sample_step(h, w):
+    """Every how many pixels dynamic_range samples an h x w frame."""
+    return max(1, int(np.ceil(np.sqrt(h * w / MAX_SAMPLES))))
+
+
+def dynamic_range(frame, roi=Roi(), bits=None, high_pct=HIGH_PCT, step=None):
     """Per channel inside the circle: {name: {used_pct, clipped_pct, dark_pct, low, high, mean,
     full_scale}}; `high` = the `high_pct` percentile ([lighting] high_percentile). An empty dict when
-    the circle holds no pixels."""
+    the circle holds no pixels. `step=1`: the frame is already the subsample (preview_frames)."""
     frame = np.asarray(frame)
     h, w = frame.shape[:2]
-    step = max(1, int(np.ceil(np.sqrt(h * w / MAX_SAMPLES))))
+    if step is None:
+        step = sample_step(h, w)
     sub = frame[::step, ::step]
     m = mask(sub.shape, roi)
     if not m.any():

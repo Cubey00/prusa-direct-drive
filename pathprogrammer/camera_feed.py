@@ -1,7 +1,10 @@
 """Live camera feed for the Foto control panel. No Qt: callbacks run in the feed's own thread.
 
-The feed keeps trying to open the camera (every RETRY_S) until one is plugged in, shows every
+The feed keeps trying to open the camera (every RETRY_S) until one is plugged in, shows the newest
 frame through on_frame (a small copy) and saves RGB TIFF or raw FITS photos on request.
+The feed thread only fetches frames and serves photos/grabs (full resolution, unmodified); the
+preview and the sensor-circle statistics are made on a display thread of their own from the newest
+frame (older ones waiting there are dropped), so a slow conversion never queues up or delays a photo.
 A camera can be used by one owner at a time: release() before a run opens it itself.
 """
 import os
@@ -16,7 +19,8 @@ import numpy as np
 
 from .acquisition import now as acq_now
 from .imagesave import ImageSaver
-from .roi_stats import HIGH_PCT, Roi, dynamic_range
+from .preview_frames import RgbFrame
+from .roi_stats import HIGH_PCT, Roi
 
 RETRY_S = 3.0               # between attempts to open a camera that isn't there (yet)
 FRAME_INTERVAL_S = 0.1      # at most ~10 preview frames a second
@@ -88,6 +92,63 @@ def preview_of(frame, width=PREVIEW_WIDTH):
 def photo_name(when=None):
     when = when or datetime.now()
     return f"photo_{when:%Y%m%d_%H%M%S}_{when.microsecond // 1000:03d}.tif"
+
+
+class DisplayWorker:
+    """Makes the preview and statistics of the NEWEST offered frame on its own thread. One slot:
+    a frame offered while another waits replaces it (counted in `skipped`), so nothing queues up."""
+
+    def __init__(self, on_frame, on_stats, on_error=None):
+        self.on_frame, self.on_stats, self.on_error = on_frame, on_stats, on_error
+        self.skipped = 0
+        self._cond = threading.Condition()
+        self._slot = None
+        self._stop = False
+        self._error = None
+        self._thread = threading.Thread(target=self._run, name="camera-display", daemon=True)
+        self._thread.start()
+
+    def offer(self, frame, applied, roi, high_pct):
+        with self._cond:
+            if self._slot is not None:
+                self.skipped += 1
+            self._slot = (frame, applied, roi, high_pct)
+            self._cond.notify()
+
+    def close(self, timeout=10.0):
+        with self._cond:
+            self._stop = True
+            self._slot = None
+            self._cond.notify()
+        self._thread.join(timeout)
+
+    def _run(self):
+        while True:
+            with self._cond:
+                while self._slot is None and not self._stop:
+                    self._cond.wait()
+                if self._stop:
+                    return
+                (frame, applied, roi, high_pct), self._slot = self._slot, None
+            if self.on_stats is not None:
+                try:
+                    self.on_stats(frame.stats(roi, high_pct), applied)
+                except Exception as e:      # noqa: BLE001  statistics never stop the feed
+                    print(f"Image statistics failed: {e}")
+            try:
+                self.on_frame(frame.preview(PREVIEW_WIDTH))
+            except Exception as e:          # noqa: BLE001  a bad frame never stops the feed
+                self._report(f"Live view: {e}")
+            else:
+                self._report(None)
+
+    def _report(self, message):
+        if message != self._error:
+            self._error = message
+            if message:
+                print(message)
+            if self.on_error is not None:
+                self.on_error(message)
 
 
 @dataclass(frozen=True)
@@ -226,6 +287,11 @@ class CameraFeed:
         return CameraSettingsResult(revision, settings.get("exposure_us"), settings.get("gain"),
                                     error="; ".join(problems))
 
+    def _display_error(self, message):
+        """A frame the live view can't show (e.g. an odd-sized Bayer frame): say why, plainly."""
+        if self.connected:
+            self.on_state(True, message or "Camera connected")
+
     def _set_state(self, connected, message):
         self.connected = connected
         self.on_state(connected, message)
@@ -233,6 +299,7 @@ class CameraFeed:
     def _run(self):
         cam = None
         saver = ImageSaver(self.on_saved)
+        display = DisplayWorker(self.on_frame, self.on_stats, self._display_error)
         last_error = None
         applied = CameraSettingsResult(0)
         try:
@@ -254,7 +321,10 @@ class CameraFeed:
                     self._set_state(True, f"Camera connected; not configured: {applied.error}"
                                     if applied.error else "Camera connected")
                 try:
-                    frame = cam.snap()
+                    snap_frame = getattr(cam, "snap_frame", None)
+                    frame = snap_frame() if snap_frame is not None else cam.snap()
+                    if isinstance(frame, np.ndarray):
+                        frame = RgbFrame(frame)
                 except Exception as e:
                     self._close(cam)
                     cam = None
@@ -269,7 +339,7 @@ class CameraFeed:
                     self._grabs = [g for g in self._grabs if g[1] >= 0]
                 for callback, _ in due:
                     try:
-                        callback(frame)
+                        callback(frame.rgb())
                     except Exception as e:      # noqa: BLE001  never let a caller stop the feed
                         print(f"Frame callback failed: {e}")
                 folders, waiting, flush = [], [], False
@@ -306,16 +376,17 @@ class CameraFeed:
                             saver.put(capture.pixels, path, raw_metadata=capture.metadata)
                     else:
                         self._note_capture(path, requested, True, cam)
-                        saver.put(frame, path)
-                if self.on_stats is not None:
-                    try:
-                        self.on_stats(dynamic_range(frame, self.roi, high_pct=self.high_pct), applied)
-                    except Exception as e:      # noqa: BLE001  statistics never stop the feed
-                        print(f"Image statistics failed: {e}")
-                self.on_frame(preview_of(frame))
+                        try:
+                            rgb = frame.rgb()
+                        except Exception as e:  # noqa: BLE001  e.g. an undecodable frame
+                            self.on_saved(path, str(e) or type(e).__name__)
+                        else:
+                            saver.put(rgb, path)
+                display.offer(frame, applied, self.roi, self.high_pct)
                 if not waiting:              # a photo waits for fresh frames: no pause
                     self._stop.wait(FRAME_INTERVAL_S)
         finally:
+            display.close()
             self._close(cam)
             saver.close()
             self._set_state(False, "Camera released")

@@ -58,6 +58,38 @@ def test_preview_keeps_frame_edges_visible_when_panel_shrinks(window, qtbot):
     assert visible.pixelColor(round(326 * ratio), round(120 * ratio)).getRgb()[:3] == (0, 255, 0)
 
 
+@pytest.mark.parametrize("which", ["focusfield", "guided_focusfield"])
+def test_preview_follows_the_live_camera_feed_between_tasks(window, qtbot, which):
+    import numpy as np
+
+    panel = getattr(window, which)
+    panel.simulate.setChecked(False)
+    window.centralWidget().setCurrentWidget(panel)
+    window.show()
+    panel.preview.show()
+    frame = np.full((60, 80, 3), 200, dtype=np.uint8)
+    window.photo.frameReady.emit(frame)
+    qtbot.waitUntil(lambda: not panel.preview.pixmap().isNull())
+    first = panel.preview.pixmap().toImage()
+
+    window.photo.frameReady.emit(np.zeros((60, 80, 3), dtype=np.uint8))   # the next frame replaces it
+    qtbot.waitUntil(lambda: panel.preview.pixmap().toImage() != first)
+
+    window.photo.stateChanged.emit(False, "Camera disconnected")
+    assert panel.preview.pixmap().isNull()
+
+    panel._borrowed_camera = True        # a task owns the camera: its own captures stay on screen
+    window.photo.frameReady.emit(frame)
+    qtbot.wait(20)
+    assert panel.preview.pixmap().isNull()
+    panel._borrowed_camera = False
+
+    panel.simulate.setChecked(True)      # simulation shows simulated frames only
+    window.photo.frameReady.emit(frame)
+    qtbot.wait(20)
+    assert panel.preview.pixmap().isNull()
+
+
 def test_checkerboard_setup_rows_keep_full_height_when_shown(qapp, qtbot, tmp_path):
     from PySide6.QtCore import QPoint
     from PySide6.QtWidgets import QScrollArea, QSplitter
@@ -231,7 +263,7 @@ def test_hardware_activity_blocks_touch_calibration_and_printer_actions(window, 
     window._optical_activity(False)
 
 
-def test_unmeasured_physical_scan_cannot_start(window, monkeypatch):
+def test_unmeasured_physical_scan_cannot_start(window, monkeypatch, unmeasured_settings):
     warnings = []
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[2]))
     window.focusfield.simulate.setChecked(False)
@@ -502,16 +534,15 @@ def test_safety_checks_come_first_and_sections_are_numbered_as_shown(window):
         "1. Physical fixture and safety checks", "2. Set the measurement distance", "3. Review the scan"]
 
 
-def test_fixture_settings_dialog_saves_the_flags_only_when_confirmed(qtbot, tmp_path, monkeypatch):
+def test_fixture_settings_dialog_saves_the_flags_only_when_confirmed(qtbot, tmp_path, monkeypatch,
+                                                                    unmeasured_settings):
     """The flags that unlock motion lived only in machine_settings.toml; ticking the tab's
     session check boxes did not set them and the error did not say which were missing."""
-    import shutil
     from dataclasses import replace
-    from machine_settings import DEFAULT_PATH, load, save_values
+    from machine_settings import load, save_values
     from pathprogrammer.ui.optical_setup_dialogs import FIXTURE_CONFIRM_WORD, FixtureSettingsDialog
 
-    path = tmp_path / "machine_settings.toml"
-    shutil.copy(DEFAULT_PATH, path)
+    path = unmeasured_settings
     save_values("focusfield", dict(safe_z_max_mm=60.0, reference_z_mm=40.0, camera_serial=""), path=path)
     fixture = replace(load(path).focusfield, fixture_id="mount", calibration_id="wd-1", camera_serial="123",
                       wd_uncertainty_mm=0.05)
@@ -548,7 +579,7 @@ def test_fixture_settings_dialog_saves_the_flags_only_when_confirmed(qtbot, tmp_
 def test_motion_error_names_the_missing_settings():
     from dataclasses import replace
     from machine_settings import SETTINGS
-    fixture = replace(SETTINGS.focusfield, enabled=True, measured=True)
+    fixture = replace(SETTINGS.focusfield, enabled=True, measured=True, motion_safety_verified=False)
     with pytest.raises(ValueError, match=r"needs in \[focusfield\].*: motion_safety_verified = true\. "
                                          r"Set them with Fixture settings"):
         fixture.validate_motion_safety()

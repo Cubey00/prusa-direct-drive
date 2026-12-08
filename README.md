@@ -756,6 +756,11 @@ GUI: `python -m focusfield simulate --quick`, `python -m focusfield analyze <run
 Chart: `python generate_focus_chart.py --output focus_field_chart.svg --field-width 60 --field-height 45`.
 Read [docs/focusfield.md](docs/focusfield.md) before using it on hardware.
 
+**Camera view** (both Focus-Field tabs, real mode): between tasks the image beside the controls is the
+live camera feed (the same one as Photo control), so the chart and lens can be aimed and focused while
+watching. While a task (Check chart, a scan, XY mapping…) has the camera, it shows the frames that task
+captures instead; in simulation it shows only simulated frames.
+
 **Sensor profiles** (both Focus-Field tabs, real mode): once the WD reference (both measured Z/WD
 pairs), the fixture settings and the sweep distances are entered for a sensor/camera setup,
 **Save sensor profile…** stores them under a name (new, update, or save as a copy). Selecting the
@@ -904,6 +909,7 @@ the press, so the real force stays near each target even when the current scale 
 | *procedure.json could NOT be written* / *Cannot update procedure.json* | The run folder became read-only or the disk is full. The run stopped and the folder may still say `running`: run `python -m pathprogrammer.validate_run <folder>` to see what is there before using the data. |
 | Is this run folder usable? | `python -m pathprogrammer.validate_run <folder>` (see 5.4): errors mean missing/broken files or disagreeing records; use only photos with `valid` and `label_valid`. |
 | Anything hangs and you want to know why | Open `%TEMP%\prusa-direct-drive-serial.log`: every command to and reply from the printer, with time and what the program was doing. |
+| The printer restarts by itself (X/Y/Z suddenly unhomed, Z reads 0) | Open the same serial log (on macOS `$TMPDIR/prusa-direct-drive-serial.log`) and look for lines with `*`: `USB printer DISCONNECTED` / `CONNECTED` (checked every second while the app is open) and `PrusaLink NOT reachable` / `answers again`. USB and PrusaLink gone at the same time = the printer restarted or lost power; only USB = the USB cable or the laptop; only PrusaLink = the network cable. Note the time and whether anyone was at the printer. |
 
 ---
 
@@ -919,7 +925,7 @@ the press, so the real force stays near each target even when the current scale 
 | `runs/repeatability/`, repeatability CSVs | Positioning Repeatability sequences and logs. |
 | `runs/repeatability/camera_xy/` | Camera XY targets, images, per-arrival CSV, session data and reports. |
 | `logs/runs/focusfield/` | Focus-Field scans and analyses. |
-| `%TEMP%\prusa-direct-drive-serial.log` | Every serial line to and from the printer (kept below 5 MB). |
+| `%TEMP%\prusa-direct-drive-serial.log` | Every serial line to and from the printer, port opens/closes and failed connects with the reason, USB plug/unplug of the printer and PrusaLink state changes/outages (kept below 5 MB). |
 | `machine_settings.toml` | Updated by a successful calibration. |
 
 `plates/`, `photos/`, `runs/` and the test sets are not in git.

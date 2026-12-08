@@ -230,6 +230,34 @@ def test_scc_raw_decoder_keeps_native_bit_depth_and_owned_samples(pixel_format, 
         camera.close()
 
 
+@pytest.mark.skipif(importlib.util.find_spec("scientific_camera") is None, reason="optional SCC backend not installed")
+@pytest.mark.parametrize("pixel_format", ["RGB8", "BayerRG12"])
+def test_focusfield_applies_the_nearest_supported_exposure(pixel_format, monkeypatch):
+    from dataclasses import replace
+    from scientific_camera.types import NumericRange
+    from focusfield.acquisition import CameraAdapter
+    from focusfield.config import Recipe
+    from macos_camera import IDS_Camera
+
+    increment = 37.561381606325426
+
+    def open_camera(**kwargs):
+        camera = IDS_Camera(backend="simulated", **kwargs)
+        device = camera._camera.device
+        limits = NumericRange(increment, 1_999_692.8339575531, increment, "us")
+        caps = replace(device.capabilities(), exposure_us=limits)
+        monkeypatch.setattr(device, "capabilities", lambda: caps)
+        return camera
+
+    monkeypatch.setitem(sys.modules, "ids_camera", SimpleNamespace(IDS_Camera=open_camera))
+    adapter = CameraAdapter(Recipe(pixel_format=pixel_format))
+    try:
+        adapter.open()
+        assert adapter.capture().metadata["exposure_us"] == pytest.approx(266 * increment)
+    finally:
+        adapter.close()
+
+
 @pytest.mark.skipif(importlib.util.find_spec('scientific_camera') is None, reason='optional SCC backend not installed')
 @pytest.mark.parametrize('fmt,bits', [('Mono8', 8), ('Mono16', 16), ('BayerRG8', 8),
                                      ('BayerRG10p', 10), ('BayerRG12p', 12), ('BayerRG12', 12)])

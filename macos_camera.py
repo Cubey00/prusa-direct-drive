@@ -120,21 +120,30 @@ class IDS_Camera:
 
     def snap(self):
         """Return an owned RGB8 array, matching the existing camera consumer contract."""
+        frame = self.snap_frame()
+        return frame if isinstance(frame, np.ndarray) else frame.rgb()
+
+    def snap_frame(self):
+        """The next frame, converted only as far as it is used: a Bayer frame comes back as a
+        pathprogrammer.preview_frames.BayerFrame (decoded on first use, rgb() = what snap() gives,
+        preview() shrinks the raw mosaic before demosaicing); a mono frame as snap()'s RGB8 array.
+        Only the wait for the frame happens here, the conversion on whichever thread uses it."""
         from scientific_camera.pixels.demosaic import demosaic_rggb
         from scientific_camera.pixels.registry import lookup
         from scientific_camera.pixels.standard import decode
+        from pathprogrammer.preview_frames import BayerFrame, to_uint8
         with self._lock:
             self._ensure_open()
             frame = self._stream.next_frame(timeout=5)
             if frame.metadata.status != "complete":
                 raise RuntimeError("Incomplete SCC frame")
             self._last_frame_info = self._frame_info(frame)
-            samples = decode(frame)
-            spec = lookup(frame.metadata.pixel_format)
-            rgb = demosaic_rggb(samples) if spec.cfa else np.repeat(samples[..., None], 3, axis=2)
-            if spec.bit_depth > 8:
-                rgb = np.right_shift(rgb, spec.bit_depth - 8)
-            return np.array(rgb, dtype=np.uint8, copy=True, order="C")
+        spec = lookup(frame.metadata.pixel_format)
+        if spec.cfa:
+            # SCC frames own their payload and decode() copies, so decoding later is safe.
+            return BayerFrame(lambda: decode(frame), demosaic_rggb, spec.bit_depth)
+        samples = decode(frame)
+        return to_uint8(np.repeat(samples[..., None], 3, axis=2), spec.bit_depth)
 
     def _configure(self, **values):
         from scientific_camera import CameraConfiguration
@@ -148,14 +157,15 @@ class IDS_Camera:
                 self._stream = self._camera.start_stream()
 
     def set_exposure(self, exposure_us):
-        self._configure(exposure_us=exposure_us)
+        self.set_photo_settings(exposure_us=exposure_us, gain=None, clamp_to_range=False)
 
     def set_gain(self, gain):
         self._configure(gain=gain)
 
-    def set_photo_settings(self, *, exposure_us, gain):
-        """Apply Photo control's settings together, using the camera's range and readback."""
+    def set_photo_settings(self, *, exposure_us, gain, clamp_to_range=True):
+        """Apply camera settings using supported increments and verify readback."""
         from scientific_camera import CameraConfiguration
+        from scientific_camera.errors import ConfigurationError
 
         with self._lock:
             self._ensure_open()
@@ -170,6 +180,8 @@ class IDS_Camera:
                         continue
                     if bounds is None:
                         raise RuntimeError(f"Camera did not report the supported {name} range")
+                    if not clamp_to_range and not bounds.minimum <= requested <= bounds.maximum:
+                        raise ConfigurationError(f"{name} outside {bounds}")
                     value = min(max(requested, bounds.minimum), _last_supported_value(bounds))
                     if bounds.increment:
                         steps = round((value - bounds.minimum) / bounds.increment)
