@@ -51,6 +51,7 @@ Unknown types are ignored by the receiver, so either side can add messages.
 """
 import os
 import secrets
+import socket
 import subprocess
 import sys
 import threading
@@ -127,6 +128,17 @@ def position_msg(point, x, y, z):
             "z": float(z), "t": datetime.now().isoformat(timespec="milliseconds")}
 
 
+def _shutdown_socket(conn, how):
+    # Borrow the TCP socket handle so a receive thread can finish before it is closed.
+    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM, fileno=conn.fileno())
+    try:
+        sock.shutdown(how)
+    except OSError:
+        pass  # the peer may already have disconnected
+    finally:
+        sock.detach()
+
+
 class CalibratorServer:
     """Listens for calibrator messages; on_message(dict) is called from a background thread."""
 
@@ -137,6 +149,8 @@ class CalibratorServer:
         self.port = self.listener.address[1]
         self.proc = None
         self.conn = None                # the calibrator's connection, for messages to it
+        self._connections = set()
+        self._closed = False
         self._send_lock = threading.Lock()
         threading.Thread(target=self._accept_loop, daemon=True).start()
 
@@ -146,32 +160,42 @@ class CalibratorServer:
                 conn = self.listener.accept()
             except Exception:
                 return          # listener closed (or a bad authkey: try again would be pointless)
-            self.conn = conn
+            with self._send_lock:
+                if self._closed:
+                    conn.close()
+                    return
+                self._connections.add(conn)
+                self.conn = conn
             threading.Thread(target=self._recv_loop, args=(conn,), daemon=True).start()
 
     def _recv_loop(self, conn):
-        with conn:
+        try:
             while True:
                 try:
                     msg = conn.recv()
                 except (EOFError, OSError):
-                    if self.conn is conn:
-                        self.conn = None
                     return
                 if isinstance(msg, dict) and msg.get("v") == VERSION:
                     self.on_message(msg)
+        finally:
+            with self._send_lock:
+                self._connections.remove(conn)
+                if self.conn is conn:
+                    self.conn = None
+                conn.close()
 
     def send(self, msg):
         """Send to the calibrator; False if it isn't connected."""
-        conn = self.conn
-        if conn is None:
-            return False
         with self._send_lock:
+            conn = self.conn
+            if conn is None:
+                return False
             try:
                 conn.send(msg)
                 return True
             except (OSError, EOFError, ValueError):
                 self.conn = None
+                _shutdown_socket(conn, socket.SHUT_RDWR)
                 return False
 
     def goto(self, x, y, z, label="", home_xy=False, z_final=None):
@@ -238,13 +262,14 @@ class CalibratorServer:
                 self.proc.kill()
 
     def close(self):
-        conn, self.conn = self.conn, None
-        for c in (self.listener, conn):      # the connection too: a hidden calibrator then closes itself
-            try:
-                if c is not None:
-                    c.close()
-            except Exception:
-                pass
+        with self._send_lock:
+            if self._closed:
+                return
+            self._closed = True
+            self.conn = None
+            for conn in self._connections:
+                _shutdown_socket(conn, socket.SHUT_RDWR)
+        self.listener.close()
 
 
 class CalibratorClient:
@@ -272,41 +297,55 @@ class CalibratorClient:
 
     def start(self):
         """Say hello and start listening (once)."""
-        if self.conn is None or self._started:
-            return
-        self._started = True
-        threading.Thread(target=self._recv_loop, daemon=True).start()
+        with self._lock:
+            conn = self.conn
+            if conn is None or self._started:
+                return
+            self._started = True
+            threading.Thread(target=self._recv_loop, args=(conn,), daemon=True).start()
         self._send({"v": VERSION, "type": "hello"})
 
-    def _recv_loop(self):
-        while True:
-            conn = self.conn
-            if conn is None:
-                return
-            try:
-                msg = conn.recv()
-            except (EOFError, OSError):
-                if self.conn is not None and self.on_lost is not None:   # not closed by us
-                    self.on_lost()
-                return
-            if self.on_message is not None and isinstance(msg, dict) and msg.get("v") == VERSION:
-                self.on_message(msg)
+    def _recv_loop(self, conn):
+        try:
+            while True:
+                try:
+                    msg = conn.recv()
+                except (EOFError, OSError):
+                    break
+                if self.conn is not conn:
+                    continue  # drain until EOF after our own close
+                if self.on_message is not None and isinstance(msg, dict) and msg.get("v") == VERSION:
+                    self.on_message(msg)
+        finally:
+            with self._lock:
+                lost = self.conn is conn
+                self.conn = None
+                conn.close()
+        if lost and self.on_lost is not None:
+            self.on_lost()
 
     @property
     def connected(self):
         return self.conn is not None
 
     def _send(self, msg):
-        if self.conn is None:
-            return False
         with self._lock:
+            conn = self.conn
+            if conn is None:
+                return False
             try:
-                self.conn.send(msg)
+                conn.send(msg)
                 return True
             except Exception as e:
                 print(f"Calibrator link lost: {e}")
-                self.conn = None
+                self._shutdown(conn, socket.SHUT_RDWR)
                 return False
+
+    def _shutdown(self, conn, how):
+        self.conn = None
+        _shutdown_socket(conn, how)
+        if not self._started:
+            conn.close()
 
     def send_position(self, point, x, y, z):
         return self._send(position_msg(point, x, y, z))
@@ -332,7 +371,14 @@ class CalibratorClient:
         return self._send({"v": VERSION, "type": "status", "ok": bool(ok), "message": str(message)})
 
     def close(self):
-        """Say bye and stop using the link. The socket itself is left to the process exit: closing
-        it while the receive thread waits on it makes Windows drop the 'bye' still in flight."""
-        self._send({"v": VERSION, "type": "bye"})
-        self.conn = None
+        """Send bye before ending writes so the server receives it before EOF."""
+        with self._lock:
+            conn = self.conn
+            if conn is None:
+                return
+            try:
+                conn.send({"v": VERSION, "type": "bye"})
+            except (EOFError, OSError):
+                pass
+            finally:
+                self._shutdown(conn, socket.SHUT_WR)

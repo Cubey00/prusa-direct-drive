@@ -1,4 +1,7 @@
 import queue
+import threading
+
+import pytest
 
 from pathprogrammer.ipc import CalibratorClient, CalibratorServer
 
@@ -16,6 +19,41 @@ def test_roundtrip():
         cli.close()
         assert q.get(timeout=5)["type"] == "bye"
     finally:
+        srv.close()
+
+
+@pytest.mark.parametrize("closing_side", ["client", "server"])
+def test_link_shutdown_releases_server_connection(closing_side):
+    messages = queue.Queue()
+    lost = threading.Event()
+    receive_finished = threading.Event()
+
+    class TrackingServer(CalibratorServer):
+        def _recv_loop(self, conn):
+            try:
+                super()._recv_loop(conn)
+            finally:
+                receive_finished.set()
+
+    srv = TrackingServer(messages.put)
+    cli = CalibratorClient(srv.port, srv.key, start=False)
+    cli.on_lost = lost.set
+    try:
+        cli.start()
+        assert messages.get(timeout=5)["type"] == "hello"
+        conn = srv.conn
+        if closing_side == "client":
+            cli.close()
+            assert messages.get(timeout=5)["type"] == "bye"
+        else:
+            srv.close()
+            assert lost.wait(5)
+        assert receive_finished.wait(5)
+        assert conn.closed
+        assert srv.conn is None
+        assert not cli.connected
+    finally:
+        cli.close()
         srv.close()
 
 
