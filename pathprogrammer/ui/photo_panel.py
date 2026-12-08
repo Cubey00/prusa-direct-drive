@@ -90,7 +90,7 @@ class PhotoPanel(QGroupBox):
     stateChanged = Signal(bool, str)
     photoSaved = Signal(object, object)  # path, error or None
     frameGrabbed = Signal(object, object)  # tag, full frame (numpy), asked with grab()
-    statsReady = Signal(object)          # dynamic range per channel in the sensor circle (feed thread)
+    statsReady = Signal(object, object)  # sensor circle statistics and the frame's camera settings
 
     def __init__(self, settings=None, open_camera=None, parent=None):
         super().__init__("Photo control", parent)
@@ -131,6 +131,9 @@ class PhotoPanel(QGroupBox):
         self.state_label = QLabel("Looking for the camera...")
         self.state_label.setWordWrap(True)
         self.state_label.setStyleSheet("color: #64748b; font-weight: normal;")
+        self.camera_readback = QLabel("")
+        self.camera_readback.setWordWrap(True)
+        self.camera_readback.hide()
         self.photo_btn = QPushButton("Take photo")
         action_button(self.photo_btn, ACCENT, ACCENT_DARK)
         self.photo_btn.setEnabled(False)
@@ -184,6 +187,7 @@ class PhotoPanel(QGroupBox):
             srow.addWidget(w)
         srow.addStretch()
         lay.addLayout(srow)
+        lay.addWidget(self.camera_readback)
         lay.addWidget(self.lock_label)
         lay.addWidget(self.lighting)
         sgrow = QHBoxLayout()
@@ -251,7 +255,11 @@ class PhotoPanel(QGroupBox):
             return
         self.settings.setValue("camera/exposure_ms", self.exposure.value())
         self.settings.setValue("camera/gain", self.gain.value())
-        self.feed.set_settings(exposure_us=self.exposure.value() * 1000, gain=self.gain.value())
+        self._settings_revision = self.feed.set_settings(exposure_us=self.exposure.value() * 1000,
+                                                        gain=self.gain.value())
+        self.suggestion = None
+        self.suggest_btn.setEnabled(self._balance_steps > 0)
+        self.camera_readback.hide()
 
     # ---------------- folder ----------------
     def folder(self):
@@ -406,7 +414,20 @@ class PhotoPanel(QGroupBox):
     def _on_frame(self, a):
         self.view.set_image(self.preview_image(a))
 
-    def _on_stats(self, stats):
+    def _on_stats(self, stats, settings):
+        if settings.revision != self._settings_revision:
+            return
+        if (settings.exposure_limits_us is not None and settings.exposure_us is not None
+                and settings.gain is not None):
+            unit = f" {settings.gain_unit}" if settings.gain_unit else ""
+            self.camera_readback.setText(f"Camera applied {settings.exposure_us / 1000:g} ms, "
+                                         f"gain {settings.gain:g}{unit}")
+            self.camera_readback.show()
+        if settings.error:
+            self._stop_balance()
+            self.suggestion = None
+            self.suggest_btn.setEnabled(False)
+            self.suggest_label.setText(f"LED balance unavailable: camera settings failed ({settings.error})")
         self.last_stats = stats
         if not stats:
             self.range_label.setText("Dynamic range: the sensor circle lies outside the image")
@@ -415,16 +436,17 @@ class PhotoPanel(QGroupBox):
         self.range_label.setText("Dynamic range in circle: " + roi_stats.summary(stats)
                                  + (f" — {warn}" if warn else ""))
         self.range_label.setStyleSheet(f"color: {'#b45309' if warn else '#64748b'}; font-weight: normal;")
-        self._update_suggestion(stats)
+        if not settings.error:
+            self._update_suggestion(stats, settings)
 
-    def _update_suggestion(self, stats):
+    def _update_suggestion(self, stats, settings):
         """Suggest the LED colour from these stats, only when they were taken with a setting the
         ring confirmed (a selected but not applied colour says nothing about this image)."""
         applied = self.lighting.applied_setting()
         self.suggestion = None
         # frames already on their way when the light, exposure or gain changed show the old setting:
         # wait for SUGGEST_SETTLE_FRAMES new ones
-        key = (applied, self.exposure.value(), self.gain.value())
+        key = (applied, settings.revision)
         if key != self._suggest_key:
             self._suggest_key, self._suggest_wait = key, SUGGEST_SETTLE_FRAMES
         if self._suggest_wait > 0:
@@ -440,8 +462,17 @@ class PhotoPanel(QGroupBox):
             text = "LED suggestion: the ring is off; Apply a colour first"
         else:
             b = self.balance
-            sug = roi_stats.suggest_lighting(stats, applied[0], applied[1], self.exposure.value(),
-                                             self.lighting.limit or 100, (b.exposure_min_ms, b.exposure_max_ms),
+            low, high = b.exposure_min_ms, b.exposure_max_ms
+            if settings.exposure_limits_us is not None:
+                camera_min, camera_max = settings.exposure_limits_us
+                low, high = max(low, camera_min / 1000), min(high, camera_max / 1000)
+            if low > high:
+                self._stop_balance()
+                self.suggest_label.setText("LED balance exposure range is outside the camera's supported range")
+                self.suggest_btn.setEnabled(False)
+                return
+            sug = roi_stats.suggest_lighting(stats, applied[0], applied[1], settings.exposure_us / 1000,
+                                             self.lighting.limit or 100, (low, high),
                                              target=b.target_level, band=b.band, clip_pct=b.clip_pct)
             if sug is None:
                 text = ""
@@ -500,7 +531,7 @@ class PhotoPanel(QGroupBox):
         self.exposure.setValue(sug.exposure_ms)        # clamped to EXPOSURE_MS_RANGE by the spin box
         self.suggestion = None
         self.suggest_btn.setEnabled(self._balance_steps > 0)
-        self.suggest_label.setText(f"Applied {sug.hex} at {sug.brightness}%, exposure "
+        self.suggest_label.setText(f"Setting ring to {sug.hex} at {sug.brightness}% and requesting "
                                    f"{self.exposure.value():.3f} ms: waiting for a new image...")
         return True
 
@@ -515,6 +546,8 @@ class PhotoPanel(QGroupBox):
             self.view.clear_image("No camera image")
         if not connected:
             self.last_stats = {}
+            self._suggest_key = None
+            self.camera_readback.hide()
             self.range_label.setText("")
             self.suggestion = None
             self._stop_balance()

@@ -112,6 +112,47 @@ def test_macos_camera_public_methods_and_owned_rgb_frames(monkeypatch):
 
 
 @needs_camera_package
+def test_photo_settings_use_the_supported_range_and_increment(monkeypatch):
+    from macos_camera import IDS_Camera
+    from scientific_camera.types import NumericRange
+
+    camera = IDS_Camera(backend="simulated")
+    try:
+        device = camera._camera.device
+        caps = replace(device.capabilities(), exposure_us=NumericRange(32, 1_900_000, 10, "us"))
+        monkeypatch.setattr(device, "capabilities", lambda: caps)
+
+        applied, limits = camera.set_photo_settings(exposure_us=2_000_000, gain=1.24)
+
+        assert limits == (32, 1_899_992)
+        assert applied.exposure_us == limits[1]
+        assert applied.gain == pytest.approx(1.2)
+        camera.snap()
+        assert camera._last_frame_info["exposure_us"] == applied.exposure_us
+    finally:
+        camera.close()
+
+
+@needs_camera_package
+@pytest.mark.parametrize(("ignored", "label"), [("exposure_us", "exposure"), ("gain", "gain")])
+def test_photo_settings_require_camera_readback_and_resume_preview(monkeypatch, ignored, label):
+    from macos_camera import IDS_Camera
+
+    camera = IDS_Camera(backend="simulated")
+    try:
+        device = camera._camera.device
+        configure = device.configure
+        monkeypatch.setattr(device, "configure", lambda request: configure(replace(request, **{ignored: None})))
+
+        with pytest.raises(RuntimeError, match=f"Requested {label} .*camera reported"):
+            camera.set_photo_settings(exposure_us=50_000, gain=2)
+
+        assert camera.snap().shape == (48, 64, 3)
+    finally:
+        camera.close()
+
+
+@needs_camera_package
 @pytest.mark.parametrize("pixel_format", ["Mono8", "Mono16", "BayerRG8", "BayerRG10p", "BayerRG12p",
                                           "BayerRG12g24IDS"])
 def test_verified_formats_keep_legacy_rgb8_array_shape(pixel_format):

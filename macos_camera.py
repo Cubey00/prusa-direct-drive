@@ -3,6 +3,7 @@
 The printer application and its Windows/Linux IDS peak implementation are unchanged.
 Native transport and verified pixel decoding belong to the separate camera package.
 """
+import math
 import os
 import threading
 
@@ -16,6 +17,13 @@ FULL_SENSOR_SAMPLING = dict(binning_horizontal=1, binning_vertical=1,
                             decimation_horizontal=1, decimation_vertical=1,
                             reverse_x=False, reverse_y=False)
 SCC_UPDATE_GUIDANCE = "Update Scientific Camera Capture as described in docs/macos-setup.md."
+
+
+def _last_supported_value(bounds):
+    if not bounds.increment:
+        return bounds.maximum
+    steps = math.floor((bounds.maximum - bounds.minimum) / bounds.increment + 1e-9)
+    return min(bounds.maximum, bounds.minimum + steps * bounds.increment)
 
 
 class IDS_Camera:
@@ -144,6 +152,47 @@ class IDS_Camera:
 
     def set_gain(self, gain):
         self._configure(gain=gain)
+
+    def set_photo_settings(self, *, exposure_us, gain):
+        """Apply Photo control's settings together, using the camera's range and readback."""
+        from scientific_camera import CameraConfiguration
+
+        with self._lock:
+            self._ensure_open()
+            self._stop_stream()
+            try:
+                caps = self._camera.capabilities()
+                settings = {}
+                controls = (("exposure_us", exposure_us, caps.exposure_us, 0.5),
+                            ("gain", gain, caps.gain, 0.05))  # half the displayed unit for each control
+                for name, requested, bounds, _ in controls:
+                    if requested is None:
+                        continue
+                    if bounds is None:
+                        raise RuntimeError(f"Camera did not report the supported {name} range")
+                    value = min(max(requested, bounds.minimum), _last_supported_value(bounds))
+                    if bounds.increment:
+                        steps = round((value - bounds.minimum) / bounds.increment)
+                        value = min(bounds.maximum, bounds.minimum + steps * bounds.increment)
+                    settings[name] = value
+                exposure_limits = (None if caps.exposure_us is None else
+                                   (caps.exposure_us.minimum, _last_supported_value(caps.exposure_us)))
+                applied = self._camera.configure(CameraConfiguration(**settings))
+                for name, _, bounds, tolerance in controls:
+                    if name not in settings:
+                        continue
+                    expected = settings[name]
+                    readback = getattr(applied, name)
+                    if bounds.increment:
+                        tolerance = min(tolerance, bounds.increment / 2)
+                    if readback is None or not math.isclose(readback, expected, rel_tol=0, abs_tol=tolerance):
+                        unit = " µs" if name == "exposure_us" else ""
+                        label = "exposure" if name == "exposure_us" else name
+                        actual = "unavailable" if readback is None else f"{readback:g}{unit}"
+                        raise RuntimeError(f"Requested {label} {expected:g}{unit}, camera reported {actual}")
+                return applied, exposure_limits
+            finally:
+                self._stream = self._camera.start_stream()
 
     def capture_info(self, pixel_format=None):
         from focusfield.acquisition import capture_metadata
