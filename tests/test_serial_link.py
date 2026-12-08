@@ -246,3 +246,65 @@ def test_a_bare_m410_does_not_leave_the_replies_one_command_behind(fake_port, mo
         assert gc.send_gcode("G90").strip() == "ok" and not gc._resync_due.is_set()
     finally:
         gc.disconnect()
+
+
+def test_a_kept_link_survives_disconnect_until_released(fake_port):
+    """macOS: opening the port sometimes restarts the printer (2026-12-08), so Focus-Field keeps
+    one connection: disconnect() leaves it open, a forced close or release_kept_link() closes it."""
+    port = FakeSerial()
+    fake_port.append(port)
+    gc.keep_link_open()
+    gc.connect()
+    gc.disconnect()
+    assert port.is_open and gc._connected()
+    gc.release_kept_link("test")
+    assert not port.is_open and not gc.link_kept_open()
+    port2 = FakeSerial()
+    fake_port.append(port2)
+    gc.keep_link_open()
+    gc.connect()
+    gc.disconnect(force=True)
+    assert not port2.is_open
+
+
+def test_position_snapshots_reuse_a_kept_link(fake_port, monkeypatch):
+    opened = []
+
+    def open_port(*a, **k):
+        port = FakeSerial()
+        port.write = lambda data, port=port: (port.written.append(data.decode().strip()),
+                                              port.lines.put("X:1.00 Y:2.00 Z:3.00 E:0.00"),
+                                              port.lines.put("ok"))
+        opened.append(port)
+        return port
+    monkeypatch.setattr(gc.serial, "Serial", open_port)
+    gc.read_position_snapshot()
+    assert len(opened) == 1 and not opened[0].is_open       # not kept: open, read, close
+    gc.keep_link_open()
+    assert gc.read_position_snapshot() == (1.0, 2.0, 3.0)
+    assert gc.read_position_snapshot() == (1.0, 2.0, 3.0)
+    assert len(opened) == 2 and opened[1].is_open           # kept: one open for both reads
+    gc.release_kept_link()
+    assert not opened[1].is_open
+
+
+def test_a_dead_link_is_closed_even_when_kept(fake_port):
+    port = FakeSerial()
+    fake_port.append(port)
+    gc.keep_link_open()
+    gc.connect()
+    gc._drop_link(OSError(6, "Device not configured"))
+    assert not port.is_open and not gc._connected()
+    assert gc.link_kept_open()          # the next command opens it again and keeps it
+
+
+def test_focusfield_stage_keeps_the_link_open(monkeypatch, verified_optical_fixture):
+    from focusfield.hardware import ZStage
+    from machine_settings import SETTINGS
+    calls = []
+    monkeypatch.setattr(gc, "connect", lambda: calls.append("connect"))
+    monkeypatch.setattr(gc, "disconnect", lambda *a, **k: calls.append("disconnect"))
+    monkeypatch.setattr(gc, "read_position", lambda **k: (150., 150., verified_optical_fixture.reference_z_mm))
+    stage = ZStage(verified_optical_fixture, SETTINGS.printer.z_max)
+    stage.open()
+    assert gc.link_kept_open() and calls == ["connect"]

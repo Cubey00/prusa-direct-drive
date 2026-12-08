@@ -324,7 +324,8 @@ def test_guarded_xy_serial_failure_and_stop_never_dispatch_later_motion(monkeypa
     def move(**kwargs):
         calls.append(kwargs)
         raise RuntimeError('serial failed')
-    gc = SimpleNamespace(connect=lambda: None, read_position=lambda **kwargs: (150, 150, 100), move_absolute=move,
+    gc = SimpleNamespace(keep_link_open=lambda: None, connect=lambda: None,
+                         read_position=lambda **kwargs: (150, 150, 100), move_absolute=move,
                          motionstop=lambda: calls.append('STOP'), disconnect=lambda: None)
     monkeypatch.setitem(sys.modules, 'gantry_controls', gc)
     c = simulation_xy_calibration(verified_optical_fixture)

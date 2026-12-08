@@ -5,6 +5,7 @@ import os
 
 import pytest
 
+import gantry_controls as _REAL_GANTRY      # no hardware at import time
 from focusfield.calibration import WDReference
 from focusfield.config import simulation_fixture
 
@@ -28,6 +29,13 @@ def _dock_state(tmp_path_factory, monkeypatch):
     monkeypatch.setenv("PRINTERPROJECT_DOCK_STATE", str(path))
     path.write_text(json.dumps({"sensor_on_head": False, "state": "in_holder", "how": "test default"}),
                     encoding="utf-8")
+
+
+@pytest.fixture(autouse=True)
+def _usb_link_not_kept_open():
+    """gantry_controls.keep_link_open() is process-wide: never let it leak into the next test."""
+    yield
+    _REAL_GANTRY._keep_open.clear()     # the real module: some tests swap a fake into sys.modules
 
 
 @pytest.fixture(autouse=True)

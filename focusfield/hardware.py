@@ -33,6 +33,7 @@ class ZStage:
         if self.cancelled.is_set():
             raise InterruptedError("STOP requested")
         self.fixture.validate_motion_safety()
+        gc.keep_link_open()     # one port open per session: an open sometimes restarts the printer
         gc.connect()
         self.opened = True
         if self.cancelled.is_set():

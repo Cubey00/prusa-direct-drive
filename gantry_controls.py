@@ -197,11 +197,42 @@ def connect():
             raise
 
 
-def disconnect(wait=None):
+# While set, disconnect() leaves the USB port open (keep_link_open). On macOS opening the port
+# sometimes hangs the printer's USB for 4-6 s and then the printer restarts (2026-12-08: all three
+# restarts that day began at a port open, about 1 in 7 opens). The Focus-Field tab opened and closed
+# it for every step and every preview, so it now opens it once and keeps it.
+_keep_open = threading.Event()
+
+
+def keep_link_open():
+    """From now on disconnect() keeps the port open, until release_kept_link()."""
+    if not _keep_open.is_set():
+        _keep_open.set()
+        serial_log("*", "keeping the USB port open between steps")
+
+
+def link_kept_open():
+    return _keep_open.is_set()
+
+
+def release_kept_link(reason=""):
+    """Stop keeping the port open and close it now (the calibrator or a PrusaLink action needs the
+    printer, or the app closes). Nothing happens when it was not kept."""
+    if _keep_open.is_set():
+        _keep_open.clear()
+        serial_log("*", "releasing the kept USB port" + (f": {reason}" if reason else ""))
+        disconnect()
+
+
+def disconnect(wait=None, *, force=False):
     """Close the serial link without hanging. A command still waiting for its 'ok' holds the lock,
     and the printer's 'busy' lines keep that wait alive forever (e.g. while a question waits on
-    its screen), so after `wait` seconds the port is closed anyway; that command then fails."""
+    its screen), so after `wait` seconds the port is closed anyway; that command then fails.
+    While the link is kept open (keep_link_open) nothing happens unless `force` (a dead link,
+    an unclear reply, the app closing)."""
     global _ser, _device_lease
+    if _keep_open.is_set() and not force:
+        return
     _closing.set()
     got = _lock.acquire(timeout=DISCONNECT_WAIT if wait is None else wait)
     try:
@@ -220,7 +251,7 @@ def disconnect(wait=None):
             _lock.release()
 
 
-atexit.register(disconnect)
+atexit.register(lambda: disconnect(force=True))
 
 
 def _connected():
@@ -271,7 +302,7 @@ def _drop_link(err):
     answers every write with 'the device does not recognize the command'. Close the dead port and
     release the printer, so the next command opens it again."""
     serial_log("!", f"USB link lost: {err}")
-    disconnect(wait=0.5)
+    disconnect(wait=0.5, force=True)
 
 
 def _readline(ser):
@@ -466,15 +497,16 @@ def read_position(*, cancel=None, timeout=30):
 
 
 def read_position_snapshot(*, cancel=None):
-    """Read idle position for a camera preview without retaining a new connection."""
+    """Read idle position for a camera preview without retaining a new connection (unless the
+    link is kept open: keep_link_open)."""
     with _lock:
         was_connected = _ser is not None and _ser.is_open
         try:
             return read_position(cancel=cancel, timeout=3)
         except (PrinterError, OSError):
             # A timed-out command can leave a reply pending on the serial link.
-            if was_connected:
-                disconnect()
+            if was_connected or _keep_open.is_set():
+                disconnect(force=True)
             raise
         finally:
             if not was_connected and _ser is not None:

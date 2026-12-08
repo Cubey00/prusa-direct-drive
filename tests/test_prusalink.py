@@ -313,3 +313,16 @@ def test_box_uses_settings_file_address_and_only_asks_for_the_password(qtbot, tm
     assert link.base == f"http://{SETTINGS.prusalink.host}"
     settings.setValue("printer/password", "secret")
     assert b.configured()
+
+
+def test_a_prusalink_action_releases_a_usb_link_kept_open(box, qtbot, printer, monkeypatch):
+    """A port kept open for Focus-Field holds the printer lease in this process; a PrusaLink
+    action releases it first instead of failing with 'already owned'."""
+    import gantry_controls
+    released = []
+    monkeypatch.setattr(gantry_controls, "release_kept_link", lambda reason="": released.append(reason))
+    done = []
+    box.actionDone.connect(done.append)
+    box._action(lambda link: "ok", "test")
+    qtbot.waitUntil(lambda: bool(done), timeout=5000)
+    assert released == ["a PrusaLink action"]
