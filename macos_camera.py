@@ -368,6 +368,11 @@ class IDS_Camera:
                         pass
                 raise
 
+    # restart_acquisition frees the old Aravis stream with its buffers and starts acquisition on a
+    # new one: no queued frame survives it and the USB3 Vision block ID (device_frame_id) starts
+    # over. focusfield.acquisition.CameraAdapter then starts a new frame ID epoch.
+    RESTART_RESETS_FRAME_IDS = True
+
     def restart_acquisition(self):
         with self._lock:
             self._ensure_open()

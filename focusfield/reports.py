@@ -9,7 +9,7 @@ import numpy as np
 import tifffile
 
 from . import __version__
-from .acquisition import Capture, FrameGuard
+from .acquisition import Capture, FrameGuard, stream_epoch_change
 from .chart import edge_rois, load_chart, register_capture
 from .config import Recipe
 from .data import atomic_json
@@ -61,11 +61,15 @@ def validate_run(path, manifest, recipe, *, allow_partial=False, acquisition_com
         if sequence is not None and guard.last_sequence is not None and sequence <= guard.last_sequence:
             raise ValueError("Duplicate or reordered host capture sequence")
         device_id = frame.get("device_frame_id")
-        if device_id is not None and guard.last_device_id is not None and device_id <= guard.last_device_id:
+        epoch = frame.get("device_stream_epoch")
+        new_stream = stream_epoch_change(guard.last_epoch, epoch)   # the camera's counter may restart
+        if (device_id is not None and guard.last_device_id is not None and not new_stream
+                and device_id <= guard.last_device_id):
             raise ValueError("Duplicate or reordered device frame ID")
         if device_id is None and guard.last_device_id is not None:
             raise ValueError("Device frame ID disappeared")
         guard.last_time, guard.last_sequence, guard.last_device_id = timestamp, sequence, device_id
+        guard.last_epoch = epoch
         if frame["image_id"] in seen:
             raise ValueError("Duplicate image ID")
         seen.add(frame["image_id"])

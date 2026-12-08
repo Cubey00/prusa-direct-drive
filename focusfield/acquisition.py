@@ -69,9 +69,16 @@ class FrameGuard:
 
     Gaps are allowed and counted. A device ID reset/reorder requires a new run;
     stream restart alone never authorizes accepting a duplicate frame.
+
+    The one exception is a new camera stream epoch (`device_stream_epoch`, stamped by
+    CameraAdapter only for a backend whose restart frees the old stream and starts its frame
+    counter over, macOS/Aravis: 2026-12-08 every second position failed). Within an epoch IDs
+    still strictly increase; epochs only go up; a frame received before the restart is refused
+    by the adapter.
     """
     def __init__(self):
         self.last_time = self.last_sequence = self.last_device_id = None
+        self.last_epoch = None
         self.identity = None
 
     def check(self, capture, after=0):
@@ -92,11 +99,14 @@ class FrameGuard:
                     m.get("width_px"), m.get("height_px"))
         if self.identity is not None and identity != self.identity:
             raise ValueError("Camera identity, format or dimensions changed")
+        new_stream = stream_epoch_change(self.last_epoch, m.get("device_stream_epoch"))
         frame_id = m.get("device_frame_id")
         if frame_id is not None:
             if type(frame_id) is not int or frame_id < 0:
                 raise ValueError("Invalid device frame ID")
-            if self.last_device_id is not None:
+            if new_stream:
+                m.setdefault("device_frame_gap", None)     # unknown across a stream restart
+            elif self.last_device_id is not None:
                 if frame_id <= self.last_device_id:
                     raise ValueError("Duplicate, queued or reordered device frame ID (or counter reset)")
                 # The adapter observes discarded frames too; a second controller
@@ -106,6 +116,21 @@ class FrameGuard:
         elif self.last_device_id is not None:
             raise ValueError("Device frame ID disappeared")
         self.last_time, self.last_sequence, self.identity = timestamp, sequence, identity
+        self.last_epoch = m.get("device_stream_epoch")
+
+
+def stream_epoch_change(last, epoch):
+    """True when `epoch` starts a new camera stream after `last` (device frame IDs may start over);
+    raises when the epoch is invalid, goes back or disappears."""
+    if epoch is None:
+        if last is not None:
+            raise ValueError("Camera stream epoch disappeared")
+        return False
+    if type(epoch) is not int or epoch < 0:
+        raise ValueError("Invalid camera stream epoch")
+    if last is not None and epoch < last:
+        raise ValueError("Camera stream epoch moved backwards")
+    return last is not None and epoch > last
 
 
 def check_cancel(cancel):
@@ -141,6 +166,8 @@ class CameraAdapter:
         self.cancel = threading.Event()
         self.guard = FrameGuard()
         self.freshness = None
+        self.stream_epoch = 0           # counts restarts of a camera whose restart resets frame IDs
+        self.restart_ns = None          # host monotonic time the last such restart began
 
     def open(self):
         check_cancel(self.cancel)
@@ -155,11 +182,16 @@ class CameraAdapter:
         # Restart the stream to discard queued and in-flight exposures after settling.
         check_cancel(self.cancel)
         self.freshness = None
+        started = time.monotonic_ns()
         self.camera.restart_acquisition()
+        if self._restart_resets_ids():
+            self.stream_epoch += 1
+            self.restart_ns = started
         for _ in range(self.recipe.discard_frames):
             self.capture()
         self.freshness = dict(restart_completed=True, discarded_frames=self.recipe.discard_frames,
                               device_frame_fence=self.guard.last_device_id,
+                              device_stream_epoch=self.stream_epoch if self._restart_resets_ids() else None,
                               exposure_timing_proven=False,
                               rule="restart/discard and increasing device IDs; physical timing requires separate verification")
 
@@ -174,9 +206,21 @@ class CameraAdapter:
             if capture.metadata["pixel_format"] != self.recipe.pixel_format:
                 raise ValueError("Camera pixel format differs from recipe")
         check_cancel(self.cancel)
+        if self._restart_resets_ids():
+            m = capture.metadata
+            m["device_stream_epoch"] = self.stream_epoch
+            received = m.get("scc_host_received_monotonic_ns")
+            if self.restart_ns is not None and (type(received) is not int or received < self.restart_ns):
+                raise ValueError("Duplicate, queued or reordered device frame ID: frame received "
+                                 "before the camera stream restart")
         self.guard.check(capture)
         capture.metadata["freshness"] = self.freshness
         return capture
+
+    def _restart_resets_ids(self):
+        """The backend declares that restart_acquisition frees the old stream (no queued frame
+        survives) and starts the device frame counter over (macos_camera)."""
+        return getattr(self.camera, "RESTART_RESETS_FRAME_IDS", False) is True
 
     def capture_preview_rgb(self):
         return self.camera.snap()
