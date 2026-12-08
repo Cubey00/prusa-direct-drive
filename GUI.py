@@ -1169,24 +1169,47 @@ class App:
         disconnect()
 
 
-if __name__ == "__main__":
+def main():
+    from sleep_inhibitor import GUIDANCE, SleepInhibitor, SleepInhibitionError
+
     parser = argparse.ArgumentParser()
     parser.add_argument("--link", type=int, help="path programmer port (set by pathprogrammer)")
     parser.add_argument("--hidden", action="store_true", help="no window (the path programmer's wizard drives it)")
     args = parser.parse_args()
-    link = None
-    if args.link:
-        from pathprogrammer.ipc import CalibratorClient
-        link = CalibratorClient(args.link, start=False)     # hello only once it can take commands
     root = tk.Tk()
-    if args.hidden and link is not None:
+    if args.hidden and args.link:
         root.withdraw()
-    app = App(root, link, hidden=args.hidden)
-    if link is not None:
-        link.on_message = lambda msg: root.after(0, app.on_link_message, msg)
-        if args.hidden:
-            # without a window nobody can close it: when the path programmer is gone (closed or
-            # crashed), close too, or it keeps the printer's USB port and the force data to itself
-            link.on_lost = lambda: root.after(0, app.on_close)
-        link.start()
-    root.mainloop()
+    inhibitor = SleepInhibitor()
+    try:
+        inhibitor.acquire()
+    except SleepInhibitionError as exc:
+        messagebox.showerror("Sleep prevention unavailable", f"{exc}\n\n"
+                             "The calibrator will not start. Check your OS power management "
+                             f"and installed requirements.\n\n{GUIDANCE}", parent=root)
+        root.destroy()
+        return 1
+    try:
+        link = None
+        if args.link:
+            from pathprogrammer.ipc import CalibratorClient
+            link = CalibratorClient(args.link, start=False)     # hello only once it can take commands
+        app = App(root, link, hidden=args.hidden)
+        root.title(root.title() + " — Sleep prevention requested")
+        if link is not None:
+            link.on_message = lambda msg: root.after(0, app.on_link_message, msg)
+            if args.hidden:
+                # without a window nobody can close it: when the path programmer is gone (closed or
+                # crashed), close too, or it keeps the printer's USB port and the force data to itself
+                link.on_lost = lambda: root.after(0, app.on_close)
+            link.start()
+        root.mainloop()
+        return 0
+    finally:
+        try:
+            disconnect()
+        finally:
+            inhibitor.release()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

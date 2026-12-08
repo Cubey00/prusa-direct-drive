@@ -4,7 +4,9 @@ import tempfile
 from pathlib import Path
 
 from PySide6.QtGui import QColor, QIcon, QPalette
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QLabel, QMessageBox
+
+from sleep_inhibitor import GUIDANCE, SleepInhibitor, SleepInhibitionError
 
 from .ui.main_window import MainWindow
 from .ui.style import APP_STYLESHEET
@@ -61,12 +63,26 @@ def main():
     app.setStyle("Fusion")             # follows the palette, unlike the native style in Windows dark mode
     app.setPalette(light_palette())
     app.setStyleSheet(APP_STYLESHEET)
-    win = MainWindow()
-    if len(sys.argv) > 1 and sys.argv[1].lower().endswith(".3mf"):
-        win.open_model(sys.argv[1])
-    win.show()
-    sys.exit(app.exec())
+    inhibitor = SleepInhibitor()
+    try:
+        inhibitor.acquire()
+    except SleepInhibitionError as exc:
+        QMessageBox.critical(None, "Sleep prevention unavailable", f"{exc}\n\n"
+                             "The application will not start. Check your OS power management "
+                             f"and installed requirements.\n\n{GUIDANCE}")
+        return 1
+    try:
+        win = MainWindow()
+        status = QLabel("Sleep prevention requested")
+        status.setToolTip(f"{inhibitor.backend}. {GUIDANCE}")
+        win.statusBar().addPermanentWidget(status)
+        if len(sys.argv) > 1 and sys.argv[1].lower().endswith(".3mf"):
+            win.open_model(sys.argv[1])
+        win.show()
+        return app.exec()
+    finally:
+        inhibitor.release()
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
