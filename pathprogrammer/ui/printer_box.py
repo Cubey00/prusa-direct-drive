@@ -503,6 +503,8 @@ class PrinterBox(QGroupBox):
         self.refresh()
         def exclusive_action():
             from device_session import DeviceLease
+            import gantry_controls       # a USB port kept open for Focus-Field holds the printer lease
+            gantry_controls.release_kept_link("a PrusaLink action")
             with DeviceLease("printer"):
                 return work(link)
         self._run(exclusive_action, self.actionDone, self.actionFailed)

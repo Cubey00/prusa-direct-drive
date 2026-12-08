@@ -98,8 +98,8 @@ def test_a_lost_usb_link_is_closed_and_explained(monkeypatch):
     dropped = []
     monkeypatch.setattr(gc, "connect", lambda: None)
     monkeypatch.setattr(gc, "_ser", DeadPort())
-    monkeypatch.setattr(gc, "disconnect", lambda wait=None: dropped.append(wait))
+    monkeypatch.setattr(gc, "disconnect", lambda wait=None, force=False: dropped.append((wait, force)))
     with pytest.raises(gc.PrinterError, match="USB connection to the printer was lost"):
         gc.send_gcode("G90")
-    assert dropped                                               # closed: the next command reopens it
+    assert dropped == [(0.5, True)]    # closed even when kept open: the next command reopens it
     gc._quickstop()                                              # an M410 on a dead port stays quiet

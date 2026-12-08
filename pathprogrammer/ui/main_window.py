@@ -596,6 +596,8 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Calibrator", "A program is running; the printer is in use.")
             return
         try:
+            import gantry_controls       # the calibrator is another process: it needs the USB port
+            gantry_controls.release_kept_link("the calibrator starts")
             self.server.launch(config.GUI_SCRIPT)
             self._needs_home = True           # a new calibrator: home X/Y before driving anywhere
         except Exception as e:

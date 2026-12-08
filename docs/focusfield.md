@@ -547,6 +547,13 @@ camera ownership lasts until `close()`. PrusaLink control/upload holds the same 
 lease for its request. OS locks are released on process exit. The locks are cooperative
 and cannot prevent an unrelated external application or another computer controlling devices.
 
+The Focus-Field tab opens the printer's USB port once and keeps it open between steps
+and preview reads (`gantry_controls.keep_link_open`; `disconnect()` then leaves the port
+open). On macOS opening the port sometimes hung the printer's USB for 4–6 s and then
+restarted the printer (2026-12-08: all three restarts began at a port open). The kept
+port is closed when the calibrator starts, before a PrusaLink action (upload, pause,
+stop), when the app closes, or when the link breaks (it reopens on the next command).
+
 PrusaLink is checked before opening the serial connection and before each position. The
 first check, before the stage opens, passes only known idle states. Every later check comes
 after the run's own moves: it first waits `PRE_MOVE_PAUSE_S` (0.5 s) and then also accepts

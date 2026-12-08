@@ -352,7 +352,8 @@ def test_real_stage_uses_only_absolute_z_no_homing_or_metrics(monkeypatch, verif
     from types import SimpleNamespace
     import sys
     calls = []
-    fake = SimpleNamespace(connect=lambda: calls.append("connect"), read_position=lambda **kwargs: (5, 8, 100),
+    fake = SimpleNamespace(keep_link_open=lambda: calls.append("keep"),
+        connect=lambda: calls.append("connect"), read_position=lambda **kwargs: (5, 8, 100),
         move_absolute=lambda **kwargs: calls.append(kwargs), disconnect=lambda: calls.append("disconnect"),
         motionstop=lambda: calls.append("stop"))
     monkeypatch.setitem(sys.modules, "gantry_controls", fake)
@@ -363,4 +364,4 @@ def test_real_stage_uses_only_absolute_z_no_homing_or_metrics(monkeypatch, verif
     with pytest.raises(InterruptedError):
         stage.move_z_absolute(100.1)
     stage.close()
-    assert calls == ["connect", {"z": 100.05, "Zfeed": 60, "cancel": stage.cancelled}, "stop", "disconnect"]
+    assert calls == ["keep", "connect", {"z": 100.05, "Zfeed": 60, "cancel": stage.cancelled}, "stop", "disconnect"]

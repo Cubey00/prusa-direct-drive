@@ -48,6 +48,7 @@ def _preview_printer_wd(fixture, camera_serial, cancel):
     try:
         reference = validate_reference(fixture)
         check_cancel(cancel)
+        gc.keep_link_open()     # previews read Z often: no port open/close per frame
         _, _, z = gc.read_position_snapshot(cancel=cancel)
         wd = fixture.wd_for_z(z)
         return (wd, reference) if np.isfinite(wd) else (None, None)
@@ -965,6 +966,7 @@ class FocusFieldPanel(QWidget):
         """Current printer Z for the WD dialog. Reads only; refuses while the printer is in use."""
         import gantry_controls as gc
         self._check_hardware_available()
+        gc.keep_link_open()
         return gc.read_position_snapshot()[2]
 
     def _known_camera_serial(self):
