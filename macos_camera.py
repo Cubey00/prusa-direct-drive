@@ -148,14 +148,15 @@ class IDS_Camera:
                 self._stream = self._camera.start_stream()
 
     def set_exposure(self, exposure_us):
-        self._configure(exposure_us=exposure_us)
+        self.set_photo_settings(exposure_us=exposure_us, gain=None, clamp_to_range=False)
 
     def set_gain(self, gain):
         self._configure(gain=gain)
 
-    def set_photo_settings(self, *, exposure_us, gain):
-        """Apply Photo control's settings together, using the camera's range and readback."""
+    def set_photo_settings(self, *, exposure_us, gain, clamp_to_range=True):
+        """Apply camera settings using supported increments and verify readback."""
         from scientific_camera import CameraConfiguration
+        from scientific_camera.errors import ConfigurationError
 
         with self._lock:
             self._ensure_open()
@@ -170,6 +171,8 @@ class IDS_Camera:
                         continue
                     if bounds is None:
                         raise RuntimeError(f"Camera did not report the supported {name} range")
+                    if not clamp_to_range and not bounds.minimum <= requested <= bounds.maximum:
+                        raise ConfigurationError(f"{name} outside {bounds}")
                     value = min(max(requested, bounds.minimum), _last_supported_value(bounds))
                     if bounds.increment:
                         steps = round((value - bounds.minimum) / bounds.increment)
