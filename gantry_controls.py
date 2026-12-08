@@ -183,10 +183,13 @@ def connect():
             _closing.clear()
             _ser = serial.Serial(port, BAUD, timeout=1)
             _resync_due.clear()           # a new port has no stale replies
+            serial_log("*", f"USB port {port} opened")
             time.sleep(CONNECT_SETTLE)    # let the printer finish its serial handshake
+            _log_discarded(_ser)
             _ser.reset_input_buffer()     # discard boot chatter
             _device_lease = lease
-        except Exception:
+        except Exception as e:
+            serial_log("!", f"connecting failed: {type(e).__name__}: {e}")
             if _ser is not None:
                 _ser.close()
                 _ser = None
@@ -204,6 +207,7 @@ def disconnect(wait=None):
     try:
         ser, _ser = _ser, None
         if ser is not None and ser.is_open:
+            serial_log("*", "closing the USB port" + ("" if got else " (a command was still waiting)"))
             try:
                 ser.close()
             except (serial.SerialException, OSError):
@@ -238,9 +242,23 @@ def serial_log(direction, text):
             if os.path.exists(SERIAL_LOG) and os.path.getsize(SERIAL_LOG) > SERIAL_LOG_MAX:
                 os.replace(SERIAL_LOG, SERIAL_LOG + ".old")
             with open(SERIAL_LOG, "a", encoding="utf-8") as f:
-                f.write(f"{time.strftime('%H:%M:%S')}.{int(time.time() * 1000) % 1000:03d} "
+                f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')}.{int(time.time() * 1000) % 1000:03d} "
                         f"[{os.getpid()} {threading.current_thread().name}] {direction} {text}\n")
     except OSError:
+        pass
+
+
+def _log_discarded(ser):
+    """Log what the printer sent before we talked to it (normally nothing): a restart may say why.
+    Never fails the connect."""
+    try:
+        waiting = ser.in_waiting
+        if waiting:
+            data = ser.read(waiting).decode("utf-8", errors="replace")
+            for line in data.splitlines():
+                if line.strip():
+                    serial_log("<", f"(before connecting) {line.strip()}")
+    except (AttributeError, TypeError, serial.SerialException, OSError):
         pass
 
 
