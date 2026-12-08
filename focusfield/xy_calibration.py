@@ -17,6 +17,29 @@ from .flat_calibration import StationaryCalibrationController, checkerboard_cent
 OFFSETS = np.array([(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1),
                     (0, 0), (.5, .5), (-.5, -.5), (0, 0)])
 MAX_ERROR_PX = 3.0
+# mm: every position (the start too) is approached from this far in -X and -Y, so the last move
+# always runs +X +Y and belt play (backlash) is the same in every photo. 2026-12-08 the returns
+# to the start, approached from another side than the first visit, were 8.85 px off while the
+# motor step counts were identical.
+APPROACH_MM = 0.3
+SAMPLES_FILE = "xy_mapping_samples.json"
+
+
+def mapping_report(xy, pixels):
+    """Per-sample fit errors and return errors in px for the diagnostics file (never raises):
+    which positions are off tells belt play (returns from another side) from noise."""
+    try:
+        xy, pixels = np.asarray(xy, float), np.asarray(pixels, float)
+        machine, image = xy[1:] - xy[0], pixels[1:] - pixels[0]
+        report = {"image_shift_px": image.tolist()}
+        if len(image) >= 4:
+            axes, _, rank, _ = np.linalg.lstsq(machine[:4], image[:4], rcond=None)
+            report.update(rank=int(rank), jacobian_px_per_mm=axes.T.tolist(),
+                          fit_error_px=np.linalg.norm(machine @ axes - image, axis=1).tolist())
+        report["return_error_px"] = [float(np.linalg.norm(image[i])) for i in (4, 7) if i < len(image)]
+        return report
+    except Exception as exc:          # noqa: BLE001 - diagnostics only
+        return {"error": f"{type(exc).__name__}: {exc}"}
 
 
 def _fit_mapping(xy, pixels):
@@ -44,6 +67,42 @@ class XYMappingController(StationaryCalibrationController):
     def __init__(self, *args, clearance, operator, step_mm, **kwargs):
         super().__init__(*args, **kwargs)
         self.clearance, self.operator, self.step_mm = clearance, operator, step_mm
+        self.attempt_id = f"xy-{datetime.now(timezone.utc):%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:8]}"
+        self.attempt_dir = None     # <output>/<attempt_id>/: samples + photos, kept on failure too
+        self._samples, self._diagnostics = [], {}
+
+    def _start_diagnostics(self):
+        self.attempt_dir = Path(self.output_root) / self.attempt_id
+        self.attempt_dir.mkdir(parents=True)
+        self._diagnostics = dict(attempt_id=self.attempt_id, step_mm=self.step_mm,
+                                 approach_mm=[-APPROACH_MM, -APPROACH_MM], offsets=OFFSETS.tolist(),
+                                 max_error_px=MAX_ERROR_PX, operator=self.operator,
+                                 started=datetime.now(timezone.utc).isoformat(), samples=self._samples)
+        self._write_samples()
+
+    def _record_sample(self, index, target, reported, frame):
+        image = f"position_{index:02d}.tiff"
+        entry = dict(index=index, offset=OFFSETS[index].tolist(), target_mm=np.asarray(target).tolist(),
+                     reported_mm=np.asarray(reported).tolist(), image=image, center_px=None,
+                     device_frame_id=frame.metadata.get("device_frame_id"),
+                     host_monotonic_ns=frame.metadata.get("host_monotonic_ns"))
+        self._samples.append(entry)
+        try:
+            import tifffile
+            tifffile.imwrite(self.attempt_dir / image, frame.pixels,
+                             photometric="rgb" if frame.pixels.ndim == 3 else "minisblack")
+        except Exception as exc:      # noqa: BLE001 - a diagnostics photo never stops the mapping
+            entry["image"], entry["image_error"] = None, f"{type(exc).__name__}: {exc}"
+        self._write_samples()
+
+    def _write_samples(self, **extra):
+        if self.attempt_dir is None:
+            return
+        self._diagnostics.update(extra)
+        try:
+            atomic_json(self.attempt_dir / SAMPLES_FILE, self._diagnostics)
+        except (OSError, TypeError, ValueError):
+            pass                      # diagnostics only
 
     def _measure(self, board):
         start = self._position()
@@ -52,25 +111,30 @@ class XYMappingController(StationaryCalibrationController):
             raise ValueError("Set the printer to the requested nominal working distance before measuring XY")
         targets = np.round(start + np.column_stack((OFFSETS * self.step_mm, np.zeros(len(OFFSETS)))), 3)
         targets[:, 2] = start[2]
-        # The verified machine rectangle is convex. Check every endpoint
-        # before moving, then check actual positions again at each move.
-        for target in targets:
+        approaches = targets.copy()
+        approaches[:, :2] -= APPROACH_MM
+        # The verified machine rectangle is convex. Check every endpoint (and every approach
+        # point) before moving, then check actual positions again at each move.
+        for target in np.vstack((targets, approaches)):
             self.stage.check_xy(*target)
 
         measured, centers = [], []
         size = None
-        for index, target in enumerate(targets):
+        for index, (target, approach) in enumerate(zip(targets, approaches)):
             self._check_abort()
             self._printer_guard()
             current = self._position()
             if abs(current[2] - start[2]) > tolerance:
                 raise RuntimeError("Z changed during fixed-Z XY calibration")
-            if index:
-                self.stage.move_xy_absolute(*target[:2], speed_mm_s=1.)
+            # always arrive moving +X +Y, also at the start and on every return
+            self.stage.move_xy_absolute(*approach[:2], speed_mm_s=1.)
+            self._check_abort()
+            self.stage.move_xy_absolute(*target[:2], speed_mm_s=1.)
             self._check_abort()
             if np.max(np.abs(self._position() - target)) > tolerance:
                 raise RuntimeError("Printer readback differs from the XY calibration position")
             frame, reported = self._capture_at_position()
+            self._record_sample(index, target, reported, frame)
             if np.max(np.abs(reported - target)) > tolerance:
                 raise RuntimeError("Printer drifted from the XY calibration position")
             frame_size = (frame.pixels.shape[1], frame.pixels.shape[0])
@@ -85,12 +149,16 @@ class XYMappingController(StationaryCalibrationController):
                 raise ValueError("Center the checkerboard in the camera preview before measuring XY")
             measured.append(reported[:2])
             centers.append(center)
+            self._samples[-1]["center_px"] = center.tolist()
+            self._write_samples()
             self.on_event("progress", index+1, len(targets))
 
+        self._diagnostics["report"] = mapping_report(measured, centers)
+        self._write_samples()
         matrix, radius, residual, uncertainty = _fit_mapping(np.asarray(measured), np.asarray(centers))
         now = datetime.now(timezone.utc)
         mapping = XYCalibration(
-            calibration_id=f"xy-{now:%Y%m%dT%H%M%S}-{uuid.uuid4().hex[:8]}",
+            calibration_id=self.attempt_id,
             fixture_id=self.fixture.fixture_id, camera_serial=self.fixture.camera_serial, measured=True,
             jacobian_px_per_mm=matrix, optical_center_px=tuple(centers[0].tolist()), image_size_px=size,
             valid_radius_px=radius, uncertainty_px=uncertainty, residual_px=residual, max_residual_px=MAX_ERROR_PX,
@@ -128,6 +196,7 @@ class XYMappingController(StationaryCalibrationController):
             self._check_abort()
             self.camera.open()
             self._state("CALIBRATING", "Measuring checkerboard movement at fixed Z")
+            self._start_diagnostics()
             mapping, checkerboard_xy = self._measure(chart["checkerboard"])
             self._check_abort()
             outcome = "COMPLETED"
@@ -137,11 +206,15 @@ class XYMappingController(StationaryCalibrationController):
             message = str(exc)
         finally:
             outcome, message = self._close_devices(outcome, message)
+            self._write_samples(outcome=outcome, message=message,
+                                finished=datetime.now(timezone.utc).isoformat())
+            if self.attempt_dir is not None and outcome != "COMPLETED":
+                message += f". Measured positions and photos: {self.attempt_dir}"
         if outcome == "COMPLETED":
             try:
                 self._check_abort()
                 path = Path(self.output_root) / mapping.calibration_id / "optical_xy_mapping.json"
-                path.parent.mkdir(parents=True)
+                path.parent.mkdir(parents=True, exist_ok=True)
                 atomic_json(path, asdict(mapping))
                 details.update(xy_calibration=mapping, xy_path=str(path),
                                panel_position=("checkerboard", checkerboard_xy))

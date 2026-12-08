@@ -120,7 +120,53 @@ def test_mapping_guard_and_stop_do_not_save_or_recover(mapping_rig, tmp_path, fa
     assert result.state == ("ABORTED" if failure == "stop" else "FAILED"), result.message
     assert not list(tmp_path.glob("*/optical_xy_mapping.json"))
     moves = [call for call in stage.calls if call[0].startswith("move")]
-    assert moves == ([("move_xy", 150.5, 150.)] if failure in ("target_lost", "stop") else [])
+    start = [("move_xy", 149.7, 149.7), ("move_xy", 150., 150.)]      # the start is approached too
+    assert moves == {"target_lost": start + [("move_xy", 150.2, 149.7), ("move_xy", 150.5, 150.)],
+                     "stop": start + [("move_xy", 150.2, 149.7), ("move_xy", 150.5, 150.)],
+                     "no_target": start}.get(failure, [])
+    samples = list(tmp_path.glob("xy-*/xy_mapping_samples.json"))
+    if failure in ("approval", "motion_only"):
+        assert not samples                    # refused before the camera opened
+    else:
+        import json
+        record = json.loads(samples[0].read_text())
+        assert record["outcome"] == result.state and record["message"]
+        assert len(record["samples"]) == len(moves) // 2
+        for sample in record["samples"]:
+            assert (samples[0].parent / sample["image"]).is_file()
+        if failure != "stop":
+            assert str(samples[0].parent) in result.message
+
+
+def test_every_position_is_approached_from_minus_x_minus_y_and_recorded(mapping_rig):
+    import json
+    from focusfield.xy_calibration import APPROACH_MM, SAMPLES_FILE
+    controller, _, stage, _ = mapping_rig
+    result = controller.run()
+    assert result.state == "COMPLETED", result.message
+    moves = [np.array(call[1:]) for call in stage.calls if call[0] == "move_xy"]
+    assert len(moves) == 2 * len(OFFSETS)
+    for approach, target, offset in zip(moves[::2], moves[1::2], OFFSETS):
+        np.testing.assert_allclose(target - approach, [APPROACH_MM, APPROACH_MM])
+        np.testing.assert_allclose(target, 150 + offset * .5)
+    folder = Path(result.details["xy_path"]).parent
+    record = json.loads((folder / SAMPLES_FILE).read_text())
+    assert record["outcome"] == "COMPLETED" and len(record["samples"]) == len(OFFSETS)
+    assert all(sample["center_px"] is not None and (folder / sample["image"]).is_file()
+               for sample in record["samples"])
+    report = record["report"]
+    assert max(report["fit_error_px"]) < .3 and max(report["return_error_px"]) < .3
+
+
+def test_mapping_report_points_at_the_position_that_is_off():
+    from focusfield.xy_calibration import mapping_report
+    xy = OFFSETS * .5
+    pixels = xy @ JACOBIAN.T + [320, 240]
+    pixels[5] += [0, 9]                       # first return 9 px off (belt play)
+    report = mapping_report(xy, pixels)
+    assert report["return_error_px"][0] == pytest.approx(9) and report["return_error_px"][1] < 1e-6
+    assert np.argmax(report["fit_error_px"]) == 4
+    assert mapping_report([[0, 0]], [[1, 1]]) == {"image_shift_px": [], "return_error_px": []}
 
 
 def test_mapping_rejects_independent_diagonal_error():

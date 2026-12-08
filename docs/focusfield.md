@@ -416,8 +416,15 @@ It fits from four axis moves, checks two diagonal positions, and measures
 image repeatability on two returns to the starting position. It uses the
 checkerboard's central corners in native sensor coordinates, so the first
 mapping can be measured before the MTF marker check or lens calibration.
-The mapping is saved as `optical_xy_mapping.json` in its own Focusfield runs
-subfolder. The measured map provides starting positions for lens calibration.
+Every position, the start and both returns included, is approached from
+`APPROACH_MM` (0.3 mm) in −X and −Y, so the last move always runs +X +Y and belt
+play is the same in every photo (on 2026-12-08 returns approached from another side
+were 8.85 px off with identical motor step counts). Each attempt gets its own runs
+subfolder `xy-<time>-<id>/` with `xy_mapping_samples.json` (per position: offset,
+target and reported XY, checkerboard centre, device frame ID; the per-sample fit and
+return errors; outcome and message) and `position_NN.tiff`, kept when the mapping
+fails too (the failure message names the folder). A successful mapping is saved there
+as `optical_xy_mapping.json`. The measured map provides starting positions for lens calibration.
 For later automatic chart centering, use it at the same Z with a measured
 lens profile whose optical centre lies within the sampled image region.
 
