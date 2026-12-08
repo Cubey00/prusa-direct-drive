@@ -30,6 +30,13 @@ def _dock_state(tmp_path_factory, monkeypatch):
                     encoding="utf-8")
 
 
+@pytest.fixture(autouse=True)
+def _no_focusfield_pre_move_pause(monkeypatch):
+    """The Focus-Field pause before every move (PRE_MOVE_PAUSE_S) only costs test time;
+    tests of the pause itself set it again."""
+    monkeypatch.setattr("focusfield.controller.PRE_MOVE_PAUSE_S", 0)
+
+
 UNMEASURED_FOCUSFIELD = dict(enabled=False, measured=False, motion_safety_verified=False,
                              camera_pipeline_verified=False, frame_timing_verified=False, firmware_id="")
 

@@ -540,9 +540,13 @@ camera ownership lasts until `close()`. PrusaLink control/upload holds the same 
 lease for its request. OS locks are released on process exit. The locks are cooperative
 and cannot prevent an unrelated external application or another computer controlling devices.
 
-PrusaLink is checked before opening the serial connection and before each position. Only
-known idle states pass. A missing/unavailable PrusaLink connection needs the explicit
-manual-idle checkbox; a known active/paused/busy state cannot be overridden by it.
+PrusaLink is checked before opening the serial connection and before each position. The
+first check, before the stage opens, passes only known idle states. Every later check comes
+after the run's own moves: it first waits `PRE_MOVE_PAUSE_S` (0.5 s) and then also accepts
+`BUSY`, because PrusaLink reports BUSY for a few seconds after each USB move (on 2026-12-08
+this stopped every run at its second position). Printing, paused, attention and error states
+still stop the run. A missing/unavailable PrusaLink connection needs the explicit manual-idle
+checkbox; a known active/paused/busy state at the start cannot be overridden by it.
 Do not start printer operations from another client during scanning. An idle API response
 does not prove mechanical stationarity or replace motion completion/readback checks.
 
