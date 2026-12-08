@@ -14,6 +14,7 @@ from PySide6.QtWidgets import (QDialog, QDialogButtonBox, QFileDialog, QGridLayo
                                QMainWindow, QMessageBox, QPlainTextEdit, QPushButton, QScrollArea,
                                QSplitter, QTabWidget, QVBoxLayout, QWidget)
 
+from .activity_panel import ActivityPanel
 from .collapsible import CollapsibleBox
 from .led_ring_controls import PENDING_MESSAGE
 from .photo_panel import PhotoPanel
@@ -88,6 +89,7 @@ class MainWindow(QMainWindow):
         self.graph.set_source(self._live_source)
         self.photo = PhotoPanel(self.settings)
         self.measure = MeasureBox()
+        self.activity = ActivityPanel()   # the one place that says what the printer / the app is doing
         self._pending_goto = None         # goto for Measure, sent once the calibrator says hello
         self._pending_dock = None         # "dock_pickup" / "dock_park", sent once the calibrator says hello
         self._after_rehome = None         # what follows 'Home X/Y' (home_xy_now)
@@ -116,16 +118,13 @@ class MainWindow(QMainWindow):
         cl = QVBoxLayout(centre)
         cl.setContentsMargins(4, 4, 4, 4)
         cl.addWidget(self.photo, 1)          # the camera image gets all the height left over
-        view_box = QWidget()
-        vl = QVBoxLayout(view_box)
+        # the model preview and its controls fold away together ("Model", remembered per laptop)
+        model_all = QWidget()
+        vl = QVBoxLayout(model_all)
         vl.setContentsMargins(0, 0, 0, 0)
-        title = QLabel("Model")
-        title.setStyleSheet("font-weight: 600; color: #334155;")
-        vl.addWidget(title)
         vl.addWidget(self.view, 1)
         self.view.setMinimumHeight(PREVIEW_HEIGHT)
         self.view.setMaximumHeight(PREVIEW_HEIGHT)   # small: only to see which plate/face is open
-        cl.addWidget(view_box, 0)
         model_ctl = QWidget()
         mcl = QVBoxLayout(model_ctl)
         mcl.setContentsMargins(6, 0, 6, 6)
@@ -148,8 +147,11 @@ class MainWindow(QMainWindow):
         mcl.addLayout(ctl)
         mcl.addWidget(hint)
         mcl.addWidget(self.left)
-        self.model_box = CollapsibleBox("Model control", model_ctl, expanded=False,
-                                        settings=self.settings, key="ui/model_control_open")
+        self.model_control_box = CollapsibleBox("Model control", model_ctl, expanded=False,
+                                                settings=self.settings, key="ui/model_control_open")
+        vl.addWidget(self.model_control_box)
+        self.model_box = CollapsibleBox("Model", model_all, expanded=True,
+                                        settings=self.settings, key="ui/model_open")
         cl.addWidget(self.model_box)
 
         # right: points (folded), force graph, run controls
@@ -160,7 +162,11 @@ class MainWindow(QMainWindow):
         self.points_box = CollapsibleBox("Points in ascending order", self.table, expanded=False,
                                          settings=self.settings, key="ui/points_open")
         rl.addWidget(self.points_box)
-        rl.addWidget(self.measure)
+        self.measure.setTitle("")
+        self.measure_box = CollapsibleBox("Measure", self.measure, expanded=True,
+                                          settings=self.settings, key="ui/measure_open")
+        rl.addWidget(self.measure_box)
+        rl.addWidget(self.activity, 1)
         rl.addWidget(self.graph, 1)
         run_box = QWidget()
         run_box.setObjectName("runBox")
@@ -222,6 +228,17 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(tabs)
 
         # wiring
+        # every status goes to the Printer activity box (the labels it replaces stay as data, hidden)
+        _measure_status = self.measure.set_status
+
+        def measure_status(text, level="info"):
+            _measure_status(text, level)
+            self.activity.report("Measure", text, level)
+        self.measure.set_status = measure_status
+        self.measure.status.hide()
+        self.left.auto_status.hide()
+        self.printer.state_label.hide()
+        self.printer.state_label.textSet.connect(self.activity.set_job)
         self.left.open_btn.clicked.connect(self.open_model_dialog)
         self.left.save_folder_btn.clicked.connect(self.choose_save_folder)
         self.left.runs_folder_btn.clicked.connect(self.choose_runs_folder)
@@ -488,6 +505,8 @@ class MainWindow(QMainWindow):
         color = {"info": "#64748b", "ok": "#16a34a", "busy": "#2563eb", "error": "#c00000"}.get(level, "#64748b")
         self.left.auto_status.setStyleSheet(f"color: {color}; font-weight: normal;")
         self.left.auto_status.setText(text)
+        if text != self.LOCK_NOTE:
+            self.activity.report("Calibration", text, level)
 
     def _auto_finished(self, ok):
         self.photo.lighting.end_capture("calibration")
@@ -614,6 +633,7 @@ class MainWindow(QMainWindow):
         locked = self._proc is not None
         self.photo.set_run_locked(locked, self.LOCK_NOTE)
         self.plates.set_run_locked(locked, self.LOCK_NOTE)
+        self.printer.set_slide_locked(locked)
         busy = locked or self.autocal.active
         for w in (self.left.auto_btn, self.left.auto_two_btn, self.left.calib_btn):
             w.setEnabled(not busy)
@@ -981,6 +1001,47 @@ class MainWindow(QMainWindow):
         elif not self.pickup_sensor(ask=False):
             self._seq_fail("The sensor pickup could not start: the printer was busy.")
 
+    def _seq_ask_sensor(self, why):
+        """Print / Home and measure: the sensor pickup failed. Instead of stopping, the run waits: a
+        phone notification and a question in the app; once the user confirms the sensor is on the head
+        (put on by hand, or it was on after all) it goes on. Stop ends the run."""
+        q = self._seq
+        if q is None:
+            return
+        q["stage"] = "confirm_sensor"
+        name = "Print and measure" if q.get("print", True) else "Home and measure"
+        text = (f"{name}: the sensor pickup did not work ({why}). Put the sensor on the head by hand (or "
+                "check that it is on), then confirm in the app; the run waits until then.")
+        self.measure.set_status(text, "error")
+        if self.notifier.configured():
+            self.notifier.send(f"{q['plate']}: the sensor pickup did not work ({why}). Put the sensor on "
+                               "the head and confirm in the app; the run waits.", "Sensor pickup failed",
+                               priority=5, tags=("warning",))
+        box = QMessageBox(QMessageBox.Warning, f"{name}: sensor pickup", text, parent=self)
+        go = box.addButton("The sensor is on the head: go on", QMessageBox.AcceptRole)
+        box.addButton(f"Stop {name}", QMessageBox.RejectRole)
+        box.setWindowModality(Qt.NonModal)          # the rest of the app stays usable meanwhile
+        box.buttonClicked.connect(lambda b: self._seq_sensor_answer(b is go))
+        q["confirm_box"] = box
+        box.show()
+
+    def _seq_sensor_answer(self, on_head):
+        q = self._seq
+        if q is None or q["stage"] != "confirm_sensor":
+            return
+        q.pop("confirm_box", None)
+        if not on_head:
+            self._seq_fail("Stopped after the failed sensor pickup.")
+            return
+        try:
+            dock.set_state(dock.ON_HEAD, "confirmed on the head by the user after a failed pickup")
+        except dock.DockStateError as e:
+            self._seq_fail(f"The sensor state could not be saved: {e}")
+            return
+        self.measure.set_dock_state(dock.ON_HEAD)
+        q["stage"] = "pickup"
+        self._pickup_done("The sensor is on the head (confirmed).")
+
     def _seq_calibrate(self):
         if self._seq is None or self._seq["stage"] != "pickup":
             return
@@ -1004,6 +1065,8 @@ class MainWindow(QMainWindow):
     def _seq_end(self, text, ok):
         import time
         q, self._seq = self._seq, None
+        if q.get("confirm_box") is not None:
+            q.pop("confirm_box").close()
         self._seq_buttons()
         minutes = (time.time() - q["start"]) / 60
         took = f"{minutes / 60:.1f} h" if minutes >= 90 else f"{minutes:.0f} min"
@@ -1032,6 +1095,8 @@ class MainWindow(QMainWindow):
             return
         self._seq = None
         self._seq_buttons()
+        if q.get("confirm_box") is not None:
+            q.pop("confirm_box").close()
         if q["stage"] == "calibrate" and self.autocal.active:
             self.autocal.abort(f"Stopped ({name} cancelled).")
         self.measure.set_status(f"{name} cancelled.", "info")
@@ -1145,6 +1210,11 @@ class MainWindow(QMainWindow):
         if not ok:
             self._measure_done(text, "error")
             return
+        self._pickup_done(text)
+
+    def _pickup_done(self, text):
+        """The sensor is on the head (picked up, or put on by hand and confirmed): X/Y homed again
+        (unless switched off), then on (calibration in a sequence, else the first part)."""
         self._needs_home = False           # still homed from the print
         if self._seq is not None and not self.printer.rehome_after_pickup.isChecked():
             # switched off in the Printer box (the user's choice): straight on to the calibration
@@ -1281,7 +1351,9 @@ class MainWindow(QMainWindow):
         return True
 
     # ---------------- whole measuring procedure ----------------
-    PROC_SETTLE_MS = 500                  # default photo settle time (measure/settle_ms, Measure box)
+    PROC_SETTLE_MS = 1000                 # default photo settle time (measure/settle_ms, Measure box)
+    SLIDE_SPEED_MM_S = 1.0                # slide after the deepest touch (Printer box option)
+    SLIDES = (("+X", 1, 0), ("-X", -1, 0), ("+Y", 0, 1), ("-Y", 0, -1))
     PHOTO_ANSWER_MS = 20000
     PROC_KEYS = (("measure/max_force_g", "max_force", 300.0), ("measure/step_mm", "step_mm", 0.1),
                  ("measure/steps", "n_steps", 10), ("measure/hover_mm", "hover_mm", measure.HOVER_MM),
@@ -1291,6 +1363,14 @@ class MainWindow(QMainWindow):
                  ("measure/settle_ms", "settle_ms", float(PROC_SETTLE_MS)))
 
     def _load_procedure_settings(self):
+        if not self.settings.value("measure/settle_ms_v2", False, type=bool):
+            # the default went from 500 to 1000 ms (2026-12-08, the user): an old untouched 500 follows
+            try:
+                if float(self.settings.value("measure/settle_ms", 500.0)) == 500.0:
+                    self.settings.setValue("measure/settle_ms", float(self.PROC_SETTLE_MS))
+            except (TypeError, ValueError):
+                pass
+            self.settings.setValue("measure/settle_ms_v2", True)
         for key, attr, default in self.PROC_KEYS:
             w = getattr(self.measure, attr)
             try:
@@ -1398,6 +1478,7 @@ class MainWindow(QMainWindow):
                       "label_limits": acquisition.Limits.from_forces(settings.forces),
                       "raw_photos": self.photo.raw_photos.isChecked(),
                       "steps": self.measure.n_steps.value(), "queue": points, "n_points": len(points),
+                      "slide_mm": self.printer.slide_setting(), "slides": [], "slide": None,
                       "point": None, "done": 0, "photos": [], "points": list(skipped),
                       "photo_name": None, "last_depth": None, "at_limit": False, "wait_hello": False}
         try:                        # the run's provenance snapshot, before anything moves
@@ -1445,6 +1526,8 @@ class MainWindow(QMainWindow):
         }
         procedure = {
             "max_force_g": p["stop_g"], "step_mm": p["step_mm"], "steps_per_part": p["steps"],
+            "slide_after_deepest_mm": p["slide_mm"],
+            "slide_speed_mm_s": self.SLIDE_SPEED_MM_S if p["slide_mm"] else None,
             **{k: v for k, v in p["snapshot"]["approach"].items() if k != "photo_settle_ms"},
             "cone_head_positions": p["snapshot"]["cone_head_positions"],
             "settings_locked_during_run": True,
@@ -1551,7 +1634,7 @@ class MainWindow(QMainWindow):
             p["at_limit"] = True                  # max force reached: photo of this spot (if it moved), next part
             if self._contact is not None and p["last_depth"] is not None \
                     and abs(self._contact["depth_mm"] - p["last_depth"]) < 1e-4:
-                self._procedure_point_done(f"max force {p['stop_g']:g} g reached")
+                self._procedure_deepest_done(f"max force {p['stop_g']:g} g reached")
             else:
                 self._procedure_photo()
             return
@@ -1582,8 +1665,54 @@ class MainWindow(QMainWindow):
         elif stage == "step":
             p["done"] += 1
             self._procedure_photo()
+        elif stage == "slide":
+            self._procedure_photo()
+        elif stage == "slide_back":
+            self._procedure_next_slide()
         elif stage == "retract":
             self._procedure_finish(p.get("result", "Done."), p.get("result_level", "ok"), retract=False)
+
+    def _procedure_deepest_done(self, result):
+        """The deepest press of this part is done (all steps, or the max force): with 'Slide after
+        deepest touch' on, slide the pressed sensor +X, -X, +Y, -Y (photo after each, back to the
+        middle after each), then on to the next part."""
+        p = self._proc
+        d = p.get("slide_mm")
+        if not d or self._contact is None:
+            return self._procedure_point_done(result)
+        p["slide_result"] = result
+        p["slides"] = [(name, sx * d, sy * d) for name, sx, sy in self.SLIDES]
+        p["points"][-1]["slides"] = []
+        self._procedure_next_slide()
+
+    def _procedure_next_slide(self):
+        p = self._proc
+        if not p["slides"]:
+            p["slide"] = None
+            return self._procedure_point_done(p.pop("slide_result", "done"))
+        p["slide"] = p["slides"].pop(0)
+        name, dx, dy = p["slide"]
+        p["stage"] = "slide"
+        if self._start_slide(dx, dy, f"slide {name}"):
+            self.measure.set_status(f"{self._procedure_where()}: sliding the pressed sensor {abs(dx or dy):g} mm "
+                                    f"in {name}...", "busy")
+
+    def _procedure_slide_back(self):
+        p = self._proc
+        name, dx, dy = p["slide"]
+        p["stage"] = "slide_back"
+        if self._start_slide(-dx, -dy, f"slide back from {name}"):
+            self.measure.set_status(f"{self._procedure_where()}: back to the middle after the {name} slide...",
+                                    "busy")
+
+    def _start_slide(self, dx, dy, label):
+        """Relative X/Y move of the head with the sensor pressed in (IPC slide, answered goto_done)."""
+        self._measuring = label
+        self._arm_measure_timeout(self.MEASURE_ANSWER_MS)
+        if not self.server.slide(dx, dy, self.SLIDE_SPEED_MM_S * 60.0, label):
+            self._measure_done("The printer connection does not respond.", "error")
+            return False
+        return True
 
     def _procedure_photo(self):
         self._proc["stage"] = "photo"
@@ -1634,6 +1763,9 @@ class MainWindow(QMainWindow):
         if p is None or p["stage"] != "photo":
             return
         tag = self._photo_tag()
+        slide = p.get("slide")
+        if tag and slide is not None:           # a photo after a slide: the direction goes into the name
+            tag.update(slide=slide[0], slide_mm=abs(slide[1] or slide[2]))
         requested = acquisition.now()           # S07: the photo is asked for now (acquisition record)
         name = self.photo.take_tagged(p["folder"], tag, raw=p["raw_photos"]) if tag else None
         if name is None and tag and not self.camera_connected():
@@ -1663,11 +1795,14 @@ class MainWindow(QMainWindow):
             p["pending"]["force_stale"], p["pending"]["force_note"] = True, tag.get("force_note", "")
         if t.touch_id is not None:
             p["pending"]["touch_id"] = t.touch_id
+        if slide is not None:                   # the head stands beside the middle of the part
+            p["pending"].update(slide=slide[0], slide_mm=round(abs(slide[1] or slide[2]), 4),
+                                head_x=round(t.x + slide[1], 3), head_y=round(t.y + slide[2], 3))
         reported = self._last_touch_z
         p["acq"] = {"requested": requested, "move_ended": self._move_ended_at, "z_reported": reported,
                     # press_step commands its start Z (= the previous reported Z) - step_mm
                     "z_commanded": (p["prev_z"] - p["step_mm"]) if p["done"] > 0 and p.get("prev_z") is not None
-                    else None,
+                    and slide is None else None,
                     "contact_z": z0, "force_stale": tag.get("force_note") if tag.get("force_stale") else None}
         p["prev_z"] = reported
         token = self._timeout_token = self._timeout_token + 1
@@ -1787,10 +1922,13 @@ class MainWindow(QMainWindow):
         if not self._write_procedure_log(p, "running"):
             self._procedure_log_failed()
             return
-        if p["at_limit"]:
-            self._procedure_point_done(f"max force {p['stop_g']:g} g reached")
+        if p.get("slide") is not None:
+            p["points"][-1].setdefault("slides", []).append(p["slide"][0])
+            self._procedure_slide_back()
+        elif p["at_limit"]:
+            self._procedure_deepest_done(f"max force {p['stop_g']:g} g reached")
         elif p["done"] >= p["steps"]:
-            self._procedure_point_done(f"all {p['steps']} steps done")
+            self._procedure_deepest_done(f"all {p['steps']} steps done")
         else:
             p["stage"] = "step"
             if self._start_step(p["step_mm"], p["stop_g"]):
@@ -1877,6 +2015,7 @@ class MainWindow(QMainWindow):
                 "manifest": run_manifest.reference(),
                 "max_force_g": p["stop_g"], "step_mm": p["step_mm"],
                 "steps_per_part": p["steps"], "raw_photos": p["raw_photos"], "result": result,
+                "slide_after_deepest_mm": p.get("slide_mm"),
                 "photo_settle_ms": p.get("settle_ms"), "acquisition_schema": acquisition.SCHEMA_VERSION,
                 "approach": (p.get("snapshot") or {}).get("approach"),
                 "points": sorted(p["points"], key=lambda r: r["point"]),
@@ -2045,9 +2184,12 @@ class MainWindow(QMainWindow):
         elif self._seq is not None and level == "error" and (
                 (self._seq["stage"] == "print" and was == "park head")
                 or (self._seq["stage"] == "home" and was in ("park head", "home all"))
-                or (self._seq["stage"] == "pickup" and was == "home x/y")
-                or (self._seq["stage"] == "pickup" and was == "sensor pickup")):
+                or (self._seq["stage"] == "pickup" and was == "home x/y")):
             QTimer.singleShot(0, self, lambda: self._seq_fail(text))
+        elif q is not None and level == "error" and q["stage"] == "pickup" and was == "sensor pickup":
+            # the pickup failed (moved and no sensor seen, or refused again and again): a person
+            # puts it on / checks it, then the run goes on (the user, 2026-12-08: no stop)
+            QTimer.singleShot(0, self, lambda: self._seq_ask_sensor(text))
         self._pending_goto = self._pending_dock = self._after_park = None
         if level == "error":
             self._after_rehome = None
@@ -2103,6 +2245,12 @@ class MainWindow(QMainWindow):
                 self.measure.set_status(f"On the way to {self._measuring}...", "busy")
             else:
                 self._measure_done("The printer connection does not respond; try again.", "error")
+        elif (kind == "goto_done" and msg.get("label") == self._measuring
+              and str(self._measuring).startswith("slide")):
+            if msg.get("ok"):
+                self._measure_done(str(msg.get("message", "")) or "Slid.", "ok")
+            else:
+                self._measure_done(f"Slide failed: {msg.get('message', '')}", "error")
         elif kind == "goto_done" and msg.get("label") == self._measuring:
             if msg.get("ok"):
                 self._needs_home = False
@@ -2192,6 +2340,14 @@ class MainWindow(QMainWindow):
             except (KeyError, TypeError, ValueError):
                 pass
             return
+        if kind == "activity":
+            self.activity.set_printer_activity(msg.get("label", ""), msg.get("command", ""))
+            return
+        if kind in ("hello", "bye"):
+            self.activity.set_linked(kind == "hello")
+        if kind == "status" and not self._measuring and not self.autocal.active:
+            # nobody else shows it (e.g. waiting for a busy printer, telemetry back)
+            self.activity.report("Printer", msg.get("message", ""), "busy" if msg.get("ok") else "error")
         if kind == "bye":
             self._live_force.clear()
             self._force_samples.clear()

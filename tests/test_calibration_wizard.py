@@ -75,6 +75,7 @@ def win(qtbot, tmp_path, monkeypatch):
     qtbot.addWidget(w)
     w.server.close()
     w.server = FakeServer()
+    w.printer.slide_after.setChecked(False)     # the slide tests switch it on themselves
     return w
 
 

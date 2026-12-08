@@ -22,7 +22,8 @@ def test_probe_grid_matches_the_firmware():
     xs, ys = startgcode.probe_grid()
     assert len(xs) == len(ys) == 7
     assert xs[0] == pytest.approx(11.8) and xs[-1] == pytest.approx(188.2)
-    assert ys[0] == pytest.approx(51.7) and ys[-1] == pytest.approx(208.3)
+    # the front Y spacer is gone (travel from Y -19): the mesh starts at 15 - 220/18 = 2.78
+    assert ys[0] == pytest.approx(13.5) and ys[-1] == pytest.approx(206.5)
 
 
 def test_default_settings_probe_five_points_around_the_plate(start):
@@ -56,7 +57,7 @@ def test_ini_is_written_only_when_something_changes(start, tmp_path):
 def test_probe_point_out_of_reach_is_refused(tmp_path, monkeypatch):
     text = machine_settings.DEFAULT_PATH.read_text(encoding="utf-8")
     bad = tmp_path / "s.toml"
-    bad.write_text(text.replace("[100, 117]]", "[100, 230]]"), encoding="utf-8")
+    bad.write_text(text.replace("[100, 91]]", "[100, 230]]"), encoding="utf-8")
     with pytest.raises(machine_settings.SettingsError, match="bed probe point"):
         machine_settings.load(bad)
 
@@ -71,9 +72,18 @@ def test_purge_line_moves_where_the_nozzle_can_reach(start):
     assert xs == [80, 66, 56, 46, 36, 33, 30]              # Prusa's 249 -> 199, shifted
     assert all("Y-2.5" not in l for l in lines) and "G0 X80 Y47 Z15 F4800" in new
     assert "G29 P9 X39 Y47 W32 H4" in lines                # nozzle cleaning moved along
-    assert "G29 P1 X20 Y43 W70 H12 C ; probe near purge place" in lines
+    assert "G29 P1 X20 Y39.0 W70 H20.0 C ; probe near purge place" in lines
     tx, ty = machine_settings.load().printer.travel
     assert all(tx[0] <= x <= tx[1] for x in xs) and ty[0] <= 47 <= ty[1]
+
+
+def test_purge_at_prusas_front_strip_right_of_the_holder(start):
+    """Since the front spacers are gone: Prusa's own purge Y (-2.5), only X moved left (199 -> 149)."""
+    new, notes = startgcode.adapt(start, (), True, (199.0, -2.5))
+    assert notes == ["purge line X199 -> X149 at Y-2.5"]
+    lines = new.split("\\n")
+    assert "G0 X199 Y-2.5 Z15 F4800" in new and "G29 P9 X158 Y-2.5 W32 H4" in lines
+    assert "G29 P1 X139 Y2.8 W70 H20.0 C ; probe near purge place" in lines
 
 
 def test_default_settings_move_the_purge(start):
@@ -84,10 +94,10 @@ def test_default_settings_move_the_purge(start):
 
 
 @pytest.mark.parametrize("change, match", [
-    ("purge_y = 47.0", "purge_y = 54.0"),          # too close to the usable area
-    ("purge_y = 47.0", "purge_y = -25.0"),         # outside the nozzle's reach (Y -19)
-    ("purge_start_x = 80.0", "purge_start_x = 230.0"),
-    ("purge_start_x = 80.0", "purge_start_x = 40.0"),   # line would start left of X -2
+    ("purge_y = -2.5", "purge_y = 1.0"),           # too close to the usable area
+    ("purge_y = -2.5", "purge_y = -25.0"),         # outside the nozzle's reach (Y -19)
+    ("purge_start_x = 199.0", "purge_start_x = 230.0"),
+    ("purge_start_x = 199.0", "purge_start_x = 40.0"),   # line would start left of X -2
 ])
 def test_purge_out_of_reach_is_refused(tmp_path, change, match):
     text = machine_settings.DEFAULT_PATH.read_text(encoding="utf-8")

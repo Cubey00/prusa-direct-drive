@@ -16,6 +16,8 @@ Message contract (dicts, all with "v": 1):
                                                                   photo labels); t = time.monotonic() when
                                                                   its newest sample arrived in the calibrator,
                                                                   n = samples averaged
+    {"v": 1, "type": "activity", "label": str, "command": str}  what the serial link is doing now
+                                                                  ("" = idle); sent at every start / end
     {"v": 1, "type": "bye"}                                     calibrator closing
   path programmer -> calibrator
     {"v": 1, "type": "goto", "x": float, "y": float, "z": float, "label": str, "home_xy": bool,
@@ -45,6 +47,9 @@ Message contract (dicts, all with "v": 1):
     {"v": 1, "type": "step", "mm": float, "stop_g": float, ["min_z": float]}
         bed mm further up (press deeper), M410 at stop_g (touch.press_step). Answered with
         "touch_done" (status ok / limit / overload / aborted / error).
+    {"v": 1, "type": "slide", "dx": float, "dy": float, "feed": float, "label": str}
+        Measure: move the head sideways (relative X/Y, mm; feed mm/min) with the sensor pressed in,
+        Z unchanged. Answered with "goto_done" (label).
     {"v": 1, "type": "halt"}                                    stop a creep / move now (M410)
         answer with a "position" message for that point (the head's current position)
 Unknown types are ignored by the receiver, so either side can add messages.
@@ -110,6 +115,11 @@ def step_msg(mm, stop_g, *, min_z=None):
     if min_z is not None:
         msg["min_z"] = float(min_z)
     return msg
+
+
+def slide_msg(dx, dy, feed, label):
+    return {"v": VERSION, "type": "slide", "dx": float(dx), "dy": float(dy), "feed": float(feed),
+            "label": str(label)}
 
 
 def halt_msg():
@@ -212,6 +222,9 @@ class CalibratorServer:
 
     def step(self, mm, stop_g, *, min_z=None):
         return self.send(step_msg(mm, stop_g, min_z=min_z))
+
+    def slide(self, dx, dy, feed, label):
+        return self.send(slide_msg(dx, dy, feed, label))
 
     def halt(self):
         return self.send(halt_msg())
@@ -327,6 +340,10 @@ class CalibratorClient:
         if n is not None:
             msg["n"] = int(n)
         return self._send(msg)
+
+    def send_activity(self, label, command=""):
+        return self._send({"v": VERSION, "type": "activity", "label": str(label or ""),
+                           "command": str(command or "")})
 
     def send_status(self, ok, message=""):
         return self._send({"v": VERSION, "type": "status", "ok": bool(ok), "message": str(message)})

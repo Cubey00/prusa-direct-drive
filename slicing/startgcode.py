@@ -12,8 +12,8 @@ and the start G-code's own `G29 P3.2` / `G29 P3.13` fill in the rest of the mesh
 The result is written as an extra .ini that PrusaSlicer loads after the profile.
 
 Purge: Prusa draws the purge line at the very front right (X 249 -> 199, Y -2.5, the nozzle
-cleaning G29 P9 at X 208 and a probe box at Y 0..20). The spacer blocks stop the nozzle at
-X 201 / Y 42, so all of that ends up squeezed against the limits and the parts start with an empty
+cleaning G29 P9 at X 208 and a probe box at Y 0..20). The X spacer block stops the nozzle at
+X 201, so all of that ends up squeezed against the limit and the parts start with an empty
 nozzle. Every X of the purge part is shifted so the line starts at [printing] purge_start_x, its
 Y becomes purge_y, and the purge place's probe box moves along (machine_settings checks the spot).
 """
@@ -23,8 +23,11 @@ from pathlib import Path
 # Probe grid of the team firmware (Cubey00/prusa-direct-drive-firmware,
 # include/marlin/Configuration_COREONE.h / _adv.h, ubl_G29.cpp probe_major_points):
 # a 21 x 21 mesh from MESH_MIN to MESH_MAX; G29 P1 probes only every 3rd point, skipping the border.
-MESH_MIN = (2.0, 43.0)        # MESH_MIN_X, MESH_MIN_Y (Y: travel starts at 42 because of the spacer)
-MESH_MAX = (198.0, 217.0)     # MESH_MAX_X (travel ends at X 201), MESH_MAX_Y
+# MESH_MIN_Y = max(15 - Y_BED_SIZE / 18, Y_MIN_POS + 1): 43 with the front Y spacer (travel from Y 42),
+# 15 - 220 / 18 = 2.78 since it is gone (Y_STOP_SPACER 0, travel from Y -19, as the printer runs it;
+# NOTE: the firmware's GitHub master still has Y_STOP_SPACER 61).
+MESH_MIN = (2.0, 15.0 - 220.0 / 18)   # MESH_MIN_X, MESH_MIN_Y
+MESH_MAX = (198.0, 220.0 - (15.0 - 220.0 / 18))   # MESH_MAX_X (travel ends at X 201), MESH_MAX_Y
 GRID_POINTS = 21
 GRID_BORDER = 1
 GRID_MAJOR_STEP = 3
@@ -92,9 +95,12 @@ def move_purge(lines, start_x, y, mesh_min_y=MESH_MIN[1]):
     if NOZZLE_CLEAN in lines:
         lines[lines.index(NOZZLE_CLEAN)] = _shift_x(NOZZLE_CLEAN, dx, y)
     if PURGE_PROBE in lines:
+        # a 20 mm deep box at the purge line, from the front of the mesh at the earliest (Prusa's: Y 0..20)
         x0 = start_x - PURGE_LENGTH - 10
-        lines[lines.index(PURGE_PROBE)] = (f"G29 P1 X{x0:g} Y{mesh_min_y:g} W{PURGE_LENGTH + 20:g} "
-                                           f"H{y + 8 - mesh_min_y:g} C ; probe near purge place")
+        y0 = max(mesh_min_y, y - 8)
+        h = max(y + 8, y0 + 20) - y0
+        lines[lines.index(PURGE_PROBE)] = (f"G29 P1 X{x0:g} Y{y0:.1f} W{PURGE_LENGTH + 20:g} "
+                                           f"H{h:.1f} C ; probe near purge place")
     return f"purge line X{start_x:g} -> X{start_x - PURGE_LENGTH:g} at Y{y:g}"
 
 

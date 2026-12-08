@@ -19,7 +19,7 @@ def test_default_file_loads_with_the_known_values():
     assert s.printer.bed_size == (250.0, 220.0)
     assert (s.prusalink.host, s.prusalink.user) == ("192.168.50.2", "maker")
     assert s.printing.filament == "Generic PETG @COREONE HF0.4"
-    assert s.work_area.usable == ((0.0, 200.0), (56.0, 179.0))
+    assert s.work_area.usable == ((0.0, 200.0), (3.0, 179.0))
     assert s.printer.travel == ((-2.0, 201.0), (-19.0, 221.0))
     assert len(s.sensor.offset) == 3            # the value itself is this laptop's last calibration
     assert s.work_area.probe_points == ((189.0, -9.0), (194.0, -17.0))

@@ -92,8 +92,9 @@ $$S=\frac{\max_{M=1} d - m}{\hat\sigma}$$
 
 where the maximum is taken only inside the window mask $M$ of step 5.
 
-If $S < 10$ a second measure decides (below); if that is low too, there is **no imprint** and the
-calibration stops with an error. Pure noise reaches about 5; real imprints on the printer scored
+If $S < 10$ a second measure decides (below); if that is low too, there is **no imprint**: the bed
+first creeps up to 1.5 mm further (`DEEPER_MM`), presses and photographs once more; still nothing,
+and the cone is skipped. Pure noise reaches about 5; real imprints on the printer scored
 about 50 to 170.
 
 **Second measure: the fine rings.** On 2026-12-07 the whole gel got brighter during the touch on

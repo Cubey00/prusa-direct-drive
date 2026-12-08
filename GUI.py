@@ -302,6 +302,9 @@ class App:
         if kind == "jog":
             self.link_jog(msg)
             return
+        if kind == "slide":
+            self.link_slide(msg)
+            return
         if kind == "home":
             self.link_home(msg)
             return
@@ -636,6 +639,46 @@ class App:
                 self.root.after(0, self.update_position_labels)
             finally:
                 gantry_lock.release()      # held since _wait_for_printer
+        threading.Thread(target=work, daemon=True).start()
+
+    SLIDE_MAX_MM = 5.0
+
+    def link_slide(self, msg):
+        """Measure: slide the head sideways (relative X/Y) with the sensor pressed in; Z stays.
+        The force guard watches as always (a trip drops the bed and is reported as a status)."""
+        from gantry_controls import move_relative
+        label = str(msg.get("label", "slide"))
+        try:
+            dx, dy, feed = float(msg["dx"]), float(msg["dy"]), float(msg["feed"])
+        except (KeyError, TypeError, ValueError):
+            self.link.send_goto_done(label, False, "Slide refused: invalid message.")
+            return
+        if max(abs(dx), abs(dy)) > self.SLIDE_MAX_MM or not 30 <= feed <= 600:
+            self.link.send_goto_done(label, False, f"Slide refused: at most {self.SLIDE_MAX_MM:g} mm, "
+                                                   "speed 0.5-10 mm/s.")
+            return
+        if not self._tared or telemetry_problem(self.gauge) is not None:
+            self.link.send_goto_done(label, False, "Slide refused: no fresh load cell data.")
+            return
+        self.motion.halt()
+
+        def work():
+            if not self._wait_for_printer("slide the sensor sideways"):
+                return self._refuse_busy(label, "Cannot slide")
+            try:
+                x, y, _z = read_position()
+                (x0, x1), (y0, y1) = SETTINGS.printer.travel
+                if not (x0 <= x + dx <= x1 and y0 <= y + dy <= y1):
+                    self.link.send_goto_done(label, False, f"Slide refused: X{x + dx:.2f} Y{y + dy:.2f} is "
+                                                           "outside the travel limits.")
+                    return
+                move_relative(dx, dy, 0.0, XYfeed=feed, label=f"sliding the sensor sideways ({label})")
+                self.link.send_goto_done(label, True, f"Slid {dx:+.2f} / {dy:+.2f} mm (X / Y).")
+            except Exception as e:      # noqa: BLE001
+                self.link.send_goto_done(label, False, f"Slide failed: {e}")
+            finally:
+                gantry_lock.release()      # held since _wait_for_printer
+                self.root.after(0, self.update_position_labels)
         threading.Thread(target=work, daemon=True).start()
 
     def link_jog(self, msg):
@@ -1184,6 +1227,8 @@ if __name__ == "__main__":
     app = App(root, link, hidden=args.hidden)
     if link is not None:
         link.on_message = lambda msg: root.after(0, app.on_link_message, msg)
+        import gantry_controls      # what the serial link is doing, for the path programmer's Activity box
+        gantry_controls.activity_listeners.append(lambda label, cmd: link.send_activity(label, cmd))
         if args.hidden:
             # without a window nobody can close it: when the path programmer is gone (closed or
             # crashed), close too, or it keeps the printer's USB port and the force data to itself

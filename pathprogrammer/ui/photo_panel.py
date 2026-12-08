@@ -32,13 +32,15 @@ def force_known(tag):
 
 
 def tagged_name(tag, when=None):
-    """photo_<object>_d0.300mm_F123.4g_<time>.tif (F-unknown when the force is not known)"""
+    """photo_<object>_d0.300mm[_slide+X1.00mm]_F123.4g_<time>.tif (F-unknown when the force is not known)"""
     obj = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(tag.get("object") or "object")).strip("-") or "object"
     touch = tag.get("touch_id")
     if touch:
         obj = re.sub(r"[^A-Za-z0-9_.-]+", "-", str(touch)).strip("-")
     force = f"{tag['force_g']:.1f}g" if force_known(tag) else "-unknown"
-    return (f"photo_{obj}_d{tag['depth_mm']:.3f}mm_F{force}_"
+    # after a slide (measuring procedure): which way, e.g. _slide+X1.00mm
+    slide = f"_slide{tag['slide']}{tag.get('slide_mm', 0):.2f}mm" if tag.get("slide") else ""
+    return (f"photo_{obj}_d{tag['depth_mm']:.3f}mm{slide}_F{force}_"
             + photo_name(when).removeprefix("photo_"))
 EXPOSURE_MS_RANGE = machine_settings.CAMERA_EXPOSURE_MS
 SUGGEST_SETTLE_FRAMES = 3   # frames ignored after the light / exposure / gain changed

@@ -9,8 +9,8 @@ from urllib.parse import urlsplit
 
 from PySide6.QtCore import QSettings, Qt, QTimer, Signal
 from PySide6.QtNetwork import QNetworkInterface
-from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QFormLayout, QGridLayout, QGroupBox,
-                               QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QVBoxLayout)
+from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBox, QDoubleSpinBox, QFormLayout,
+                               QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QVBoxLayout)
 
 from machine_settings import SETTINGS
 from prusalink import PrusaLink, PrusaLinkConnectionError, PrusaLinkError, fmt_duration, safe_name
@@ -138,6 +138,15 @@ class PrinterDialog(QDialog):
         self.accept()
 
 
+class EchoLabel(QLabel):
+    """A label that also says (textSet) what it was given: the Printer activity box shows it."""
+    textSet = Signal(str)
+
+    def setText(self, text):
+        super().setText(text)
+        self.textSet.emit(text)
+
+
 class PrinterBox(QGroupBox):
     statusReady = Signal(object)    # PrintStatus, from a background thread
     pollFailed = Signal(str)
@@ -191,7 +200,27 @@ class PrinterBox(QGroupBox):
                                             "after the sensor pickup (bed down, head right of the holder "
                                             "first), because the pickup can shift the head a little. Off: "
                                             "go straight on to the calibration.")
-        self.state_label = QLabel("")
+        # the measuring procedure (also 'Do whole measuring procedure'): after the deepest press of a
+        # part, slide the pressed sensor sideways in +X, -X, +Y, -Y (back to the middle after each)
+        self.slide_after = QCheckBox("Slide after deepest touch")
+        self.slide_after.setChecked(self.settings.value("measure/slide_on", True, type=bool))
+        self.slide_mm = QDoubleSpinBox()
+        self.slide_mm.setRange(0.1, 5.0)
+        self.slide_mm.setDecimals(2)
+        self.slide_mm.setSingleStep(0.1)
+        self.slide_mm.setSuffix(" mm")
+        try:
+            self.slide_mm.setValue(float(self.settings.value("measure/slide_mm", 1.0)))
+        except (TypeError, ValueError):
+            self.slide_mm.setValue(1.0)
+        tip = ("Measuring procedure (Print and measure, Home and measure, Do whole measuring procedure): "
+               "after the deepest press of every part, slide the pressed sensor this far in +X, -X, +Y "
+               "and -Y, a photo after each slide (the direction is in the file name), back to the middle "
+               "after each. Z stays where it is.")
+        self.slide_after.setToolTip(tip)
+        self.slide_mm.setToolTip(tip)
+        self.slide_mm.setEnabled(self.slide_after.isChecked())
+        self.state_label = EchoLabel("")
         self.state_label.setWordWrap(True)
         self.link_dot = QLabel("")
         self.link_dot.setStyleSheet("font-weight: normal;")
@@ -217,6 +246,11 @@ class PrinterBox(QGroupBox):
         g.addWidget(self.keep_bed, 7, 0)
         g.addWidget(self.notify_btn, 7, 1)
         g.addWidget(self.rehome_after_pickup, 8, 0, 1, 2)
+        slide_row = QHBoxLayout()
+        slide_row.addWidget(self.slide_after)
+        slide_row.addWidget(self.slide_mm)
+        slide_row.addStretch()
+        g.addLayout(slide_row, 9, 0, 1, 2)
 
         self.settings_btn.clicked.connect(self.open_settings)
         self.notify_btn.clicked.connect(self.open_notifications)
@@ -226,6 +260,9 @@ class PrinterBox(QGroupBox):
         self.keep_bed.toggled.connect(self._set_keep_bed)
         self.rehome_after_pickup.toggled.connect(
             lambda on: self.settings.setValue("printer/rehome_after_pickup", on))
+        self.slide_after.toggled.connect(lambda on: (self.settings.setValue("measure/slide_on", on),
+                                                     self.slide_mm.setEnabled(on and self.slide_after.isEnabled())))
+        self.slide_mm.valueChanged.connect(lambda v: self.settings.setValue("measure/slide_mm", v))
         self.statusReady.connect(self._on_status)
         self.pollFailed.connect(self._on_poll_failed)
         self.actionDone.connect(self._on_action_done)
@@ -554,6 +591,14 @@ class PrinterBox(QGroupBox):
         self.refresh()
         QMessageBox.warning(self, "Printer", message)
         self.poll()
+
+    def slide_setting(self):
+        """Slide distance (mm) for the measuring procedure, or None when switched off."""
+        return float(self.slide_mm.value()) if self.slide_after.isChecked() else None
+
+    def set_slide_locked(self, locked):
+        self.slide_after.setEnabled(not locked)
+        self.slide_mm.setEnabled(not locked and self.slide_after.isChecked())
 
     def open_notifications(self):
         from .notify_dialog import NotifyDialog

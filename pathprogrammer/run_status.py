@@ -29,7 +29,7 @@ STOP_TEXT = "Stopped with STOP"          # the result text of MainWindow.stop()
 CSV_NAME = "measurements.csv"
 # the first five columns are the ones 'Take photo' writes (photo_panel.LOG_HEADER); the rest are added
 CSV_HEADER = ["file", "time", "object", "indentation_mm", "force_g",
-              "point", "step", "valid", "invalid_reason", "label_valid", "label_invalid_reason"]
+              "point", "step", "valid", "invalid_reason", "label_valid", "label_invalid_reason", "slide"]
 
 
 def finite(value):
@@ -110,7 +110,7 @@ def csv_rows(photos):
         rows.append([p.get("file", ""), p.get("time", ""), p.get("object") or "",
                      _num(p.get("indentation_mm"), "{:.3f}"), _num(p.get("force_g"), "{:.1f}") if ok else "",
                      p.get("point", ""), p.get("step", ""), "1" if valid else "0", p.get("invalid_reason") or "",
-                     "1" if ok else "0", why or ""])
+                     "1" if ok else "0", why or "", p.get("slide") or ""])
     return rows
 
 

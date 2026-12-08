@@ -168,11 +168,12 @@ def test_build_plates_positions_roundtrip(tmp_path):
 def test_many_parts_fill_several_plates(tmp_path):
     src = tmp_path / "set"
     src.mkdir()
-    for i in range(60):
-        trimesh.creation.box((3, 3, 2)).export(src / f"{i:03d}.3mf")
     grid = make_grid()
+    n = grid.capacity + 20
+    for i in range(n):
+        trimesh.creation.box((3, 3, 2)).export(src / f"{i:03d}.3mf")
     manifests, _ = build_plates(src, tmp_path / "out", grid)
-    assert [len(m["parts"]) for m in manifests] == [grid.capacity, 60 - grid.capacity]
+    assert [len(m["parts"]) for m in manifests] == [grid.capacity, 20]
 
 
 def test_profile_missing_and_old_slicer(tmp_path):

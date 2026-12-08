@@ -335,6 +335,51 @@ def test_a_retouch_without_imprint_keeps_the_earlier_estimate(sim, qtbot, monkey
     assert machine_settings.load().calibration.cone_position("F1")[:2] == pytest.approx(truth["F1"], abs=0.1)
 
 
+def test_a_touch_without_imprint_searches_further_down_first(sim, qtbot):
+    """2026-12-08: a false contact 3 mm above cone 2's tip (filament on the nozzle, Z zero off), the
+    press felt nothing and the cone was skipped. Now the bed creeps up to DEEPER_MM further first."""
+    w, truth, fids = sim
+    truth["F1"] = (fids["F1"]["x"] + 0.42, fids["F1"]["y"] + 40 - 0.31)
+    truth["F2"] = (fids["F2"]["x"] + 0.35, fids["F2"]["y"] + 40 - 0.12)
+    grab = w.photo.grab
+    afters = {"n": 0}
+
+    def false_contact(tag):
+        if tag[1] == "after":
+            afters["n"] += 1
+            if afters["n"] == 1:                             # the first touch hit something else
+                QTimer.singleShot(0, lambda: w.photo.frameGrabbed.emit(tag, frame(np.random.default_rng(9))))
+                return True
+        return grab(tag)
+    w.photo.grab = false_contact
+    run(w, qtbot)
+    assert "successful" in w.left.auto_status.text(), w.left.auto_status.text()
+    deeper = (0.0, auto_mod.DEEPER_MM, auto_mod.SLOW_SPEED, auto_mod.SLOW_SPEED)
+    assert w.server.creeps.count(deeper) == 1
+    log = json.loads((w.autocal.folder / "autocal.json").read_text())
+    assert len(log["deeper_searches"]) == 1 and log["deeper_searches"][0]["cone"] == "F1"
+    assert not log.get("skipped")
+    assert machine_settings.load().calibration.cone_position("F1")[:2] == pytest.approx(truth["F1"], abs=0.1)
+
+
+def test_nothing_further_down_either_skips_the_cone(sim, qtbot):
+    w, truth, fids = sim
+    w.photo.grab = lambda tag: (QTimer.singleShot(0, lambda: w.photo.frameGrabbed.emit(
+        tag, frame(np.random.default_rng(9)))), True)[1]
+    creep = w.server.creep
+
+    def nothing_deeper(fast_mm, max_mm, fast_speed=None, speed=None):
+        if fast_mm == 0.0 and max_mm == auto_mod.DEEPER_MM:
+            w.server.creeps.append((fast_mm, max_mm, fast_speed, speed))
+            QTimer.singleShot(0, lambda: msg(w, "touch_done", ok=False, status="no_contact", message="No contact."))
+            return True
+        return creep(fast_mm, max_mm, fast_speed, speed)
+    w.server.creep = nothing_deeper
+    run(w, qtbot)
+    text = w.left.auto_status.text()
+    assert "successful" not in text and "further down" in text, text
+
+
 def test_a_lost_camera_is_waited_for_not_a_reason_to_stop(sim, qtbot, monkeypatch):
     """2026-12-08: the camera dropped out and the whole run stopped. Now it waits and notifies."""
     w, truth, fids = sim

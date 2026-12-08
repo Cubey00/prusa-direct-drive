@@ -137,12 +137,26 @@ class activity:
     def __enter__(self):
         _activities.append((self.label, time.monotonic()))
         serial_log("+", self.label)
+        _tell_listeners()
         return self
 
     def __exit__(self, *exc):
         if _activities:
             _activities.pop()
         serial_log("-", self.label)
+        _tell_listeners()
+
+
+activity_listeners = []   # f(label, command): what the link does now ("" = idle), e.g. the IPC activity
+
+
+def _tell_listeners():
+    label = _activities[-1][0] if _activities else ""
+    for f in list(activity_listeners):
+        try:
+            f(label, _last_cmd[0] or "")
+        except Exception:      # noqa: BLE001 - a listener never breaks a move
+            pass
 
 
 def busy_text():
@@ -518,9 +532,9 @@ def home_xy(*, cancel=None, sensor_ok=False):
         _homing.clear()
 
 
-def move_relative(dx=0.0, dy=0.0, dz=0.0, XYfeed=XYFEEDRATE, Zfeed=ZFEEDRATE):
+def move_relative(dx=0.0, dy=0.0, dz=0.0, XYfeed=XYFEEDRATE, Zfeed=ZFEEDRATE, label="a jog move"):
     """Relative move; XY and Z are separate so Z can have a lower speed cap."""
-    with _lock, activity("a jog move"):
+    with _lock, activity(label):
         if _stop.is_set():
             raise PrinterError("Motion stopped")
         _send("G91")

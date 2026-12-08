@@ -7,7 +7,8 @@ Per cone (driven through the calibrator over IPC, photos from the Photo control 
   3. Bed up quite fast until the load cell feels the tip (creep with high speeds: Z accuracy matters
      little here), then PRESS_MM deeper so the tip leaves a clear imprint in the gel.
   4. Photo AFTER. The difference shows the imprint; its centre against the image centre gives the
-     head correction (autocal.contact_centre / correction_mm).
+     head correction (autocal.contact_centre / correction_mm). No imprint: once per touch the bed
+     creeps up to DEEPER_MM further (the contact may have been something else), presses, photographs.
   5. Lift to RETOUCH_HOVER_MM, move by the correction, touch again, until the cone is in the centre
      within TOL_MM (at most MAX_TOUCHES touches). A centre the head can't reach (the spacer blocks)
      is computed from the last photo instead. Not perfect is fine: when the touches run out, or a
@@ -37,6 +38,8 @@ FAST_SPEED = 3.0          # mm/s over the known-free part
 SLOW_SPEED = 0.5          # mm/s near the tip: quick, Z accuracy is not important here
 PRESS_MM = 0.3            # deeper after the contact, for a clear imprint
 PRESS_G = 150.0           # ...but stop at this force
+DEEPER_MM = 1.5           # a touch without an imprint: search this much further down once (2026-12-08
+                          # a false contact 3 mm above cone 2's tip, then the press felt no cone)
 # The saved position is the head position PLUS the correction the last photo gives, so the head
 # need not stand exactly on the centre: the result's error is about the scale's error times the
 # remaining correction (~10 % of 0.5 mm = 0.05 mm).
@@ -211,6 +214,7 @@ class AutoCalibration(QObject):
         m = self.main
         self.hover_z = self.contact_z + hover
         self.phase = "goto"
+        self.deeper = False               # the search further down after a touch without an imprint
         z = max(self.travel_z, self.hover_z) if travel else self.hover_z
         if not m.server.goto(xy[0], xy[1], z, LABEL + self.cone, home_xy=self.first_goto, z_final=self.hover_z):
             return self._end(False, "Automatic calibration stopped: the printer connection does not respond.",
@@ -239,6 +243,9 @@ class AutoCalibration(QObject):
             return self._photo("before")
         if kind == "touch_done" and self.phase == "touch":
             if not msg.get("ok"):
+                if msg.get("status") == "no_contact" and self.deeper:
+                    return self._no_imprint(f"no imprint, and nothing within {DEEPER_MM:g} mm further down "
+                                            f"at X{self.at[0]:.2f} Y{self.at[1]:.2f}")
                 if msg.get("status") == "no_contact":
                     return self._skip_cone(f"no cone under the sensor at X{self.at[0]:.2f} Y{self.at[1]:.2f} "
                                            "(did it come loose from the plate, or is the calibration far off?)")
@@ -315,6 +322,31 @@ class AutoCalibration(QObject):
             return self._say(f"Automatic calibration, cone {self.cone[1]}: touching...", "busy")
         self._analyse(frame)
 
+    def _search_deeper(self, why):
+        """No imprint: perhaps the contact was not the cone (a false contact, the Z zero a bit off).
+        Creep slowly from here up to DEEPER_MM further; contact -> press and photograph again
+        (the BEFORE photo stays), no contact -> the cone is skipped as before."""
+        self.deeper = True
+        self.log.setdefault("deeper_searches", []).append(
+            {"cone": self.cone, "head_x": self.at[0], "head_y": self.at[1], "from_z": self.contact_z,
+             "why": why})
+        self.phase = "touch"
+        if not self.main.server.creep(0.0, DEEPER_MM, SLOW_SPEED, SLOW_SPEED):
+            return self._end(False, "Automatic calibration stopped: the printer connection does not respond.",
+                             "error")
+        self._arm()
+        self._say(f"Automatic calibration, cone {self.cone[1]}: no imprint ({why}); "
+                  f"searching up to {DEEPER_MM:g} mm further down...", "busy")
+
+    def _no_imprint(self, why):
+        if self.scale is None and self.best is not None and self.best[0] < ACCEPT_MM:
+            # a retouch left no clear imprint (the gel is getting tired): an earlier touch of this
+            # cone already says where it is, good enough
+            self.log["touches"].append({"cone": self.cone, "head_x": self.at[0], "head_y": self.at[1],
+                                        "error": why})
+            return self._cone_done(self.best[1], self.best[2], reached=True, approx=self.best[0])
+        return self._skip_cone(why)
+
     # ---------------- the imprint ----------------
     def _analyse(self, after):
         k = len(self.log["touches"]) + 1
@@ -322,13 +354,9 @@ class AutoCalibration(QObject):
             c = autocal.contact_centre(self.before, after, disc=self.disc, polarity=self.polarity)
         except autocal.AutoCalError as e:
             self._save_images(k, after, None)
-            if self.scale is None and self.best is not None and self.best[0] < ACCEPT_MM:
-                # a retouch left no clear imprint (the gel is getting tired): an earlier touch of this
-                # cone already says where it is, good enough
-                self.log["touches"].append({"cone": self.cone, "head_x": self.at[0], "head_y": self.at[1],
-                                            "error": str(e)})
-                return self._cone_done(self.best[1], self.best[2], reached=True, approx=self.best[0])
-            return self._skip_cone(str(e))
+            if not self.deeper:
+                return self._search_deeper(str(e))
+            return self._no_imprint(str(e))
         if self.polarity is None:
             self.polarity = c.polarity            # learned on a clean gel: the first touch
             self.log["imprint_polarity"] = c.polarity

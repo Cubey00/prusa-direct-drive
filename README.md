@@ -116,9 +116,19 @@ On the first tab:
   status), **Calibration** (the blue **Calibrate** button; the rest under **More calibration
   options**).
 - **Centre**: **Photo control** (live camera image, **Take photo**, exposure, gain, LED ring), a small model
-  preview, and the folded **Model control** (rotate the model, add touch points by clicking).
+  preview with the folded **Model control** (rotate the model, add touch points by clicking); click
+  the **Model** header to fold the preview and its controls away together.
 - **Right column** (scrolls): the folded points list, **Measure** (the measuring buttons and
-  settings), the live force graph, and the run controls with the red **STOP**.
+  settings; click its header to fold it away), **Printer activity**, the live force graph, and the
+  run controls with the red **STOP**.
+
+**Printer activity** is the one place that tells what is going on. *Printer now* says what the USB
+link is busy with at this moment (e.g. *homing X and Y for 12 s - last command: G28 X Y*, *touching
+the object (slow approach)*, *sliding the sensor sideways*, or *idle*), live, as reported by the
+calibrator. *Print job* is the PrusaLink state (printing, finished, not reachable...). Below that
+the newest message of Measure, the procedures, Print/Home and measure and the calibration, and a log
+of every message with its time, so you can read back what happened. The old status lines under
+Measure, Calibrate and in the Printer box are gone; their messages all land here.
 
 ---
 
@@ -134,13 +144,16 @@ On the first tab:
    `plates/<folder name>/`, one file to `plates/<file name>/`, several files to
    `plates/<their folder>_selection/` (a new selection from that folder replaces the previous one).
 3. The program checks every part and lays them out on plates:
-   - a fixed raster of **8 × 5 = 40 cells** of 20 mm per plate, filled row by row from the front left;
+   - a fixed raster of **8 × 8 = 64 cells** of 20 mm per plate, filled row by row from the front left
+     (the usable area is bed X 0–200, Y 3–179: the whole front of the bed since the front spacers
+     are gone; the back is limited by how far back the sensor reaches, the right by the X spacer
+     block);
    - three **cones F1 (front left), F2 (front right), F3 (back left)** on every plate, used to find
      the plate again;
    - parts are **rejected** when the footprint is over 15 × 15 mm, the height over 50 mm, or they
      need support (overhangs steeper than 45°). The reasons are shown and kept in `summary.json`.
    - parts are taken in **file-name order**: number them (`001_…`, `002_…`) to control the order.
-4. It slices every plate right away into `plates/<dataset folder name>/`. 100 parts → 3 plates.
+4. It slices every plate right away into `plates/<dataset folder name>/`. 100 parts → 2 plates.
 5. Select a plate in the list: it opens as the model. **Show in 3D** opens its G-code in the viewer.
 
 **After a software update that changes printing, import again**: settings like the purge line and
@@ -148,8 +161,10 @@ speeds are baked into the G-code when slicing; old plates keep the old behaviour
 
 What the slicing adds on top of Prusa's profile (because of the spacer blocks and the small parts):
 
-- the **purge line** is moved to where the nozzle can reach (X 80 → 30 at Y 47; Prusa's own spot at
-  the far front right is behind the spacer blocks, so the nozzle would start empty);
+- the **purge line** is moved to where the nozzle can reach: Prusa's own strip in front of the
+  print area (Y -2.5), but X 199 → 149 instead of 249 → 199 (behind the X spacer block, the nozzle
+  would start empty); right of the sensor holder. Plates sliced before 2026-12-08 still purge at
+  X 80 → 30, Y 47 and use the old, smaller area (Y from 56): import them again;
 - slower printing for small parts (walls 40/60 mm/s, small perimeters 30, infill 100, max
   100 mm/s, gentle accelerations), **1 skirt loop** to prime the nozzle and a **2 mm brim**;
 - quicker start: only 5 bed probe points, and no wait for the bed frame to warm up.
@@ -236,7 +251,9 @@ head drives:
    head first drives right of the holder (`[dock] park` X, along the door), then the printer
    homes Y (towards the door) and X. Z is not homed. For **Print and measure** and **Home and
    measure** this step can be switched off with **Home X/Y after the sensor pickup** in the
-   Printer box (remembered per laptop): they then go straight on to the calibration;
+   Printer box (remembered per laptop): they then go straight on to the calibration. Next to it,
+   **Slide after deepest touch** (with its distance, default 1 mm) switches the slides of the
+   measuring procedure on or off (see 5.4);
 6. on to the first printed part (when a plate is open).
 
 **Home X/Y** in the Calibration box does step 5 on its own, with or without the sensor on (it asks
@@ -266,8 +283,14 @@ resolve it, look at the printer and tell the app where the sensor is, in one of 
 - **HOME AXES** in the calibrator window: asks to confirm it is in its holder before homing.
 
 If the answer cannot be saved (e.g. the program folder is read-only), the app says so and the state
-stays unknown. **Print and measure** never asks in the middle of a run: if the state is not "in its
+stays unknown. **Print and measure** does not ask before the pickup: if the state is not "in its
 holder" when the print is done, it stops before the pickup and sends the notification.
+
+When the pickup itself fails in **Print and measure** or **Home and measure** (refused before moving
+three times, or the load cell saw no sensor after it), the run does **not** stop: you get a phone
+notification *Sensor pickup failed* and a question in the app. Put the sensor on the head by hand
+(or check that it is on) and click **The sensor is on the head: go on**: the app records it and goes
+on (X/Y homed again, calibration, measuring). **Stop** ends the run.
 
 #### Print and measure (everything in one go)
 
@@ -376,6 +399,11 @@ from them (it is saved empty, and the result names the skipped cone and why). A 
 tries the cone it left out. Only with fewer than two cones found does it stop. A Tactile MNIST plate
 still needs all three measured cones. Printer or camera trouble still stops the calibration.
 
+A touch that leaves **no imprint** is not given up at once: the bed first creeps slowly up to
+1.5 mm further from where it stopped (the first contact may have been something else, e.g. filament
+on the nozzle or a slightly wrong Z zero), presses and takes another photo. Only when that finds
+nothing either does the cone count as not found. `autocal.json` lists these as `deeper_searches`.
+
 Under **More calibration options**, **Calibrate these two cones only** does the same on two chosen
 cones (a little quicker; the third follows for this session and is saved empty).
 
@@ -428,7 +456,8 @@ The **Measure** box (right column):
 | Max force / Down per step / Steps | Settings of the procedure (default 300 g, max 1000 g; 0.1 mm; 10 steps). |
 | Material / Specimen / Sensor / Notes | Free text: what is measured, with which sensor assembly. Saved in every run's `run_manifest.json`; an empty field is recorded as unknown. |
 | Hover height / Fast approach / Slow last part / Slow speed | How the sensor approaches a part (default 3 mm above the top, 2 mm/s, last 1.5 mm at 0.1 mm/s). Less hover height = faster. |
-| Photo settle time | Whole measuring procedure: how long the bed stands still after each touch or step before the photo is asked for (default 500 ms, 0–10 000 ms). The force can still relax in this time: force mode stops at the target, it does not hold the force. Recorded in `procedure.json` and `run_manifest.json`. |
+| Photo settle time | Whole measuring procedure: how long the bed stands still after each touch or step before the photo is asked for (default 1000 ms = 1 s, 0–10 000 ms; a value still at the old
+default 500 ms is moved to 1000 ms once). The force can still relax in this time: force mode stops at the target, it does not hold the force. Recorded in `procedure.json` and `run_manifest.json`. |
 | **Hover N mm above point 1** | Drive (at a safe height) to the first part and stop just above it. |
 | **Go to next point** | Up to the safe height, to the next part, just above it. |
 | **Move very slowly until the sensor touches the object** | First touch: this is indentation 0. |
@@ -444,6 +473,14 @@ All settings are remembered per laptop.
    - the set number of steps deeper, a **photo after every step** with the bed standing still;
    - reaching the max force ends that part (with a photo at that point); a part that is never
      touched (e.g. it didn't print) is skipped;
+   - with **Slide after deepest touch** on (Printer box, default on, distance 1 mm, 0.1–5 mm):
+     after the deepest press (normally the last step, or where the max force was reached) the
+     pressed sensor slides sideways **+X, -X, +Y and -Y** at 1 mm/s, Z unchanged. After each slide
+     a **photo** (with the same settle time), then back to the middle before the next direction.
+     The file name says the direction, e.g. `photo_<object>_d1.000mm_slide+X1.00mm_F212.4g_<time>.tif`;
+     in `procedure.json` such a photo has `slide` (`+X`...), `slide_mm` and the head X/Y where it
+     was taken, the part lists its `slides`, `measurements.csv` has a `slide` column and the run
+     records `slide_after_deepest_mm`. A slide that fails (or a force guard trip) stops the run;
    - up to the safe height and on to the next part.
 3. At the end the sensor goes back up above the last part. **STOP** ends it at once.
 

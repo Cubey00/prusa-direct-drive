@@ -577,3 +577,77 @@ def test_stop_is_aborted_and_an_unfinished_run_is_flagged(run, qtbot):
     assert data["status"] == "aborted" and data["photos_valid"] == 1
     report = _validate(folder)
     assert report.ok and any("aborted" in x["message"] for x in report.warnings), report.text()
+
+
+# ---------------- slide after the deepest touch ----------------
+
+def do_slides(w, qtbot, first_photo, before=0):
+    """The four slides of one part: out (photo) and back each time."""
+    for k, name in enumerate(("+X", "-X", "+Y", "-Y")):
+        wait(qtbot, lambda: len(w.server.slides) == before + 2 * k + 1)
+        assert w.server.slides[-1][3] == f"slide {name}"
+        msg(w, "goto_done", label=f"slide {name}", ok=True, message="Slid.")
+        path = save_photo(w, qtbot, first_photo + k)
+        assert f"_slide{name}1.50mm_" in path.name
+        wait(qtbot, lambda: len(w.server.slides) == before + 2 * k + 2)
+        assert w.server.slides[-1][3] == f"slide back from {name}"
+        msg(w, "goto_done", label=f"slide back from {name}", ok=True, message="Slid.")
+
+
+def test_slide_after_the_deepest_touch_four_photos_and_back_to_the_middle(run, qtbot):
+    w = run
+    w.printer.slide_after.setChecked(True)
+    w.printer.slide_mm.setValue(1.5)
+    s = w.server
+    s.slides = []
+    s.slide = lambda dx, dy, feed, label: s.slides.append((round(dx, 3), round(dy, 3), feed, label)) or True
+    start(w, steps=1)
+    assert not w.printer.slide_after.isEnabled()               # locked during the run
+    reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
+    folder = save_photo(w, qtbot, 1).parent
+    do_steps(w, qtbot, 1, first_photo=1)
+    do_slides(w, qtbot, first_photo=3)
+    assert [x[:2] for x in s.slides] == [(1.5, 0), (-1.5, 0), (-1.5, 0), (1.5, 0),
+                                         (0, 1.5), (0, -1.5), (0, -1.5), (0, 1.5)]
+    assert all(x[2] == pytest.approx(60.0) for x in s.slides)            # 1 mm/s
+    reach_and_touch(w, qtbot, "point 2", n_gotos=2, n_creeps=2, z0=92.7, force=6.0)
+    save_photo(w, qtbot, 7)
+    do_steps(w, qtbot, 1, first_photo=7, z0=92.7, steps_before=1)
+    do_slides(w, qtbot, first_photo=9, before=8)
+    wait(qtbot, lambda: len(w.server.gotos) == 3)
+    msg(w, "goto_done", label="point 2", ok=True, message="")
+    wait(qtbot, lambda: w._proc is None)
+    assert w.printer.slide_after.isEnabled()
+    data = json.loads((folder / "procedure.json").read_text())
+    assert data["slide_after_deepest_mm"] == 1.5 and data["status"] == "complete"
+    assert [r["slides"] for r in data["points"]] == [["+X", "-X", "+Y", "-Y"]] * 2
+    assert [r["photos"] for r in data["points"]] == [6, 6]
+    slid = [p for p in data["photos"] if p.get("slide")]
+    assert [p["slide"] for p in slid] == ["+X", "-X", "+Y", "-Y"] * 2
+    plain = data["photos"][1]                                    # the deepest press, in the middle
+    assert slid[0]["head_x"] == pytest.approx(plain["head_x"] + 1.5)
+    assert slid[2]["head_y"] == pytest.approx(plain["head_y"] + 1.5)
+    assert all(p["indentation_mm"] == pytest.approx(0.1) for p in slid[:4])
+    assert all(p["acquisition"]["z"]["commanded"] is None for p in slid)      # a slide is no Z step
+    csv = (folder / "measurements.csv").read_text().splitlines()
+    assert csv[0].endswith(";slide") and csv[3].endswith(";+X")
+    report = _validate(folder)
+    assert not report.errors, report.errors
+    manifest = json.loads((folder / "run_manifest.json").read_text())
+    assert manifest["procedure"]["slide_after_deepest_mm"] == 1.5
+
+
+def test_a_failed_slide_stops_the_run(run, qtbot):
+    w = run
+    w.printer.slide_after.setChecked(True)
+    s = w.server
+    s.slides = []
+    s.slide = lambda dx, dy, feed, label: s.slides.append(label) or True
+    start(w, steps=1)
+    reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
+    save_photo(w, qtbot, 1)
+    do_steps(w, qtbot, 1, first_photo=1)
+    wait(qtbot, lambda: s.slides == ["slide +X"])
+    msg(w, "goto_done", label="slide +X", ok=False, message="Slide refused: outside the travel limits.")
+    wait(qtbot, lambda: w._proc is None)
+    assert "Slide failed" in w.measure.status.text()

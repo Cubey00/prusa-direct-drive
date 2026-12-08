@@ -6,7 +6,7 @@ from .. import measure, tactile_mnist
 from ..measure import HOVER_TEXT
 from .style import action_button, add_input_help_row
 
-SETTLE_MS = 500.0     # default photo settle time of the whole measuring procedure (measure/settle_ms)
+SETTLE_MS = 1000.0    # default photo settle time of the whole measuring procedure (measure/settle_ms)
 
 INDIGO, INDIGO_DARK = "#4f46e5", "#4338ca"
 GREEN, GREEN_DARK = "#16a34a", "#15803d"

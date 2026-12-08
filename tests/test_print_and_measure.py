@@ -151,17 +151,30 @@ def test_a_stopped_print_ends_it_with_a_notification(seq, qtbot):
     assert w._sent and w._sent[0][0] == "Print and measure stopped" and "STOPPED" in w._sent[0][1]
 
 
-def test_a_failed_pickup_ends_it_with_a_notification(seq, qtbot):
+def answer_sensor_question(w, qtbot, on_head):
+    """The question after a failed pickup: 'the sensor is on the head: go on' or 'Stop'."""
+    wait(qtbot, lambda: w._seq is not None and w._seq.get("confirm_box") is not None)
+    box = w._seq["confirm_box"]
+    assert box.isVisible()
+    want = "on the head" if on_head else "Stop"
+    next(b for b in box.buttons() if want in b.text()).click()
+
+
+def test_a_failed_pickup_asks_and_stop_ends_it(seq, qtbot):
+    """Refused before moving again and again: no stop, a question (and a notification); Stop ends it."""
     w = seq
     w.print_and_measure()
     printer_says(w, "FINISHED", finished=True)
     wait(qtbot, lambda: w.server.pickups)
-    for n in range(1, w.SEQ_PICKUP_RETRIES + 2):        # refused before moving: tried again, then stop
+    for n in range(1, w.SEQ_PICKUP_RETRIES + 2):        # refused before moving: tried again, then ask
         wait(qtbot, lambda: len(w.server.pickups) == n)
         msg(w, "goto_done", label="sensor pickup", ok=False, message="Could not read the head position.")
-    wait(qtbot, lambda: w._seq is None)
+    wait(qtbot, lambda: w._seq is not None and w._seq["stage"] == "confirm_sensor")
     assert len(w.server.pickups) == w.SEQ_PICKUP_RETRIES + 1
-    assert w._sent[0][0] == "Print and measure stopped" and "head position" in w._sent[0][1]
+    assert [t for t, _ in w._sent] == ["Sensor pickup failed"] and "head position" in w._sent[0][1]
+    answer_sensor_question(w, qtbot, on_head=False)
+    wait(qtbot, lambda: w._seq is None)
+    assert w._sent[-1][0] == "Print and measure stopped"
     assert not w.server.home_only
 
 
@@ -181,8 +194,9 @@ def test_a_pickup_refused_before_moving_is_tried_again(seq, qtbot):
     wait(qtbot, lambda: w._cals)
 
 
-def test_a_pickup_that_moved_and_failed_is_not_tried_again(seq, qtbot):
-    """Moved but not detected: the sensor may be on the head (state unknown): a person must look."""
+def test_a_pickup_that_moved_and_failed_waits_until_the_user_confirms_the_sensor(seq, qtbot):
+    """Moved but not detected: not tried again (the sensor may be on the head); the user is asked,
+    puts it on by hand, confirms, and the run goes on (X/Y homed again, then the calibration)."""
     import dock
     w = seq
     w.print_and_measure()
@@ -190,8 +204,15 @@ def test_a_pickup_that_moved_and_failed_is_not_tried_again(seq, qtbot):
     wait(qtbot, lambda: w.server.pickups)
     dock.set_state(dock.UNKNOWN, "test: the pickup moved but the load cell saw no change")
     msg(w, "goto_done", label="sensor pickup", ok=False, message="the sensor was NOT picked up")
-    wait(qtbot, lambda: w._seq is None)
-    assert len(w.server.pickups) == 1 and w._sent[0][0] == "Print and measure stopped"
+    wait(qtbot, lambda: w._seq is not None and w._seq["stage"] == "confirm_sensor")
+    qtbot.wait(50)
+    assert len(w.server.pickups) == 1 and [t for t, _ in w._sent] == ["Sensor pickup failed"]
+    assert "confirm in the app" in w.measure.status.text()
+    answer_sensor_question(w, qtbot, on_head=True)
+    assert dock.state() == dock.ON_HEAD
+    rehome(w, qtbot)
+    wait(qtbot, lambda: w._cals)
+    assert w._seq["stage"] == "calibrate" and "confirm_box" not in w._seq
 
 
 def test_a_failed_calibration_ends_it_without_measuring(seq, qtbot):
