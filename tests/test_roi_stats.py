@@ -7,7 +7,7 @@ from PySide6.QtCore import QSettings
 
 import machine_settings
 from pathprogrammer import camera_feed, roi_stats
-from pathprogrammer.camera_feed import CameraFeed
+from pathprogrammer.camera_feed import CameraFeed, CameraSettingsResult
 from pathprogrammer.roi_stats import Roi
 from pathprogrammer.ui import photo_panel
 from pathprogrammer.ui.photo_panel import PhotoPanel
@@ -103,7 +103,8 @@ def live(monkeypatch):
 
 def test_feed_reports_statistics_of_the_full_frame(live):
     stats = []
-    feed = CameraFeed(lambda f: None, lambda c, m: None, lambda *a: None, Cam, on_stats=stats.append)
+    feed = CameraFeed(lambda f: None, lambda c, m: None, lambda *a: None, Cam,
+                      on_stats=lambda frame_stats, _: stats.append(frame_stats))
     feed.start()
     try:
         for _ in range(200):
@@ -236,13 +237,13 @@ def test_panel_suggests_and_applies_after_new_frames(qtbot, tmp_path):
     try:
         panel.exposure.setValue(10.0)
         stats = simulated_stats((255, 255, 255), 10, 10.0)
-        panel._on_stats(stats)
+        report_stats(panel, stats)
         assert panel.suggestion is None and not panel.suggest_btn.isEnabled()
         panel.lighting._limit, panel.lighting._applied = 50, ("#FFFFFF", 10)   # ring applied white 10 %
         for _ in range(photo_panel.SUGGEST_SETTLE_FRAMES):
-            panel._on_stats(stats)
+            report_stats(panel, stats)
             assert panel.suggestion is None and "waiting" in panel.suggest_label.text()
-        panel._on_stats(stats)
+        report_stats(panel, stats)
         sug = panel.suggestion
         assert sug is not None and panel.suggest_btn.isEnabled() and sug.hex in panel.suggest_label.text()
         assert panel.apply_suggestion()
@@ -253,6 +254,42 @@ def test_panel_suggests_and_applies_after_new_frames(qtbot, tmp_path):
         panel.set_run_locked(True, "run")
         panel.suggestion = sug
         assert not panel.apply_suggestion()             # never during a measuring run
+    finally:
+        panel.shutdown()
+
+
+def report_stats(panel, stats):
+    settings = CameraSettingsResult(panel._settings_revision, panel.exposure.value() * 1000, panel.gain.value())
+    panel._on_stats(stats, settings)
+
+
+def test_balance_uses_camera_readback_and_stops_on_a_failed_change(qtbot, tmp_path):
+    panel = PhotoPanel(QSettings(str(tmp_path / "s.ini"), QSettings.IniFormat))
+    qtbot.addWidget(panel)
+    try:
+        panel.exposure.setValue(2000)
+        panel.lighting._limit, panel.lighting._applied = 75, ("#FFFFFF", 40)
+        settings = CameraSettingsResult(panel._settings_revision, 10_000, 1.0, (5000, 20_000))
+        dark = roi_stats.dynamic_range(np.full((20, 20, 3), 16, np.uint8))
+        for _ in range(photo_panel.SUGGEST_SETTLE_FRAMES + 1):
+            panel._on_stats(dark, settings)
+        assert panel.suggestion.exposure_ms == 20
+        assert "Camera applied 10 ms" in panel.camera_readback.text()
+
+        stats = roi_stats.dynamic_range(np.full((20, 20, 3), 64, np.uint8))
+        panel._on_stats(stats, settings)
+        assert panel.suggestion.exposure_ms == pytest.approx(18.0625)
+        assert panel.balance_lighting()
+        assert panel._settings_revision != settings.revision
+
+        # A queued frame from before the change cannot cause another update.
+        panel._on_stats(stats, settings)
+        assert panel.suggestion is None and panel.suggest_btn.text() == "Stop balancing"
+
+        failed = CameraSettingsResult(panel._settings_revision, error="exposure is not writable")
+        panel._on_stats(stats, failed)
+        assert panel.suggest_btn.text() == "Balance LED ring" and not panel.suggest_btn.isEnabled()
+        assert "exposure is not writable" in panel.suggest_label.text()
     finally:
         panel.shutdown()
 
@@ -270,7 +307,7 @@ def test_balance_repeats_until_balanced(qtbot, tmp_path):
         def frame():
             ring._apply_finished("") if ring.applying else None      # the ring confirms at once
             c, b = ring.applied_setting()
-            panel._on_stats(simulated_stats(c, b, panel.exposure.value()))
+            report_stats(panel, simulated_stats(c, b, panel.exposure.value()))
 
         for _ in range(photo_panel.SUGGEST_SETTLE_FRAMES + 1):
             frame()
@@ -389,7 +426,7 @@ def test_panel_balances_to_the_saved_target(qtbot, tmp_path):
         def frame():
             ring._apply_finished("") if ring.applying else None
             c, b = ring.applied_setting()
-            panel._on_stats(simulated_stats(c, b, panel.exposure.value()))
+            report_stats(panel, simulated_stats(c, b, panel.exposure.value()))
 
         for _ in range(photo_panel.SUGGEST_SETTLE_FRAMES + 1):
             frame()
