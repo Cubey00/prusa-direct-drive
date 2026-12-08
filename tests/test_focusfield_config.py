@@ -32,7 +32,7 @@ def test_invalid_recipes(kw):
 
 def test_unmeasured_bounds_and_clearance_are_rejected():
     with pytest.raises(ValueError, match="disabled or unmeasured"):
-        Recipe().validate_fixture(SETTINGS.focusfield, SETTINGS.printer.z_max)
+        Recipe().validate_fixture(replace(SETTINGS.focusfield, enabled=False, measured=False), SETTINGS.printer.z_max)
     fixture = replace(simulation_fixture(), safe_z_min_mm=100)
     with pytest.raises(ValueError, match="bounds"):
         Recipe().validate_fixture(fixture, SETTINGS.printer.z_max, simulation=True)
