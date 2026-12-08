@@ -38,7 +38,16 @@ class RunResult:
     details: dict = field(default_factory=dict)
 
 
+# s: pause before every printer check after the first, i.e. before every move of a run, so the
+# printer has finished with the previous command (the moves already end with M400 + M114 readback).
+PRE_MOVE_PAUSE_S = 0.5
+# PrusaLink states our own USB moves cause: accepted after the first (idle) check of a run.
+OWN_MOTION_STATES = {"BUSY"}
+
+
 class ScanController:
+    _guard_passed = False       # set once the run's first printer check found the printer idle
+
     def __init__(self, recipe, settings, fixture, stage, camera, output_root, *,
                  printer_state=lambda: None, checks=OperatorChecks(), dry_run=False,
                  on_event=lambda *args: None, setup_provenance=None, operator_confirmed=False):
@@ -70,17 +79,29 @@ class ScanController:
             raise InterruptedError("STOP requested")
 
     def _printer_guard(self):
+        """The first check of a run (preflight, before the stage opens) needs a fully idle printer.
+        Every later check comes after our own moves, and PrusaLink reports BUSY for a few seconds
+        after each USB move (2026-12-08: ~5 s, which stopped every run at its second position): it
+        first waits PRE_MOVE_PAUSE_S, then also accepts BUSY. PRINTING, PAUSED, ATTENTION, errors and
+        an unreachable PrusaLink (unless the operator confirmed a manually idle printer) still stop."""
         if self.simulated:
             return
         from prusalink import IDLE_STATES
+        later = self._guard_passed
+        if later and self.cancel.wait(PRE_MOVE_PAUSE_S):
+            self._check_abort()
         try:
             state = self.printer_state()
         except Exception:
             state = None
         if state is None and self.checks.manual_printer_idle:
-            return
-        if state not in IDLE_STATES:
-            raise RuntimeError(f"Printer not confirmed idle ({state or 'PrusaLink unavailable'})")
+            pass
+        elif state in IDLE_STATES or (later and state in OWN_MOTION_STATES):
+            pass
+        else:
+            raise RuntimeError(f"Printer not confirmed idle ({state or 'PrusaLink unavailable'})"
+                               + ("" if later else ": the printer must be idle before a run starts"))
+        self._guard_passed = True
 
     def stop(self):
         """Nonblocking UI entry. STOP completion is joined before devices close."""

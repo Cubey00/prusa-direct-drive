@@ -40,6 +40,7 @@ All user-facing text (UI, messages, file names, test part names) and the guides 
 - `printer_command_test.py` – quick serial/G-code connection test.
 
 ## Data / other
+- Focus-Field printer check (`focusfield/controller.py` `ScanController._printer_guard`, shared by scan, setup, XY mapping and flat calibration): the run's first check (preflight, before the stage opens) needs a PrusaLink idle state; every later check waits `PRE_MOVE_PAUSE_S` 0.5 s and then also accepts `OWN_MOTION_STATES` {BUSY} (PrusaLink says BUSY ~5 s after each of our USB moves; 2026-12-08 that stopped every run at its second position); PRINTING/PAUSED/ATTENTION/errors/unreachable (without manual idle) still stop. Tests: `tests/conftest.py` sets the pause to 0; `tests/test_focusfield_controller.py`.
 - `calibration_records/` – measured records kept in git (one setup for the whole team): the Focus-Field WD reference (`[focusfield] wd_reference_record` is relative to the project folder: `machine_settings.project_path` / `settings_path_text`; the Record WD reference dialog saves here by default, a new dated file each time since records are immutable).
 - `README.md` – the user manual: setup, every workflow (plates, printing, calibration, Measure and the procedure, photos, touch programs), the other tabs, settings, safety, troubleshooting, output files; keep it in step with features.
 - `How to start.md` – first-time setup for a new user: Python, git, requirements, PrusaSlicer, IDS peak SDK, network cable, shortcut, PrusaLink password, checks. Keep it in step with setup changes.

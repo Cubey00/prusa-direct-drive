@@ -162,6 +162,70 @@ def test_print_started_between_positions_aborts(rig):
     assert len([c for c in rig.stage.calls if c[0] == "move"]) == 1
 
 
+def test_busy_from_our_own_moves_is_accepted_after_an_idle_start(rig):
+    """PrusaLink says BUSY for seconds after each USB move (2026-12-08 it stopped every run at its
+    second position): after the first, idle check a run goes on through BUSY."""
+    rig.stage.simulated = rig.camera.simulated = rig.simulated = False
+    rig.checks = OperatorChecks(True, True, True, True, True)
+    states = iter(["IDLE"])
+    rig.printer_state = lambda: next(states, "BUSY")
+    result = rig.run(analyze=False)
+    assert result.state == "COMPLETED", result.message
+    assert len([c for c in rig.stage.calls if c[0] == "move"]) == 5
+
+
+@pytest.mark.parametrize("later", ["PRINTING", "PAUSED", "ATTENTION", "ERROR", None])
+def test_anything_but_busy_still_stops_a_running_scan(rig, later):
+    rig.stage.simulated = rig.camera.simulated = rig.simulated = False
+    rig.checks = OperatorChecks(True, True, True, True, True)
+    states = iter(["IDLE", "BUSY"])
+    rig.printer_state = lambda: next(states, later)
+    result = rig.run(analyze=False)
+    assert result.state == "FAILED" and "not confirmed idle" in result.message
+    assert len([c for c in rig.stage.calls if c[0] == "move"]) == 1
+
+
+def test_busy_at_the_start_still_refuses_before_opening_the_stage(rig):
+    rig.stage.simulated = rig.camera.simulated = rig.simulated = False
+    rig.checks = OperatorChecks(True, True, True, True, True)
+    rig.printer_state = lambda: "BUSY"
+    result = rig.run(analyze=False)
+    assert result.state == "FAILED" and "must be idle before a run starts" in result.message
+    assert ("open",) not in rig.stage.calls
+
+
+def test_pause_before_every_move_but_not_before_the_start(rig, monkeypatch):
+    import focusfield.controller as controller
+    monkeypatch.setattr(controller, "PRE_MOVE_PAUSE_S", 0.05)
+    rig.stage.simulated = rig.camera.simulated = rig.simulated = False
+    rig.checks = OperatorChecks(True, True, True, True, True)
+    waits = []
+    real_wait = rig.cancel.wait
+    rig.cancel.wait = lambda timeout=None: (waits.append(timeout), real_wait(timeout))[1]
+    rig.printer_state = lambda: "IDLE"
+    result = rig.run(analyze=False)
+    assert result.state == "COMPLETED", result.message
+    assert waits.count(0.05) == 5           # one before each of the 5 moves, none at the start
+
+
+def test_stop_during_the_pre_move_pause_aborts_before_the_move(rig, monkeypatch):
+    import focusfield.controller as controller
+    monkeypatch.setattr(controller, "PRE_MOVE_PAUSE_S", 0.05)
+    rig.stage.simulated = rig.camera.simulated = rig.simulated = False
+    rig.checks = OperatorChecks(True, True, True, True, True)
+    real_wait = rig.cancel.wait
+
+    def wait(timeout=None):
+        if timeout == 0.05:
+            rig.cancel.set()                # STOP pressed during the pause
+        return real_wait(timeout)
+    rig.cancel.wait = wait
+    rig.printer_state = lambda: "IDLE"
+    result = rig.run(analyze=False)
+    assert result.state == "ABORTED" or "STOP" in result.message
+    assert not any(c[0] == "move" for c in rig.stage.calls)
+
+
 def test_motion_only_dry_run_has_no_images(rig):
     rig.dry_run = True
     assert rig.run().state == "COMPLETED"
