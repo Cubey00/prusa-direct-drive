@@ -203,6 +203,41 @@ def test_stop_ends_the_procedure_without_moving(run, qtbot, monkeypatch):
     assert not sent                                     # STOP: the user is at the printer, no notification
 
 
+def test_a_lost_camera_is_waited_for_and_the_run_goes_on(run, qtbot, monkeypatch):
+    """2026-12-08: a camera that dropped out ended the whole run. Now it waits (status + one phone
+    notification) and takes the photo once the camera is back."""
+    w = run
+    sent = []
+    monkeypatch.setattr(w.notifier, "configured", lambda: True)
+    monkeypatch.setattr(w.notifier, "send", lambda text, title, priority=3, tags=(): sent.append(title) or True)
+    feed = w.photo.feed
+    take = feed.take_photo
+    feed.take_photo = lambda *a, **k: feed.connected and take(*a, **k)
+    start(w, steps=1)
+    feed.connected = False                                  # gone before the first photo
+    reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
+    wait(qtbot, lambda: "Camera disconnected" in w.measure.status.text())
+    qtbot.wait(50)
+    assert w._proc is not None and not w._shots and sent == ["Camera disconnected"]
+    feed.connected = True
+    w.photo.stateChanged.emit(True, "Camera connected")
+    save_photo(w, qtbot, 1)                                 # taken once it is back
+    assert sent == ["Camera disconnected", "Camera back"]
+    # it drops out again after the next photo was asked for: the photo timeout waits too
+    wait(qtbot, lambda: len(w.server.steps) == 1)
+    msg(w, "touch_done", ok=True, status="ok", message="", z=93.1, force_g=40.0)
+    msg(w, "force", g=40.5)
+    wait(qtbot, lambda: len(w._shots) == 2)
+    feed.connected = False
+    w._procedure_photo_timed_out(w._timeout_token)
+    assert w._proc is not None and "Camera disconnected" in w.measure.status.text()
+    feed.connected = True
+    w.photo.stateChanged.emit(True, "Camera connected")
+    save_photo(w, qtbot, 2)                                 # the queued request, saved late
+    wait(qtbot, lambda: len(w.server.gotos) == 2)
+    assert w._proc is not None and not w._proc.get("failed_photos")
+
+
 def test_procedure_needs_a_camera_and_a_plate(win, plate):
     win.measure.proc_btn.click()
     assert "No camera connected" in win.measure.status.text() and not win.server.home_only

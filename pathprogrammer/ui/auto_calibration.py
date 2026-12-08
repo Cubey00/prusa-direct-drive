@@ -146,6 +146,10 @@ class AutoCalibration(QObject):
         QTimer.singleShot(ms, self, lambda: self._timed_out(token))
 
     def _timed_out(self, token):
+        if self.active and token == self._token and self.phase.startswith("photo_")                 and not self.main.camera_connected():
+            # the camera dropped out while a frame was asked for: it stays queued; wait for the camera
+            return self.main.wait_for_camera("the automatic calibration", lambda: self._arm(20000),
+                                             lambda: self.active and self.phase.startswith("photo_"))
         if self.active and token == self._token:
             self._end(False, "Automatic calibration stopped: no answer from the printer (is it on, is "
                              "the USB cable in?).", "error")
@@ -267,7 +271,9 @@ class AutoCalibration(QObject):
         if not self.active or self.phase != "photo_" + which:
             return
         if not self.main.photo.grab(("autocal", which)):
-            return self._end(False, "Automatic calibration stopped: the camera is gone.", "error")
+            # no camera (a loose cable): wait for it instead of stopping; the head stays where it is
+            return self.main.wait_for_camera("the automatic calibration", lambda: self._grab(which),
+                                             lambda: self.active and self.phase == "photo_" + which)
         self._arm(20000)
 
     def on_frame(self, tag, frame):

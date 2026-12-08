@@ -335,6 +335,35 @@ def test_a_retouch_without_imprint_keeps_the_earlier_estimate(sim, qtbot, monkey
     assert machine_settings.load().calibration.cone_position("F1")[:2] == pytest.approx(truth["F1"], abs=0.1)
 
 
+def test_a_lost_camera_is_waited_for_not_a_reason_to_stop(sim, qtbot, monkeypatch):
+    """2026-12-08: the camera dropped out and the whole run stopped. Now it waits and notifies."""
+    w, truth, fids = sim
+    _all_three_truth(truth, fids)
+    sent = []
+    monkeypatch.setattr(w.notifier, "configured", lambda: True)
+    monkeypatch.setattr(w.notifier, "send", lambda text, title, priority=3, tags=(): sent.append(title) or True)
+    grab = w.photo.grab
+    gone = {"n": 0}
+
+    def unplugged(tag):
+        if gone["n"] == 0 and tag[1] == "after":         # the first AFTER photo: the cable comes loose
+            gone["n"] = 1
+            w.photo.feed.connected = False
+            return False
+        return grab(tag)
+    w.photo.grab = unplugged
+    w.left.auto_btn.click()
+    qtbot.waitUntil(lambda: gone["n"] == 1, timeout=10000)
+    qtbot.wait(100)
+    assert w.autocal.active and "Camera disconnected" in w.measure.status.text()
+    assert sent == ["Camera disconnected"]
+    w.photo.feed.connected = True                       # plugged in again: the feed says so
+    w.photo.stateChanged.emit(True, "Camera connected")
+    qtbot.waitUntil(lambda: not w.autocal.active, timeout=30000)
+    assert "successful" in w.left.auto_status.text(), w.left.auto_status.text()
+    assert sent == ["Camera disconnected", "Camera back"]
+
+
 def test_no_imprint_stops_with_a_reason(sim, qtbot):
     w, truth, fids = sim
     w.photo.grab = lambda tag: (QTimer.singleShot(0, lambda: w.photo.frameGrabbed.emit(

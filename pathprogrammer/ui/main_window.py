@@ -91,6 +91,7 @@ class MainWindow(QMainWindow):
         self._pending_goto = None         # goto for Measure, sent once the calibrator says hello
         self._pending_dock = None         # "dock_pickup" / "dock_park", sent once the calibrator says hello
         self._after_rehome = None         # what follows 'Home X/Y' (home_xy_now)
+        self._camera_waits = []           # [who, then, alive]: runs waiting for the camera to come back
         self._after_park = None           # start the upload once the head is parked (before a print)
         self._measuring = None            # label of the Measure move under way
         self._needs_home = True           # X/Y position unknown until the calibrator homed them
@@ -260,6 +261,7 @@ class MainWindow(QMainWindow):
         self.printer.before_print = self._park_before_print
         self.notifier = Notifier(self.settings, self)
         self.notifier.failed.connect(lambda e: self.measure.set_status(f"Phone notification not sent: {e}", "error"))
+        self.photo.stateChanged.connect(self._on_camera_state)
         self.printer.print_measure_btn.clicked.connect(self.print_and_measure)
         self.printer.home_measure_btn.clicked.connect(self.home_and_measure)
         self.printer.printUploaded.connect(self._seq_uploaded)
@@ -1559,6 +1561,40 @@ class MainWindow(QMainWindow):
             timer.timeout.connect(self._procedure_snap)
         timer.start(self._settle_ms())
 
+    # ---------------- a camera that drops out ----------------
+    def camera_connected(self):
+        return bool(getattr(self.photo.feed, "connected", False))
+
+    def wait_for_camera(self, who, then, alive):
+        """The camera is gone (a loose USB cable, a camera that reset): `who` waits instead of being
+        stopped. A status and one phone notification (ntfy) per outage; when the camera is back,
+        then() runs if alive() still holds (STOP / cancel in the meantime: nothing happens). The
+        camera feed keeps trying to open the camera by itself, and a photo or frame asked for before
+        it dropped stays queued and is taken once it is back (the bed stands still meanwhile)."""
+        first = not any(w[2]() for w in self._camera_waits)
+        self._camera_waits.append([who, then, alive])
+        text = (f"Camera disconnected: {who} waits until it is back (check its USB cable; it is "
+                "looked for every few seconds).")
+        self.measure.set_status(text, "error")
+        if first and self.notifier.configured():
+            self.notifier.send(text, "Camera disconnected", priority=5, tags=("warning",))
+        if self.camera_connected():              # back already (or it never went): go on
+            QTimer.singleShot(0, self, lambda: self._on_camera_state(True, "Camera connected"))
+
+    def _on_camera_state(self, connected, message=""):
+        if not connected or not self._camera_waits:
+            return
+        waits, self._camera_waits = self._camera_waits, []
+        live = [w for w in waits if w[2]()]
+        if not live:
+            return
+        self.measure.set_status(f"Camera back: {live[0][0]} goes on.", "ok")
+        if self.notifier.configured():
+            self.notifier.send(f"Camera back: {live[0][0]} goes on.", "Camera back", priority=3,
+                               tags=("camera",))
+        for _, then, _ in live:
+            QTimer.singleShot(0, self, then)
+
     def _procedure_snap(self):
         p = self._proc
         if p is None or p["stage"] != "photo":
@@ -1566,6 +1602,11 @@ class MainWindow(QMainWindow):
         tag = self._photo_tag()
         requested = acquisition.now()           # S07: the photo is asked for now (acquisition record)
         name = self.photo.take_tagged(p["folder"], tag, raw=p["raw_photos"]) if tag else None
+        if name is None and tag and not self.camera_connected():
+            # wait for the camera instead of ending the run (the bed stays where it is)
+            self.wait_for_camera("the measuring run", self._procedure_snap,
+                                 lambda: self._proc is p and p["stage"] == "photo")
+            return
         if name is None:
             self._procedure_finish("No camera connected: photo not taken.", "error")
             return
@@ -1600,6 +1641,15 @@ class MainWindow(QMainWindow):
 
     def _procedure_photo_timed_out(self, token):
         p = self._proc
+        if p is not None and p["stage"] == "photo" and token == self._timeout_token                 and not self.camera_connected():
+            # the camera dropped out after the photo was asked for: the request stays queued in the
+            # feed and is taken once the camera is back; wait for it, then give it the usual time
+            def rearm():
+                t = self._timeout_token = self._timeout_token + 1
+                QTimer.singleShot(self.PHOTO_ANSWER_MS, self, lambda: self._procedure_photo_timed_out(t))
+            self.wait_for_camera("the measuring run", rearm,
+                                 lambda: self._proc is p and p["stage"] == "photo")
+            return
         if p is not None and p["stage"] == "photo" and token == self._timeout_token:
             self._procedure_photo_failed("The camera did not save the photo in time.")
             self._procedure_finish("The camera did not save the photo in time.", "error")
