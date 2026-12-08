@@ -1110,6 +1110,11 @@ class MainWindow(QMainWindow):
             self._measure_done(text, "error")
             return
         self._needs_home = False           # still homed from the print
+        if self._seq is not None and not self.printer.rehome_after_pickup.isChecked():
+            # switched off in the Printer box (the user's choice): straight on to the calibration
+            self._measure_done(text, "ok")
+            QTimer.singleShot(0, self, lambda: self._after_pickup(rehomed=False))
+            return
         # the pickup often shifts the head a little: home X/Y again, safely (dock.rehome_plan)
         self._measure_done(text, "ok")
         if not self.home_xy_now(ask=False, then=self._after_pickup):
@@ -1118,8 +1123,9 @@ class MainWindow(QMainWindow):
             else:
                 self.measure.set_status(text + " X/Y were not homed again: the printer was busy.", "error")
 
-    def _after_pickup(self):
-        text = "The sensor head is picked up and X/Y are homed again."
+    def _after_pickup(self, rehomed=True):
+        text = ("The sensor head is picked up and X/Y are homed again." if rehomed else
+                "The sensor head is picked up (X/Y not homed again: switched off in the Printer box).")
         self.measure.set_status(text, "ok")
         if self._seq is not None and self._seq["stage"] == "pickup":
             QTimer.singleShot(0, self, self._seq_calibrate)

@@ -234,7 +234,9 @@ head drives:
    cell data the pickup does not start;
 5. **X and Y are homed again** (the pickup often shifts the head a little): the bed stays low, the
    head first drives right of the holder (`[dock] park` X, along the door), then the printer
-   homes Y (towards the door) and X. Z is not homed;
+   homes Y (towards the door) and X. Z is not homed. For **Print and measure** and **Home and
+   measure** this step can be switched off with **Home X/Y after the sensor pickup** in the
+   Printer box (remembered per laptop): they then go straight on to the calibration;
 6. on to the first printed part (when a plate is open).
 
 **Home X/Y** in the Calibration box does step 5 on its own, with or without the sensor on (it asks

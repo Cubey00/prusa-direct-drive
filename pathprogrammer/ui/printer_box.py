@@ -185,6 +185,12 @@ class PrinterBox(QGroupBox):
         self.keep_bed.setChecked(self.settings.value("printer/keep_bed", False, type=bool))
         self.keep_bed.setToolTip("For plates started here, restore the print's bed target once over USB. "
                                  "The printer's normal heater timeout still applies.")
+        self.rehome_after_pickup = QCheckBox("Home X/Y after the sensor pickup")
+        self.rehome_after_pickup.setChecked(self.settings.value("printer/rehome_after_pickup", True, type=bool))
+        self.rehome_after_pickup.setToolTip("Print and measure / Home and measure: home X and Y again right "
+                                            "after the sensor pickup (bed down, head right of the holder "
+                                            "first), because the pickup can shift the head a little. Off: "
+                                            "go straight on to the calibration.")
         self.state_label = QLabel("")
         self.state_label.setWordWrap(True)
         self.link_dot = QLabel("")
@@ -210,6 +216,7 @@ class PrinterBox(QGroupBox):
         g.addWidget(self.stop_btn, 6, 1)
         g.addWidget(self.keep_bed, 7, 0)
         g.addWidget(self.notify_btn, 7, 1)
+        g.addWidget(self.rehome_after_pickup, 8, 0, 1, 2)
 
         self.settings_btn.clicked.connect(self.open_settings)
         self.notify_btn.clicked.connect(self.open_notifications)
@@ -217,6 +224,8 @@ class PrinterBox(QGroupBox):
         self.pause_btn.clicked.connect(self.toggle_pause)
         self.stop_btn.clicked.connect(self.stop_print)
         self.keep_bed.toggled.connect(self._set_keep_bed)
+        self.rehome_after_pickup.toggled.connect(
+            lambda on: self.settings.setValue("printer/rehome_after_pickup", on))
         self.statusReady.connect(self._on_status)
         self.pollFailed.connect(self._on_poll_failed)
         self.actionDone.connect(self._on_action_done)

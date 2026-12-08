@@ -92,6 +92,25 @@ def test_prints_picks_up_measures_everything_and_notifies(seq, qtbot):
     assert not w.printer.sequence_active and w.printer.print_measure_btn.text() == "Print and measure"
 
 
+def test_the_rehome_after_the_pickup_can_be_switched_off(seq, qtbot, monkeypatch):
+    """Printer box check box: no G28 X Y after the pickup, straight on to the calibration."""
+    w = seq
+    w.server.rehomes = []
+    w.printer.rehome_after_pickup.setChecked(False)
+    try:
+        assert w.printer.settings.value("printer/rehome_after_pickup", type=bool) is False
+        _home_seq(w, monkeypatch, known=False)
+        w.home_and_measure()
+        msg(w, "goto_done", label="home all", ok=True, message="All axes homed.")
+        wait(qtbot, lambda: w.server.pickups)
+        msg(w, "goto_done", label="sensor pickup", ok=True, message="Sensor picked up.")
+        wait(qtbot, lambda: w._cals)                            # calibration without the rehome
+        assert not w.server.rehomes and w._seq["stage"] == "calibrate"
+        assert "calibrating" in w.measure.status.text()
+    finally:
+        w.printer.rehome_after_pickup.setChecked(True)      # remembered in QSettings: later tests
+
+
 def test_an_old_finished_state_does_not_start_the_pickup(seq, qtbot):
     w = seq
     w.printer.finished_at = time.time() - 600                   # the previous print
