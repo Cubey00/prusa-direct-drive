@@ -9,6 +9,9 @@ Everything is driven from one desktop program, the **Touch Path Programmer**. Th
 all of it: installing, printing, calibrating, measuring, the other tools, settings, safety and
 troubleshooting. Deeper background is in the [`docs/`](docs) folder (linked where relevant).
 
+Automatic sleep prevention is requested while either application is open. Keep the laptop on AC
+power with the lid open; see [sleep prevention and validation](docs/sleep-prevention.md).
+
 ---
 
 ## Contents
