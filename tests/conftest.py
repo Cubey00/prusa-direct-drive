@@ -30,6 +30,25 @@ def _dock_state(tmp_path_factory, monkeypatch):
                     encoding="utf-8")
 
 
+UNMEASURED_FOCUSFIELD = dict(enabled=False, measured=False, motion_safety_verified=False,
+                             camera_pipeline_verified=False, frame_timing_verified=False, firmware_id="")
+
+
+@pytest.fixture
+def unmeasured_settings(tmp_path, monkeypatch):
+    """A copy of machine_settings.toml with the Focus-Field fixture disabled and unmeasured, loaded
+    through PRINTERPROJECT_SETTINGS: tests of the refusals must not depend on whether this laptop's
+    real file has a measured fixture."""
+    import shutil
+    from machine_settings import DEFAULT_PATH, ENV_VAR, save_values
+
+    path = tmp_path / "unmeasured_machine_settings.toml"
+    shutil.copy(DEFAULT_PATH, path)
+    save_values("focusfield", UNMEASURED_FOCUSFIELD, path=path)
+    monkeypatch.setenv(ENV_VAR, str(path))
+    return path
+
+
 @pytest.fixture
 def verified_optical_fixture(tmp_path):
     """Synthetic attestation for hardware stubs; no physical calibration is claimed."""
