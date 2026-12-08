@@ -58,6 +58,38 @@ def test_preview_keeps_frame_edges_visible_when_panel_shrinks(window, qtbot):
     assert visible.pixelColor(round(326 * ratio), round(120 * ratio)).getRgb()[:3] == (0, 255, 0)
 
 
+@pytest.mark.parametrize("which", ["focusfield", "guided_focusfield"])
+def test_preview_follows_the_live_camera_feed_between_tasks(window, qtbot, which):
+    import numpy as np
+
+    panel = getattr(window, which)
+    panel.simulate.setChecked(False)
+    window.centralWidget().setCurrentWidget(panel)
+    window.show()
+    panel.preview.show()
+    frame = np.full((60, 80, 3), 200, dtype=np.uint8)
+    window.photo.frameReady.emit(frame)
+    qtbot.waitUntil(lambda: not panel.preview.pixmap().isNull())
+    first = panel.preview.pixmap().toImage()
+
+    window.photo.frameReady.emit(np.zeros((60, 80, 3), dtype=np.uint8))   # the next frame replaces it
+    qtbot.waitUntil(lambda: panel.preview.pixmap().toImage() != first)
+
+    window.photo.stateChanged.emit(False, "Camera disconnected")
+    assert panel.preview.pixmap().isNull()
+
+    panel._borrowed_camera = True        # a task owns the camera: its own captures stay on screen
+    window.photo.frameReady.emit(frame)
+    qtbot.wait(20)
+    assert panel.preview.pixmap().isNull()
+    panel._borrowed_camera = False
+
+    panel.simulate.setChecked(True)      # simulation shows simulated frames only
+    window.photo.frameReady.emit(frame)
+    qtbot.wait(20)
+    assert panel.preview.pixmap().isNull()
+
+
 def test_checkerboard_setup_rows_keep_full_height_when_shown(qapp, qtbot, tmp_path):
     from PySide6.QtCore import QPoint
     from PySide6.QtWidgets import QScrollArea, QSplitter
