@@ -334,10 +334,19 @@ def test_pickup_without_fresh_load_cell_data_does_not_move(calibrator):
     assert c.moves == [] and dock.state() == dock.IN_HOLDER
 
 
-def test_pickup_waits_for_load_cell_data_that_is_just_starting(calibrator):
+def test_pickup_waits_for_load_cell_data_that_is_just_starting(calibrator, monkeypatch):
     """2026-12-08: Print and measure started the calibrator and asked the pickup 0.01 s after the
     metrics were switched on: refused, the whole run stopped. Now it waits for the data."""
+    from types import SimpleNamespace
+
     GUI, c = calibrator.GUI, calibrator
+    elapsed = 0.0
+
+    def sleep(seconds):
+        nonlocal elapsed
+        elapsed += seconds
+
+    monkeypatch.setattr(GUI, "time", SimpleNamespace(monotonic=lambda: elapsed, sleep=sleep))
     dock.set_sensor_on_head(False, "confirmed")
     asked = {"n": 0}
 
