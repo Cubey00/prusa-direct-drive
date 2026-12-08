@@ -36,6 +36,7 @@ def first_photo(w, qtbot, **kw):
     start(w, steps=1)
     reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1, force=8.0)   # streams 8.3 g before the request
     folder = capture_and_save(w, qtbot, 1, **kw).parent
+    wait(qtbot, lambda: w._proc["photos"])                  # filed once its force record is complete
     data = json.loads((folder / "procedure.json").read_text())
     w._procedure_finish("Test complete", "ok", retract=False)
     return data, data["photos"][0]
@@ -63,6 +64,22 @@ def test_force_that_relaxes_during_the_capture_is_an_invalid_label(run, qtbot):
     assert "force changed 28.30 g" in rec["invalid_reason"]
 
 
+def test_a_force_value_that_arrives_just_after_the_save_still_counts(run, qtbot):
+    """2026-12-08: 19 of 22 labels invalid. The force streams at 10 Hz and the photo was filed ~20 ms
+    after its frame, before the next force value was in; now the record waits for it."""
+    w = run
+    start(w, steps=1)
+    reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1, force=8.0)
+    path = capture_and_save(w, qtbot, 1, force_after=None)
+    qtbot.wait(60)
+    assert not w._proc["photos"]                           # still waiting for the value after the capture
+    msg(w, "force", g=8.5, t=acquisition.now())            # the next 10 Hz value
+    wait(qtbot, lambda: w._proc["photos"])
+    rec = json.loads((path.parent / "procedure.json").read_text())["photos"][0]["acquisition"]
+    assert rec["valid"] is True and rec["force"]["after"]["g"] == pytest.approx(8.5)
+    w._procedure_finish("Test complete", "ok", retract=False)
+
+
 def test_no_force_after_the_capture_is_an_invalid_label(run, qtbot):
     _, photo = first_photo(run, qtbot, force_after=None)
     rec = photo["acquisition"]
@@ -84,6 +101,7 @@ def test_without_camera_timing_the_file_save_bounds_the_capture(run, qtbot):
     path = w._shots[0]
     path.write_bytes(b"tif")
     w.photo.photoSaved.emit(path, None)
+    wait(qtbot, lambda: w._proc["photos"])
     rec = json.loads((path.parent / "procedure.json").read_text())["photos"][0]["acquisition"]
     assert rec["completed"]["event"] == "file_saved" and rec["exposure"]["start_after_request"] is False
     assert "may have started before the request" in rec["exposure"]["note"]

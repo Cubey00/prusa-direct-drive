@@ -814,6 +814,8 @@ class MainWindow(QMainWindow):
 
     # ---------------- 'Print and measure' ----------------
     SEQ_SETTLE_MS = 5000                  # after FINISHED: the end G-code's last moves are done for sure
+    SEQ_PICKUP_RETRIES = 2                # a pickup refused before moving is tried again this often
+    SEQ_RETRY_MS = 10000                  # ... after this pause
 
     def print_and_measure(self):
         """'Print and measure': print the selected plate, wait until it is finished, pick up the
@@ -1683,7 +1685,26 @@ class MainWindow(QMainWindow):
         saved = acquisition.now()
         info = self.photo.feed.capture_info(path) if hasattr(self.photo.feed, "capture_info") else None
         completed, event = (info["frame_mono_s"], "frame_received") if info else (saved, "file_saved")
+        # the record is built once the first force value AFTER the capture is in (_procedure_capture_record)
+        p["acq_ready"] = {"a": a, "saved": saved, "info": info, "completed": completed, "event": event}
+        self._procedure_capture_record(p)
+
+    FORCE_AFTER_POLL_MS = 20     # how often the photo's record looks for the force value after the capture
+
+    def _procedure_capture_record(self, p, final=False):
+        """Build the photo's acquisition record. The force streams at 10 Hz but the photo is saved
+        ~20 ms after its frame, so the first value AFTER the capture is usually not in yet: built that
+        early, 19 of 22 photos (2026-12-08) had no valid force label ('no force sample after the
+        capture'). So it waits for that value (False = not yet), at most until final (the gap limit
+        has passed: then the record says why it is invalid). True = built (or nothing to build)."""
+        r = p.get("acq_ready")
+        if r is None:
+            return True
         samples = list(self._force_samples)
+        if not final and acquisition.after(samples, r["completed"]) is None:
+            return False
+        p.pop("acq_ready")
+        a, saved, info, completed, event = r["a"], r["saved"], r["info"], r["completed"], r["event"]
         extra = [f"live force stale at the request: {a['force_stale']}"] if a["force_stale"] else []
         rec = acquisition.record(
             source="measure_procedure", requested=a["requested"], completed=completed, completed_event=event,
@@ -1702,6 +1723,7 @@ class MainWindow(QMainWindow):
         rec["file_saved"] = acquisition.stamp(saved)
         p["pending"]["acquisition"] = rec
         p["pending"]["label_valid"] = rec["valid"]
+        return True
 
     def _on_procedure_photo(self, path, error):
         p = self._proc
@@ -1715,6 +1737,12 @@ class MainWindow(QMainWindow):
                     error = f"{Path(path).name} is empty"
             except (OSError, TypeError) as e:
                 error = f"{p['photo_name']} is not on disk after saving ({e})"
+        if not error and "acq_ready" in p:
+            # wait (the bed stands still) for the force value after the capture, at most the gap limit
+            late = acquisition.now() - p["acq_ready"]["completed"] > p["label_limits"].max_force_gap_s + 0.05
+            if not self._procedure_capture_record(p, final=late):
+                QTimer.singleShot(self.FORCE_AFTER_POLL_MS, self, lambda: self._on_procedure_photo(path, error))
+                return
         self._timeout_token += 1
         if error:
             self._procedure_photo_failed(error)
@@ -1971,7 +1999,18 @@ class MainWindow(QMainWindow):
     def _measure_done(self, text, level):
         was = self._measuring
         self._measuring = None
-        if self._seq is not None and level == "error" and (
+        q = self._seq
+        if (q is not None and level == "error" and q["stage"] == "pickup" and was == "sensor pickup"
+                and dock.sensor_in_holder() and q.get("pickup_tries", 0) < self.SEQ_PICKUP_RETRIES):
+            # refused before anything moved (the sensor is still in its holder for sure): try again by
+            # itself instead of stopping the run (2026-12-08 the user had to press Home and measure)
+            q["pickup_tries"] = q.get("pickup_tries", 0) + 1
+            q["stage"] = "settle"
+            text = (f"{text} Trying the pickup again in {self.SEQ_RETRY_MS // 1000} s "
+                    f"({q['pickup_tries']} of {self.SEQ_PICKUP_RETRIES}).")
+            level = "busy"
+            QTimer.singleShot(self.SEQ_RETRY_MS, self, self._seq_pickup)
+        elif self._seq is not None and level == "error" and (
                 (self._seq["stage"] == "print" and was == "park head")
                 or (self._seq["stage"] == "home" and was in ("park head", "home all"))
                 or (self._seq["stage"] == "pickup" and was == "home x/y")

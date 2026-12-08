@@ -498,11 +498,19 @@ class App:
 
     PICKUP_SETTLE_S = 0.5       # head still after the pickup before the load cell is read
     PICKUP_SAMPLES = 100        # load cell samples averaged before / after a pickup
+    PICKUP_DATA_WAIT_S = 15.0   # how long the pickup waits for fresh load cell data (calibrator just started)
 
     def _still_load_g(self, when):
         """Untared load cell value in grams, averaged over fresh samples with the head standing
-        still. Raises ValueError when the load cell data is missing or stale."""
+        still. Raises ValueError when the load cell data is missing or stale for longer than
+        PICKUP_DATA_WAIT_S: right after the calibrator starts (Print and measure) the metrics are
+        switched on only milliseconds before the pickup asks (2026-12-08: refused 0.01 s after M334
+        and the whole Print and measure stopped), so it waits for them first."""
+        deadline = time.monotonic() + self.PICKUP_DATA_WAIT_S
         problem = telemetry_problem(self.gauge)
+        while problem and time.monotonic() < deadline:
+            time.sleep(0.05)
+            problem = telemetry_problem(self.gauge)
         if problem:
             raise ValueError(f"cannot check the pickup with the load cell ({when}): {problem}")
         n = self.PICKUP_SAMPLES

@@ -22,7 +22,7 @@ def seq(run, plate, monkeypatch):
     gcode.write_bytes(b"gcode")
     w._selected_plate = lambda: (gcode, "out plate 1")
     w.printer.plate_source = w._selected_plate
-    w.SEQ_SETTLE_MS = 0
+    w.SEQ_SETTLE_MS = w.SEQ_RETRY_MS = 0
     s = w.server
     s.pickups = []
     s.dock_pickup = lambda: s.pickups.append(True) or True
@@ -134,10 +134,42 @@ def test_a_failed_pickup_ends_it_with_a_notification(seq, qtbot):
     w.print_and_measure()
     printer_says(w, "FINISHED", finished=True)
     wait(qtbot, lambda: w.server.pickups)
-    msg(w, "goto_done", label="sensor pickup", ok=False, message="Could not read the head position.")
+    for n in range(1, w.SEQ_PICKUP_RETRIES + 2):        # refused before moving: tried again, then stop
+        wait(qtbot, lambda: len(w.server.pickups) == n)
+        msg(w, "goto_done", label="sensor pickup", ok=False, message="Could not read the head position.")
     wait(qtbot, lambda: w._seq is None)
+    assert len(w.server.pickups) == w.SEQ_PICKUP_RETRIES + 1
     assert w._sent[0][0] == "Print and measure stopped" and "head position" in w._sent[0][1]
     assert not w.server.home_only
+
+
+def test_a_pickup_refused_before_moving_is_tried_again(seq, qtbot):
+    """2026-12-08: the pickup was refused (no load cell data yet) and the run stopped; the user had
+    to press Home and measure. Refused before moving = still in the holder: try again by itself."""
+    w = seq
+    w.measure.n_steps.setValue(1)
+    w.print_and_measure()
+    printer_says(w, "FINISHED", finished=True)
+    wait(qtbot, lambda: w.server.pickups)
+    msg(w, "goto_done", label="sensor pickup", ok=False, message="No load cell data received.")
+    wait(qtbot, lambda: len(w.server.pickups) == 2)        # again, by itself
+    assert w._seq is not None and not w._sent
+    msg(w, "goto_done", label="sensor pickup", ok=True, message="Sensor picked up.")
+    rehome(w, qtbot)
+    wait(qtbot, lambda: w._cals)
+
+
+def test_a_pickup_that_moved_and_failed_is_not_tried_again(seq, qtbot):
+    """Moved but not detected: the sensor may be on the head (state unknown): a person must look."""
+    import dock
+    w = seq
+    w.print_and_measure()
+    printer_says(w, "FINISHED", finished=True)
+    wait(qtbot, lambda: w.server.pickups)
+    dock.set_state(dock.UNKNOWN, "test: the pickup moved but the load cell saw no change")
+    msg(w, "goto_done", label="sensor pickup", ok=False, message="the sensor was NOT picked up")
+    wait(qtbot, lambda: w._seq is None)
+    assert len(w.server.pickups) == 1 and w._sent[0][0] == "Print and measure stopped"
 
 
 def test_a_failed_calibration_ends_it_without_measuring(seq, qtbot):

@@ -50,7 +50,13 @@ def save_photo(w, qtbot, n, steady=True):
         msg(w, "force", g=w._live_force[-1], t=acquisition.now())
     path.write_bytes(b"II*\x00" + bytes(16))                 # a TIFF header, enough for validate_run
     w.photo.photoSaved.emit(path, None)
+    wait(qtbot, lambda: filed(w, p, path))     # without a force value after it: filed after the gap limit
     return path
+
+
+def filed(w, p, path):
+    """The photo is in the run's records (it waits for the force value after its capture)."""
+    return w._proc is not p or any(r.get("file") == path.name for r in p["photos"] + p["failed_photos"])
 
 
 def start(w, steps, step_mm=0.1, max_g=300.0):

@@ -235,7 +235,7 @@ class _FakeCalibrator:
         self.link = SimpleNamespace(send_goto_done=lambda label, ok, text: self.answers.append((label, ok, text)))
         self.root = SimpleNamespace(after=lambda ms, f: None)
         self.gauge = _FakeGauge()
-        self.PICKUP_SETTLE_S, self.PICKUP_SAMPLES = 0.0, 10
+        self.PICKUP_SETTLE_S, self.PICKUP_SAMPLES, self.PICKUP_DATA_WAIT_S = 0.0, 10, 0.2
         self._still_load_g = lambda when: GUI.App._still_load_g(self, when)
 
     def _wait_for_printer(self, what):
@@ -332,6 +332,22 @@ def test_pickup_without_fresh_load_cell_data_does_not_move(calibrator):
     GUI.App.link_dock(c, "dock_pickup")
     assert c.answers[-1][:2] == ("sensor pickup", False) and "Load cell data lost" in c.answers[-1][2]
     assert c.moves == [] and dock.state() == dock.IN_HOLDER
+
+
+def test_pickup_waits_for_load_cell_data_that_is_just_starting(calibrator):
+    """2026-12-08: Print and measure started the calibrator and asked the pickup 0.01 s after the
+    metrics were switched on: refused, the whole run stopped. Now it waits for the data."""
+    GUI, c = calibrator.GUI, calibrator
+    dock.set_sensor_on_head(False, "confirmed")
+    asked = {"n": 0}
+
+    def starting(max_age_s):                    # no data the first few looks, then the stream runs
+        asked["n"] += 1
+        return "No load cell data received (UDP metrics from the printer)." if asked["n"] <= 3 else None
+    c.gauge.telemetry_problem = starting
+    GUI.App.link_dock(c, "dock_pickup")
+    assert c.answers[-1][:2] == ("sensor pickup", True), c.answers[-1]
+    assert c.moves and dock.state() == dock.ON_HEAD
 
 
 def test_pickup_verdict():
