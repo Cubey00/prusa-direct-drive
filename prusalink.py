@@ -41,6 +41,8 @@ class PrintStatus:
     temp_nozzle: float = None
     temp_bed: float = None
     target_bed: float = None
+    message: str = None             # the printer's own words (status_printer.message), e.g. why ATTENTION
+    raw: dict = None                # the whole /api/v1/status answer, to log what the printer said
 
     @property
     def active(self):
@@ -64,6 +66,17 @@ def fmt_duration(seconds):
     seconds = int(seconds)
     h, m = divmod(seconds // 60, 60)
     return f"{h}h{m:02d}m" if h else f"{m}m{seconds % 60:02d}s"
+
+
+def printer_message(printer):
+    """What the printer says about its state in PrusaLink's status (status_printer.message, and
+    status_connect.message when Connect has a problem), or None."""
+    parts = []
+    for key in ("status_printer", "status_connect"):
+        s = printer.get(key)
+        if isinstance(s, dict) and str(s.get("message") or "").strip():
+            parts.append(str(s["message"]).strip())
+    return "; ".join(parts) or None
 
 
 class PrusaLink:
@@ -103,7 +116,8 @@ class PrusaLink:
         p, j = d.get("printer", {}), d.get("job") or {}
         st = PrintStatus(state=p.get("state", "UNKNOWN"), job_id=j.get("id"), progress=j.get("progress"),
                          time_remaining=j.get("time_remaining"), time_printing=j.get("time_printing"),
-                         temp_nozzle=p.get("temp_nozzle"), temp_bed=p.get("temp_bed"), target_bed=p.get("target_bed"))
+                         temp_nozzle=p.get("temp_nozzle"), temp_bed=p.get("temp_bed"), target_bed=p.get("target_bed"),
+                         message=printer_message(p), raw=d)
         if st.job_id is not None:
             st.file = self.job_file()
         return st

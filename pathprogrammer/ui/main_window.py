@@ -936,8 +936,40 @@ class MainWindow(QMainWindow):
             self.measure.set_status("Print and measure: the print is finished; picking up the sensor head "
                                     "in a moment, then calibrating and measuring...", "busy")
             QTimer.singleShot(self.SEQ_SETTLE_MS, self, self._seq_pickup)
-        elif q["seen_printing"] and st.state in ("STOPPED", "ERROR", "ATTENTION"):
+        elif q["seen_printing"] and st.state in ("STOPPED", "ERROR"):
             self._seq_fail(f"The print ended as {st.state}; nothing was measured.")
+        elif st.state == "ATTENTION":
+            # the printer waits for someone (a question on its screen): the print is not over, so the
+            # run keeps waiting (2026-12-08 a short ATTENTION right after the start ended it, and the
+            # print then went on without being measured); one phone notification per episode
+            if not q.get("attention"):
+                q["attention"] = True
+                said = getattr(st, "message", None)
+                why = f" The printer says: {said}." if said else " See its screen."
+                logged = self._log_printer_attention(st)
+                text = (f"Print and measure: the printer asks for attention.{why} It waits; the measuring "
+                        "follows once the print is finished." + (f" Printer status saved in {logged}." if logged else ""))
+                self.measure.set_status(text, "error")
+                if self.notifier.configured():
+                    self.notifier.send(f"{q['plate']}: the printer asks for attention.{why} Print and measure "
+                                       "keeps waiting.", "Printer needs attention", priority=4, tags=("warning",))
+        if st.state != "ATTENTION":
+            q["attention"] = False
+
+    def _log_printer_attention(self, st):
+        """Write the printer's whole PrusaLink status of an ATTENTION into logs/, so it can be looked up
+        later what the printer said (2026-12-08 nobody knew why it asked). Returns the file or None."""
+        raw = getattr(st, "raw", None)
+        if not raw:
+            return None
+        try:
+            folder = Path(machine_settings.project_path("logs"))
+            folder.mkdir(parents=True, exist_ok=True)
+            path = folder / f"printer_attention_{datetime.now():%Y-%m-%d_%H-%M-%S}.json"
+            path.write_text(json.dumps(raw, indent=1, default=str), encoding="utf-8")
+            return path
+        except (OSError, TypeError, ValueError):
+            return None
 
     def _seq_pickup(self):
         if self._seq is None or self._seq["stage"] != "settle":

@@ -333,6 +333,9 @@ class PrinterBox(QGroupBox):
         text = f"Printer: <b>{st.state}</b>"
         if st.file:
             text += f" &nbsp; {st.file}"
+        if st.message and st.state not in ("IDLE", "PRINTING", "FINISHED"):
+            import html
+            text += f"<br>The printer says: {html.escape(st.message)}"
         if was is not None and was.state == "PRINTING" and st.state == "FINISHED":
             self._finished_note = True
             self.finished_at = now

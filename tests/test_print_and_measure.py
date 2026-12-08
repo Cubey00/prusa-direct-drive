@@ -53,10 +53,10 @@ def rehome(w, qtbot):
     msg(w, "goto_done", label="home x/y", ok=True, message="X and Y homed again.")
 
 
-def printer_says(w, state, finished=False, progress=None):
+def printer_says(w, state, finished=False, progress=None, message=None, raw=None):
     if finished:
         w.printer.finished_at = time.time() + 1
-    w._seq_status(SimpleNamespace(state=state, progress=progress))
+    w._seq_status(SimpleNamespace(state=state, progress=progress, message=message, raw=raw))
 
 
 def test_prints_picks_up_measures_everything_and_notifies(seq, qtbot):
@@ -118,6 +118,28 @@ def test_an_old_finished_state_does_not_start_the_pickup(seq, qtbot):
     printer_says(w, "FINISHED")                                 # still shown just after the upload
     qtbot.wait(50)
     assert w._seq["stage"] == "printing" and not w.server.pickups
+
+
+def test_attention_during_the_print_does_not_end_it(seq, qtbot, monkeypatch, tmp_path):
+    """2026-12-08: a short ATTENTION right after the start ended Print and measure, the print went on
+    and nothing was measured. ATTENTION waits for someone at the printer: keep waiting, and say (and
+    keep) what the printer said."""
+    import machine_settings
+    w = seq
+    monkeypatch.setattr(machine_settings, "project_path", lambda p: tmp_path / p)
+    w.print_and_measure()
+    printer_says(w, "PRINTING", progress=1)
+    raw = {"printer": {"state": "ATTENTION", "status_printer": {"ok": False, "message": "Filament runout"}}}
+    printer_says(w, "ATTENTION", message="Filament runout", raw=raw)
+    printer_says(w, "ATTENTION", message="Filament runout", raw=raw)
+    assert w._seq is not None and w._seq["stage"] == "printing"
+    assert [t for t, _ in w._sent] == ["Printer needs attention"]          # once per episode
+    assert "Filament runout" in w._sent[0][1] and "Filament runout" in w.measure.status.text()
+    logs = list((tmp_path / "logs").glob("printer_attention_*.json"))
+    assert len(logs) == 1 and json.loads(logs[0].read_text())["printer"]["status_printer"]["message"] == "Filament runout"
+    printer_says(w, "PRINTING", progress=50)
+    printer_says(w, "FINISHED", finished=True)
+    wait(qtbot, lambda: w.server.pickups)                                   # and on it goes
 
 
 def test_a_stopped_print_ends_it_with_a_notification(seq, qtbot):

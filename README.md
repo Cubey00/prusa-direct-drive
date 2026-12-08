@@ -278,7 +278,11 @@ then **Do whole measuring procedure** with the settings in the Measure box (max 
 step, steps; or the Tactile MNIST protocol). When it is done, or when a step
 fails, your phone gets a notification. Before printing it checks that the measuring can work:
 the plate to be printed is the open plate, the camera is connected, the cones are calibrated and
-at least one part is in reach; otherwise nothing is printed. While it runs the button reads
+at least one part is in reach; otherwise nothing is printed. A print that is stopped or ends in
+an error ends it; a printer that asks for attention (ATTENTION, a question on its screen) does not:
+you get one notification (with what the printer says, if it says anything; the printer's whole
+status is saved in `logs/printer_attention_<date_time>.json`) and it goes on once the print is
+finished. While it runs the button reads
 **Cancel print and measure**: that stops the automatic steps (a running print goes on; STOP in
 Measure stops the sensor). Keep the app open and the laptop awake for the whole run.
 

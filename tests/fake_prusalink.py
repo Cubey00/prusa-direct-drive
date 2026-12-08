@@ -54,6 +54,8 @@ class FakePrinter:
                 if self.path == "/api/v1/status":
                     body = {"printer": {"state": fake.state, "temp_nozzle": 215.0, "temp_bed": 60.0,
                                         "target_bed": fake.target_bed}}
+                    if getattr(fake, "printer_message", None):     # what the printer says (ATTENTION)
+                        body["printer"]["status_printer"] = {"ok": False, "message": fake.printer_message}
                     if fake.job and fake.state != "FINISHED":
                         body["job"] = {k: fake.job[k] for k in ("id", "progress", "time_remaining",
                                                                 "time_printing")}

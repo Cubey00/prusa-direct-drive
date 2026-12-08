@@ -29,6 +29,15 @@ def test_status_when_idle(printer):
     assert st.state == "IDLE" and st.can_start and not st.active and st.job_id is None
 
 
+def test_status_carries_what_the_printer_says(printer):
+    printer.state, printer.printer_message = "ATTENTION", "Filament runout"
+    st = PrusaLink(printer.host, api_key=API_KEY).status()
+    assert st.state == "ATTENTION" and st.message == "Filament runout"
+    assert st.raw["printer"]["status_printer"]["message"] == "Filament runout"
+    printer.printer_message = None
+    assert PrusaLink(printer.host, api_key=API_KEY).status().message is None
+
+
 def test_upload_prints_and_status_follows(printer, gcode):
     link = PrusaLink(printer.host, api_key=API_KEY)
     remote = link.upload(gcode, "testset_plate_01.bgcode")
