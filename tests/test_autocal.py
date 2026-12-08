@@ -589,6 +589,16 @@ def test_a_lost_cone_is_skipped_and_the_other_two_calibrate(sim, qtbot):
     assert set(measure.machine_points(None, s, manifest)[0]) == {"F1", "F2", "F3"}
 
 
+def test_the_last_cone_lost_finishes_with_the_other_two(sim, qtbot):
+    """2026-12-08: the skipped cone was the last in the queue and the run hung."""
+    w, truth, fids = sim
+    _all_three_truth(truth, fids)
+    w.server.lost = ("F3",)                                         # no saved cones: F3 goes last
+    text = _calibrate_all(w, qtbot)
+    assert "successful" in text and "Cone 3 skipped" in text, text
+    assert machine_settings.load().calibration.cone_position("F3") is None
+
+
 def test_touching_the_plate_far_below_the_tip_counts_as_a_lost_cone(sim, qtbot):
     w, truth, fids = sim
     _all_three_truth(truth, fids)

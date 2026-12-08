@@ -191,14 +191,22 @@ def park_plan(dock, here):
     right of the holder; the G28 then homes Y towards the door at that X, then X (then Z). Straight
     back first only if the head is in front of the line-up row (e.g. still at the pickup spot).
     No move back to the park row afterwards (the user, 2026-12-07: the homing drives Y anyway),
-    so [dock] park Y is not used."""
+    so [dock] park Y is not used. The bed goes down to at least the pickup height FIRST: on
+    2026-12-08 an automatic calibration had left the sensor pressed on the plate (Z 50) and
+    "Home and measure" dragged it 23 mm sideways until the force guard dropped the bed."""
     x, y, _ = here
-    plan = []
+    plan = [_bed_down(dock, here)]
     if y < dock.lineup_y:
         plan.append(Move(y=dock.lineup_y, speed=dock.slow_speed, why="straight back, behind the holder"))
     kx = dock.park[0]
     plan.append(Move(x=kx, speed=dock.fast_speed, why="along the door, right of the holder"))
     return plan
+
+
+def _bed_down(dock, here):
+    """The bed down to at least the pickup height (never up): the sensor clear of the plate, the
+    cones and the holder."""
+    return Move(z=max(here[2], dock.pickup[2]), why="bed down: the sensor clear of the plate")
 
 
 def rehome_plan(dock, here, park=True):
@@ -207,8 +215,7 @@ def rehome_plan(dock, here, park=True):
     (park, when the head position is known) the head right of the holder as in park_plan: back
     first if in front, then X along the door. The firmware's G28 then homes Y towards the door
     at that X, clear of the holder, and then X."""
-    plan = [Move(z=max(here[2], dock.pickup[2]), why="bed down: the sensor clear of the plate")]
-    return plan + (park_plan(dock, here) if park else [])
+    return park_plan(dock, here) if park else [_bed_down(dock, here)]
 
 
 def run(plan, move, wait=time.sleep):

@@ -693,7 +693,11 @@ class App:
         self.motion.halt()      # drop queued nudges
         self.root.after(0, lambda: self.alert("FORCE LIMIT: bed dropped"))
         if self.link is not None:   # hidden calibrator: the path programmer shows why the bed dropped
-            self.link.send_status(False, f"{GUARD_STATUS}: more than {SETTINGS.forces.guard_trip_g:.0f} g measured, "
+            import gantry_controls
+            level = gantry_controls.last_trip["level_g"] or SETTINGS.forces.guard_trip_g
+            during = gantry_controls.last_trip["during"]
+            self.link.send_status(False, f"{GUARD_STATUS}: more than {level:.0f} g measured"
+                                         f"{f' during the {during}' if during else ''}, "
                                          f"bed dropped at most {SETTINGS.forces.guard_drop_mm:.0f} mm. It drops "
                                          "again only after a new move.")
 

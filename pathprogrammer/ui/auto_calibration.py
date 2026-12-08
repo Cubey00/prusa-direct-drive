@@ -486,8 +486,12 @@ class AutoCalibration(QObject):
             lost = "; ".join(f"cone {c[1]}: {w}" for c, w in self.skipped.items())
             return self._end(False, f"Automatic calibration stopped: fewer than {MIN_CONES} cones found "
                                     f"({lost}). See the photos in {self.folder}.", "error")
-        self._say(f"Automatic calibration: cone {self.cone[1]} skipped ({why}); going on with cone "
-                  f"{self.queue[0][1]}...", "busy")
+        if self.queue:
+            self._say(f"Automatic calibration: cone {self.cone[1]} skipped ({why}); going on with cone "
+                      f"{self.queue[0][1]}...", "busy")
+        # the last cone skipped: _next_cone finishes with the cones found (2026-12-08: the text above
+        # read queue[0] of an empty queue, the error vanished in the Qt slot and the run hung until
+        # the 2-minute 'no answer from the printer')
         self._next_cone()
 
     def _cone_done(self, x, y, reached, approx=None):

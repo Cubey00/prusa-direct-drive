@@ -451,6 +451,9 @@ def read_position_snapshot(*, cancel=None):
 
 _homing = threading.Event()  # set while G28 runs; force_guard trips only above homing_trip_g then
 _high_guard = threading.Event()  # set while the sensor is picked up (dock): same higher trip level
+# the trip level of the force guard's last trip and what it guarded ("homing", "sensor pickup" or
+# None): the message names the level that applied (2026-12-08 it said 1200 g for a 2000 g trip)
+last_trip = {"level_g": None, "during": None}
 
 
 @contextlib.contextmanager
@@ -651,6 +654,8 @@ def force_guard(gauge, trip_g=500.0, release_g=50.0, window=16, on_trip=None, st
                 if was_under and _moves[0] != moves_at_drop:
                     armed = True
             if armed and f > level:
+                last_trip.update(level_g=level, during="homing" if _homing.is_set() else
+                                 "sensor pickup" if _high_guard.is_set() else None)
                 if on_trip:
                     on_trip()
                 _guard_thread.dropping = True

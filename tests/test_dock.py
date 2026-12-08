@@ -44,12 +44,20 @@ def test_pickup_from_in_front_of_the_line_goes_back_first():
 
 def test_park_goes_along_the_door_first_and_ends_right_of_the_holder():
     m = moves(dock.park_plan(D, (60.0, 120.0, 80.0)))
-    assert m[0].x == D.park[0] and m[0].y is None              # X first, parallel to the door
-    assert len(m) == 1                                         # no move back afterwards
-    assert not D.in_keepout(m[0].x)
-    assert all(s.z is None for s in m)
+    assert m[0].z == max(80.0, D.pickup[2]) and m[0].x is None and m[0].y is None   # bed down first
+    assert m[1].x == D.park[0] and m[1].y is None              # then X, parallel to the door
+    assert len(m) == 2                                         # no move back afterwards
+    assert not D.in_keepout(m[1].x)
+    assert all(s.z is None for s in m[1:])
     m = moves(dock.park_plan(D, (D.pickup[0], D.pickup[1], 80.0)))   # still at the pickup spot
-    assert m[0].y == D.lineup_y and m[0].x is None and m[1].x == D.park[0]
+    assert m[1].y == D.lineup_y and m[1].x is None and m[2].x == D.park[0]
+
+
+def test_park_lowers_the_bed_before_it_moves_sideways():
+    """2026-12-08: the sensor still pressed on the plate (Z 50) was dragged sideways by the park."""
+    m = moves(dock.park_plan(D, (172.0, 111.3, 50.33)))
+    assert m[0].z == D.pickup[2] and m[0].x is None and m[0].y is None
+    assert moves(dock.park_plan(D, (172.0, 111.3, 150.0)))[0].z == 150.0   # never raises the bed
 
 
 def test_state_file_and_homing_guard(monkeypatch):

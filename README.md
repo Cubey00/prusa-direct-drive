@@ -204,7 +204,8 @@ The upstream repository and mesh dataset license are recorded in the
    **towards the door first**, at whatever X the head is, and in front of the holder it would
    drive into it (the firmware always homes Y before X; even `G28 X` homes Y first, so the order
    cannot be changed in the G-code). When the app knows where the head is (the printer connection
-   is open and the head is homed or was picked up), it first moves the head **along the door to
+   is open and the head is homed or was picked up), it first lowers the bed to the pickup height
+   (so the sensor is clear of the plate) and then moves the head **along the door to
    the right** of the holder (`[dock] park` X; it stays where it is in Y), and only then
    starts the print: its homing then goes Y towards the door at a safe X, then X, then Z. It
    assumes the head is never far left in front of the holder (the printer never goes there).

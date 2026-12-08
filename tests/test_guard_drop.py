@@ -165,6 +165,7 @@ def test_during_homing_the_guard_trips_only_above_the_homing_level(monkeypatch):
         gauge.force = 2100.0
         time.sleep(0.3)
         assert drops() == 1                            # above 2000 g: drops
+        assert gc.last_trip == {"level_g": 2000.0, "during": "homing"}   # the message names this level
     finally:
         gc._homing.clear()
         stop.set()
@@ -190,6 +191,7 @@ def test_during_the_sensor_pickup_the_guard_also_uses_the_homing_level(monkeypat
         pickup.__exit__(None, None, None)
         time.sleep(0.3)
         assert any(c.startswith("G1 Z") for c in sent)              # after it: the normal level again
+        assert gc.last_trip == {"level_g": 500, "during": None}
     finally:
         gc._high_guard.clear()
         stop.set()
