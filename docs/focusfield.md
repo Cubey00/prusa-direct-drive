@@ -593,6 +593,14 @@ Duplicates, reordered/queued frames and counter resets fail; gaps are recorded r
 than inventing exposures. A counter reset requires a fresh run. The host sequence is
 process-local and **not** a device exposure counter.
 
+Exception: a camera backend that declares `RESTART_RESETS_FRAME_IDS` (macOS/Aravis: each
+restart frees the old stream with its buffers and the USB3 Vision block ID starts over;
+on 2026-12-08 this failed every run at its second position) gets a new
+`device_stream_epoch` per restart. IDs must still increase within an epoch, epochs only
+go up, the gap across a restart is recorded as unknown (`device_frame_gap` null), and a
+frame whose `scc_host_received_monotonic_ns` lies before the restart is refused. Run
+validation applies the same rule. Backends without the flag (IDS peak) are unchanged.
+
 Restart/discard completion and the last discarded device ID are saved with every
 accepted adapter frame. Restart failure is fatal. Device timestamps/units and their
 unsynchronized clock domain are saved where available; the driver does not assert that

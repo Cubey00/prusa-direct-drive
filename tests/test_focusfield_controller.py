@@ -69,6 +69,41 @@ def test_coarse_equal_timestamp_scan_preserves_order_for_offline_analysis(rig, m
     validate_run(rig.writer.path, rig.writer.manifest, rig.recipe)
 
 
+class RestartingCamera(FakeCamera):
+    """Frame IDs start over on every fresh(), as on macOS; each frame carries its stream epoch."""
+
+    def __init__(self):
+        super().__init__()
+        self.epoch = self.next_id = 0
+
+    def fresh(self):
+        super().fresh()
+        self.epoch += 1
+        self.next_id = 0
+
+    def capture(self):
+        capture = super().capture()
+        self.next_id += 1
+        capture.metadata.update(device_frame_id=self.next_id, device_stream_epoch=self.epoch)
+        return capture
+
+
+def test_a_scan_whose_camera_restarts_its_frame_counter_completes_and_validates(rig):
+    from focusfield.reports import validate_run
+    rig.camera = RestartingCamera()
+    result = rig.run(analyze=False)
+    assert result.state == "COMPLETED", result.message
+    frames = rig.writer.manifest["frames"]
+    assert [f["device_frame_id"] for f in frames[:4]] == [1, 2, 1, 2]
+    validate_run(rig.writer.path, rig.writer.manifest, rig.recipe)
+    frames[2]["device_stream_epoch"] = 1          # same epoch as the frame before, yet the ID drops
+    with pytest.raises(ValueError, match="device frame ID"):
+        validate_run(rig.writer.path, rig.writer.manifest, rig.recipe)
+    frames[2]["device_stream_epoch"], frames[3]["device_stream_epoch"] = 2, 1
+    with pytest.raises(ValueError, match="epoch moved backwards"):
+        validate_run(rig.writer.path, rig.writer.manifest, rig.recipe)
+
+
 def test_insufficient_storage_blocks_motion(rig, monkeypatch):
     from types import SimpleNamespace
     monkeypatch.setattr('focusfield.data.shutil.disk_usage', lambda _: SimpleNamespace(free=0))
