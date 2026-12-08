@@ -8,6 +8,7 @@ import os
 import sys
 import threading
 import time
+from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
 
@@ -89,11 +90,21 @@ def photo_name(when=None):
     return f"photo_{when:%Y%m%d_%H%M%S}_{when.microsecond // 1000:03d}.tif"
 
 
+@dataclass(frozen=True)
+class CameraSettingsResult:
+    revision: int
+    exposure_us: float | None = None
+    gain: float | None = None
+    exposure_limits_us: tuple[float, float] | None = None
+    gain_unit: str | None = None
+    error: str = ""
+
+
 class CameraFeed:
     def __init__(self, on_frame, on_state, on_saved, open_camera=default_camera, on_stats=None):
         """on_frame(array) small preview; on_state(connected, message); on_saved(path, error or None);
-        on_stats(dict) the dynamic range per channel inside the sensor circle (roi_stats.dynamic_range
-        of the FULL frame, in camera counts), just before each preview."""
+        on_stats(dict, CameraSettingsResult) the full frame's sensor-circle statistics and the
+        configuration that was in effect when the feed acquired it, just before each preview."""
         self.on_frame, self.on_state, self.on_saved = on_frame, on_state, on_saved
         self.on_stats = on_stats
         self.roi = Roi()
@@ -107,6 +118,7 @@ class CameraFeed:
         self._lock = threading.Lock()
         self._settings = {}              # exposure_us / gain to apply (again after every reconnect)
         self._settings_changed = False
+        self._settings_revision = 0
         self.connected = False
 
     @staticmethod
@@ -180,26 +192,39 @@ class CameraFeed:
                 self._captures.pop(next(iter(self._captures)))
 
     def set_settings(self, exposure_us=None, gain=None):
-        """Exposure time (us) and gain; applied in the feed thread, also to a camera plugged in later."""
+        """Queue exposure (us) and gain for the feed thread and return the request revision."""
         with self._lock:
             if exposure_us is not None:
                 self._settings["exposure_us"] = float(exposure_us)
             if gain is not None:
                 self._settings["gain"] = float(gain)
             self._settings_changed = True
+            self._settings_revision += 1
+            return self._settings_revision
 
     def _apply_settings(self, cam):
         with self._lock:
             settings, self._settings_changed = dict(self._settings), False
+            revision = self._settings_revision
+        set_photo_settings = getattr(cam, "set_photo_settings", None)
+        if settings and set_photo_settings is not None:
+            try:
+                applied, limits = set_photo_settings(exposure_us=settings.get("exposure_us"),
+                                                     gain=settings.get("gain"))
+            except Exception as e:
+                return CameraSettingsResult(revision, error=str(e) or type(e).__name__)
+            return CameraSettingsResult(revision, applied.exposure_us, applied.gain, limits, applied.gain_unit)
+
         problems = []
         for key, setter in (("exposure_us", "set_exposure"), ("gain", "set_gain")):
             if key in settings:
                 try:
                     getattr(cam, setter)(settings[key])
                 except Exception as e:
-                    problems.append(f"{'exposure' if key == 'exposure_us' else 'gain'}: {e}")
-        if problems:
-            self._set_state(True, "Camera connected; not configured: " + "; ".join(problems))
+                    control = "exposure" if key == "exposure_us" else "gain"
+                    problems.append(f"{control}: {str(e) or type(e).__name__}")
+        return CameraSettingsResult(revision, settings.get("exposure_us"), settings.get("gain"),
+                                    error="; ".join(problems))
 
     def _set_state(self, connected, message):
         self.connected = connected
@@ -209,6 +234,7 @@ class CameraFeed:
         cam = None
         saver = ImageSaver(self.on_saved)
         last_error = None
+        applied = CameraSettingsResult(0)
         try:
             while not self._stop.is_set():
                 if cam is None:
@@ -222,10 +248,11 @@ class CameraFeed:
                         self._stop.wait(RETRY_S)
                         continue
                     last_error = None
-                    self._set_state(True, "Camera connected")
                     self._settings_changed = True
                 if self._settings_changed:
-                    self._apply_settings(cam)
+                    applied = self._apply_settings(cam)
+                    self._set_state(True, f"Camera connected; not configured: {applied.error}"
+                                    if applied.error else "Camera connected")
                 try:
                     frame = cam.snap()
                 except Exception as e:
@@ -282,7 +309,7 @@ class CameraFeed:
                         saver.put(frame, path)
                 if self.on_stats is not None:
                     try:
-                        self.on_stats(dynamic_range(frame, self.roi, high_pct=self.high_pct))
+                        self.on_stats(dynamic_range(frame, self.roi, high_pct=self.high_pct), applied)
                     except Exception as e:      # noqa: BLE001  statistics never stop the feed
                         print(f"Image statistics failed: {e}")
                 self.on_frame(preview_of(frame))
