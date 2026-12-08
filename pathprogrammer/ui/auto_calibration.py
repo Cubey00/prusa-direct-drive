@@ -94,7 +94,7 @@ class AutoCalibration(QObject):
         self.travel_z = tallest + self.settings.sensor.hover_clearance - self.settings.sensor.offset[2]
         # a cone with a saved position first: the other one is then predicted from it
         self._tries = {}
-        self.queue = sorted(cones, key=lambda c: self.settings.calibration.cone_position(c) is None)
+        self.queue = sorted(cones, key=lambda c: self._saved(c) is None)
         # a cone can come loose from the plate: then it is skipped, and a two-cone run tries the
         # cone it left out instead
         self.spare = [c for c in calibration.POINTS if c in self.fids and c not in cones]
@@ -158,6 +158,11 @@ class AutoCalibration(QObject):
                              "the USB cable in?).", "error")
 
     # ---------------- per cone ----------------
+    def _saved(self, name):
+        """The saved head position on this cone, moved to where the cone lies on THIS plate (a
+        plate sliced with another layout has it elsewhere)."""
+        return self.settings.calibration.cone_position(name, bed=machine_settings.cone_bed(self.fids, name))
+
     def _expected(self, name):
         """(x, y, contact z) where the sensor should meet this cone's tip: the saved position, moved
         by how far the cones measured in this run lay from their saved positions (the plate or the
@@ -165,16 +170,16 @@ class AutoCalibration(QObject):
         centre); else from a cone measured in this run plus the distance between the two on the
         plate, else from the sensor offset (a guess until it has been measured)."""
         self.search_mm = SEARCH_MM
-        pos = self.settings.calibration.cone_position(name)
+        pos = self._saved(name)
         if pos:
             shifts = [(r["x"] - s[0], r["y"] - s[1]) for p, r in self.results.items()
-                      if (s := self.settings.calibration.cone_position(p))]
+                      if (s := self._saved(p))]
             if shifts:
                 sx, sy = np.mean(shifts, axis=0)
                 self.log.setdefault("shift_applied_mm", {})[name] = [round(float(sx), 3), round(float(sy), 3)]
                 return pos[0] + float(sx), pos[1] + float(sy), pos[2]
             return pos
-        known = {p: self.settings.calibration.cone_position(p) for p in calibration.POINTS}
+        known = {p: self._saved(p) for p in calibration.POINTS}
         known.update({p: (r["x"], r["y"], r["z"]) for p, r in self.results.items()})   # this run first
         pred, _ = calibration.predict_cone(name, self.fids, known,
                                            prefer=tuple(self.results) + ("F2", "F1", "F3"))
@@ -558,7 +563,8 @@ class AutoCalibration(QObject):
         off_z = round(sum(self.fids[p]["z"] - self.results[p]["z"] for p in names) / len(names), 2)
         saved = ""
         try:
-            self.settings = machine_settings.save_values("calibration", cones)
+            self.settings = machine_settings.save_values("calibration",
+                                                         machine_settings.cone_values(cones, self.fids))
             try:
                 self.settings = machine_settings.save_values(
                     "sensor", {"offset_x": off_x, "offset_y": off_y, "offset_z": off_z, "measured": True})

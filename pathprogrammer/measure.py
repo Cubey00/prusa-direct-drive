@@ -8,6 +8,8 @@ measured sensor offset: head Z = height under the sensor + clearance - offset_z.
 """
 from dataclasses import dataclass
 
+import machine_settings
+
 from . import calibration
 
 # Defaults of the approach settings in the Measure box (changeable there, remembered per laptop):
@@ -50,10 +52,12 @@ def machine_points(session_cal, settings, manifest=None):
     Returns (dict name -> (x, y), source text) or (None, reason)."""
     if session_cal is not None and all(session_cal.machine[p] is not None for p in calibration.POINTS):
         return dict(session_cal.machine), "calibration of this session"
-    saved = {p: settings.calibration.cone_position(p) for p in calibration.POINTS}
+    fids = {f["name"]: f for f in (manifest or {}).get("fiducials", [])}
+    # saved on a plate with another layout: moved to where the cones lie on this plate
+    saved = {p: settings.calibration.cone_position(p, bed=machine_settings.cone_bed(fids, p))
+             for p in calibration.POINTS}
     if all(saved.values()):
         return {p: (v[0], v[1]) for p, v in saved.items()}, "saved cone positions"
-    fids = {f["name"]: f for f in (manifest or {}).get("fiducials", [])}
     two = [p for p in calibration.POINTS if saved[p]]
     if len(two) == 2 and all(p in fids for p in calibration.POINTS):     # automatic calibration
         from .autocal import third_from_two

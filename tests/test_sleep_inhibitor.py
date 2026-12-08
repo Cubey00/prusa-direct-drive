@@ -77,7 +77,7 @@ def test_platform_dispatch(platform, expected):
     assert [backend for _, backend in si._backends(platform)] == expected
 
 
-def fake_windows(monkeypatch, set_results=(True, True)):
+def fake_windows(monkeypatch, set_results=(True, True, True)):
     api = SimpleNamespace(PowerCreateRequest=Mock(return_value=123),
                           PowerSetRequest=Mock(side_effect=set_results),
                           PowerClearRequest=Mock(return_value=True), CloseHandle=Mock(return_value=True))
@@ -87,13 +87,20 @@ def fake_windows(monkeypatch, set_results=(True, True)):
     return api
 
 
-def test_windows_requests_system_and_execution_only(monkeypatch):
+def test_windows_requests_system_execution_and_display(monkeypatch):
     api = fake_windows(monkeypatch)
     release = si._windows()
-    assert [c.args for c in api.PowerSetRequest.call_args_list] == [(123, 1), (123, 3)]
+    assert [c.args for c in api.PowerSetRequest.call_args_list] == [(123, 1), (123, 3), (123, 0)]
+    release()
+    assert [c.args for c in api.PowerClearRequest.call_args_list] == [(123, 0), (123, 3), (123, 1)]
+    api.CloseHandle.assert_called_once_with(123)
+
+
+def test_windows_display_request_is_best_effort(monkeypatch):
+    api = fake_windows(monkeypatch, (True, True, False))
+    release = si._windows()                     # sleep is still prevented
     release()
     assert [c.args for c in api.PowerClearRequest.call_args_list] == [(123, 3), (123, 1)]
-    api.CloseHandle.assert_called_once_with(123)
 
 
 def test_windows_partial_activation_is_rolled_back(monkeypatch):

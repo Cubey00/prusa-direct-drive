@@ -17,14 +17,14 @@ are unchanged; this feature only protects the two desktop entrypoints.
 
 | Platform | Mechanism | Notes |
 |---|---|---|
-| Windows 10/11 | Kernel32 PowerCreateRequest + SystemRequired and ExecutionRequired | Both requests must succeed; handle closed on exit. |
+| Windows 10/11 | Kernel32 PowerCreateRequest + SystemRequired and ExecutionRequired, plus DisplayRequired | System/Execution must succeed; DisplayRequired (screen stays on, 2026-12-08) is best effort; handle closed on exit. |
 | macOS Intel/Apple Silicon | IOKit PreventUserIdleSystemSleep assertion | The display may still sleep; the process owns its assertion. |
 | Linux | logind Inhibit(sleep, block) over system D-Bus | File descriptor closed on exit. May also inhibit manual suspend. |
 | Linux fallback | Wakepy keep.running (desktop D-Bus) | Availability depends on desktop and session permissions. |
 
 Windows and macOS use the standard library only. Linux needs the platform-marked
 `jeepney` and `wakepy` dependencies in `requirements.txt`. No persistent settings,
-root/admin privileges, simulated input, or display-awake requests are used. Existing
+root/admin privileges or simulated input are used; only Windows also asks to keep the display on. Existing
 OS permission/policy may reject a request. An accepted inhibitor is not a guarantee
 that no future system event can suspend the host; the indicator says **requested**.
 
@@ -34,7 +34,7 @@ that no future system event can suspend the host; the indicator says **requested
   can terminate system/execution requests on battery five minutes after the system
   sleep timeout. Manual sleep, critical battery, lid closure, forced shutdown, policy
   overrides and power loss are not universally preventable.
-- Screen timeout and locking should continue normally (subject to OS/session policy).
+- Windows: the screen stays on while the app is open (DisplayRequired); macOS/Linux: screen timeout and locking continue normally (subject to OS/session policy).
 - If startup reports failure, install current requirements and check the OS/session
   power-management service. Do not start a hardware run without verified protection.
 - An inhibitor is not a substitute for the existing force/telemetry safety mechanisms
@@ -51,7 +51,7 @@ APIs; it does not change host power state. In addition, perform real-laptop test
 1. On AC power set an automatic sleep timeout of 1–2 minutes and a shorter display
    timeout; start the application and check its requested indicator and OS diagnostics.
 2. With hardware disconnected first, wait beyond both timeouts. Verify the computer
-   stays awake while the display can turn off. Lock/unlock; check normal display behavior.
+   stays awake (on Windows the display stays on too; elsewhere it can turn off). Lock/unlock; check normal display behavior.
 3. With the actual machine, perform a supervised representative Print and measure cycle,
    including waiting for a print, sensor pickup, calibration and acquisition; verify the
    USB/UDP/Ethernet links stay up and no unexpected timeout gaps appear.

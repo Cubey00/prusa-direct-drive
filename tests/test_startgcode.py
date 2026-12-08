@@ -57,7 +57,7 @@ def test_ini_is_written_only_when_something_changes(start, tmp_path):
 def test_probe_point_out_of_reach_is_refused(tmp_path, monkeypatch):
     text = machine_settings.DEFAULT_PATH.read_text(encoding="utf-8")
     bad = tmp_path / "s.toml"
-    bad.write_text(text.replace("[100, 91]]", "[100, 230]]"), encoding="utf-8")
+    bad.write_text(text.replace("[100, 111]]", "[100, 230]]"), encoding="utf-8")
     with pytest.raises(machine_settings.SettingsError, match="bed probe point"):
         machine_settings.load(bad)
 
@@ -86,6 +86,20 @@ def test_purge_at_prusas_front_strip_right_of_the_holder(start):
     assert "G29 P1 X139 Y2.8 W70 H20.0 C ; probe near purge place" in lines
 
 
+def test_purge_at_the_back_right_behind_the_parts(start):
+    """2026-12-08: the front stays free (the head knocked the sensor out of its holder), the purge goes
+    just behind the skirt; its probe box stays inside the bed mesh."""
+    new, notes = startgcode.adapt(start, (), True, (199.0, 184.0))
+    assert notes == ["purge line X199 -> X149 at Y184"]
+    lines = new.split("\\n")
+    assert "G0 X199 Y184 Z15 F4800" in new and "G29 P9 X158 Y184 W32 H4" in lines
+    assert "G29 P1 X139 Y176.0 W70 H20.0 C ; probe near purge place" in lines
+    new, _ = startgcode.adapt(start, (), True, (199.0, 214.0))
+    box = next(l for l in new.split("\\n") if "probe near purge place" in l)
+    y0, h = float(box.split(" Y")[1].split()[0]), float(box.split(" H")[1].split()[0])
+    assert y0 + h <= startgcode.MESH_MAX[1] + 1e-9
+
+
 def test_default_settings_move_the_purge(start):
     printing = machine_settings.load().printing
     _, notes = startgcode.adapt(start, printing.bed_probe_points, printing.wait_for_bed_frame,
@@ -94,8 +108,11 @@ def test_default_settings_move_the_purge(start):
 
 
 @pytest.mark.parametrize("change, match", [
-    ("purge_y = -2.5", "purge_y = 1.0"),           # too close to the usable area
-    ("purge_y = -2.5", "purge_y = -25.0"),         # outside the nozzle's reach (Y -19)
+    ("purge_y = 184.0", "purge_y = 181.0"),        # too close behind the usable area
+    ("purge_y = 184.0", "purge_y = 216.0"),        # off the back of the bed
+    ("purge_y = 184.0", "purge_y = 100.0"),        # through the parts
+    ("purge_y = 184.0", "purge_y = 41.0"),         # too close in front of the usable area
+    ("purge_y = 184.0", "purge_y = -25.0"),        # outside the nozzle's reach (Y -19)
     ("purge_start_x = 199.0", "purge_start_x = 230.0"),
     ("purge_start_x = 199.0", "purge_start_x = 40.0"),   # line would start left of X -2
 ])

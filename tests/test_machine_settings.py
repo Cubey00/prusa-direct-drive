@@ -19,7 +19,7 @@ def test_default_file_loads_with_the_known_values():
     assert s.printer.bed_size == (250.0, 220.0)
     assert (s.prusalink.host, s.prusalink.user) == ("192.168.50.2", "maker")
     assert s.printing.filament == "Generic PETG @COREONE HF0.4"
-    assert s.work_area.usable == ((0.0, 200.0), (3.0, 179.0))
+    assert s.work_area.usable == ((0.0, 200.0), (43.0, 179.0))
     assert s.printer.travel == ((-2.0, 201.0), (-19.0, 221.0))
     assert len(s.sensor.offset) == 3            # the value itself is this laptop's last calibration
     assert s.work_area.probe_points == ((189.0, -9.0), (194.0, -17.0))
@@ -179,3 +179,29 @@ def test_camera_orientation_saves_and_loads(tmp_path, data):
     for k in ("px_per_mm_head", "orientation_measured_at", "orientation_source"):
         old["camera"].pop(k, None)
     assert ms.parse(old).camera.px_per_mm_head == ()
+
+
+def test_a_saved_cone_follows_its_plate_layout(tmp_path):
+    """2026-12-08: a cone saved for one plate layout was looked for 53 mm off on a plate with the
+    other layout. With cone_bed_<p> the saved head position moves with the cone on the plate."""
+    path = tmp_path / "s.toml"
+    text = ms.DEFAULT_PATH.read_text(encoding="utf-8")
+    import re
+    text = re.sub(r"(?m)^cone_bed_F\d = .*\n", "", text)          # an older file without the keys
+    path.write_text(text, encoding="utf-8")
+    s = ms.save_values("calibration", ms.cone_values(
+        {"cone_F1": [1.0, 109.0, 55.0], "cone_F2": [], "cone_F3": [0.3, 202.0, 54.8]},
+        [{"name": "F1", "x": 15.0, "y": 71.0}, {"name": "F3", "x": 15.0, "y": 164.0}]), path)
+    c = s.calibration
+    assert c.cone_bed_F1 == (15.0, 71.0) and c.cone_bed_F2 == () and c.cone_bed_F3 == (15.0, 164.0)
+    assert c.cone_position("F1") == (1.0, 109.0, 55.0)
+    assert c.cone_position("F1", bed=(15.0, 18.0)) == pytest.approx((1.0, 56.0, 55.0))   # new layout
+    assert c.cone_position("F3", bed=(15.0, 164.0)) == pytest.approx((0.3, 202.0, 54.8))
+    assert ms.load(path).calibration.cone_bed_F1 == (15.0, 71.0)
+    # the saved positions follow the plate in Measure too
+    from pathprogrammer import measure
+    manifest = {"fiducials": [{"name": "F1", "x": 15.0, "y": 18.0, "z": 5.0},
+                              {"name": "F2", "x": 185.0, "y": 18.0, "z": 5.0},
+                              {"name": "F3", "x": 15.0, "y": 164.0, "z": 5.0}]}
+    pts, _ = measure.machine_points(None, s, manifest)
+    assert pts["F1"] == pytest.approx((1.0, 56.0)) and pts["F3"] == pytest.approx((0.3, 202.0))

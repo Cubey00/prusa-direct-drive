@@ -9,7 +9,7 @@ Everything is driven from one desktop program, the **Touch Path Programmer**. Th
 all of it: installing, printing, calibrating, measuring, the other tools, settings, safety and
 troubleshooting. Deeper background is in the [`docs/`](docs) folder (linked where relevant).
 
-Automatic sleep prevention is requested while either application is open. Keep the laptop on AC
+Automatic sleep prevention is requested while either application is open (on Windows the screen also stays on). Keep the laptop on AC
 power with the lid open; see [sleep prevention and validation](docs/sleep-prevention.md).
 
 ---
@@ -147,10 +147,10 @@ Measure, Calibrate and in the Printer box are gone; their messages all land here
    `plates/<folder name>/`, one file to `plates/<file name>/`, several files to
    `plates/<their folder>_selection/` (a new selection from that folder replaces the previous one).
 3. The program checks every part and lays them out on plates:
-   - a fixed raster of **8 × 8 = 64 cells** of 20 mm per plate, filled row by row from the front left
-     (the usable area is bed X 0–200, Y 3–179: the whole front of the bed since the front spacers
-     are gone; the back is limited by how far back the sensor reaches, the right by the X spacer
-     block);
+   - a fixed raster of **8 × 6 = 48 cells** of 20 mm per plate, filled row by row from the front left
+     (the usable area is bed X 0–200, Y 43–179: the first 4 cm at the door stay free, because
+     printing there the head knocks the sensor out of its holder; the back is limited by how far
+     back the sensor reaches, the right by the X spacer block);
    - three **cones F1 (front left), F2 (front right), F3 (back left)** on every plate, used to find
      the plate again;
    - parts are **rejected** when the footprint is over 15 × 15 mm, the height over 50 mm, or they
@@ -164,10 +164,11 @@ speeds are baked into the G-code when slicing; old plates keep the old behaviour
 
 What the slicing adds on top of Prusa's profile (because of the spacer blocks and the small parts):
 
-- the **purge line** is moved to where the nozzle can reach: Prusa's own strip in front of the
-  print area (Y -2.5), but X 199 → 149 instead of 249 → 199 (behind the X spacer block, the nozzle
-  would start empty); right of the sensor holder. Plates sliced before 2026-12-08 still purge at
-  X 80 → 30, Y 47 and use the old, smaller area (Y from 56): import them again;
+- the **purge line** is moved to where the nozzle can reach and away from the sensor holder: at the
+  back right, just behind the skirt (Y 184, X 199 → 149 instead of Prusa's 249 → 199 at the front,
+  behind the X spacer block, where the nozzle would start empty). Plates sliced before 2026-12-08
+  still purge at the front (X 80 → 30 at Y 47, or Y −2.5 for plates sliced earlier that day):
+  import them again;
 - slower printing for small parts (walls 40/60 mm/s, small perimeters 30, infill 100, max
   100 mm/s, gentle accelerations), **1 skirt loop** to prime the nozzle and a **2 mm brim**;
 - quicker start: only 5 bed probe points, and no wait for the bed frame to warm up.
@@ -800,7 +801,7 @@ starts; a wrong value gives a clear error with section and key. Change values he
 | `[dock]` | Sensor holder: pickup position, line-up row, approach speeds, keep-out X range in front of the holder, park X (the head only moves along the door to it). |
 | `[sensor]` | Nozzle → sensor offset (measured by the calibration), hover clearance, size. |
 | `[forces]` | Contact detection, force limits (a touch aborts above 1100 g), force guard (trip 1200 g, 2000 g while the printer homes or picks up the sensor (`guard_homing_trip_g`), drop ≤ 30 mm), `telemetry_max_age_s` (moves stop when the newest load cell sample is older; 0.25 s, not yet measured), `label_force_tolerance_g` / `label_max_force_gap_s` / `label_max_capture_s` (when a photo's force label counts as valid, see 5.4; 5 g, 0.5 s, 3 s, not yet measured). |
-| `[calibration]` | Tolerances and the saved cone positions (`cone_F1..F3`). |
+| `[calibration]` | Tolerances and the saved cone positions (`cone_F1..F3`) with where each cone lay on its plate (`cone_bed_F1..F3`): a plate with another layout shifts the saved positions by the same amount. |
 | `[camera]`, `[focusfield]` | Camera scale and orientation (written by the automatic calibration) and Focus-Field defaults. |
 | `[lighting]` | How **Balance LED ring** fills the camera (set with **Balance settings...**, see 5.5): `target_level` 0.85, `band` [0.75, 0.92], `high_percentile` 99.5, `clip_pct` 0.5 %, `exposure_min_ms` / `exposure_max_ms` 0.05 / 2000. Optional section, first choices, not measured. |
 

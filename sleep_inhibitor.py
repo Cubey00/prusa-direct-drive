@@ -69,12 +69,18 @@ def _windows():
                 raise ctypes.WinError(ctypes.get_last_error())
 
     try:
-        # POWER_REQUEST_TYPE: SystemRequired=1, ExecutionRequired=3.
-        # Do not request DisplayRequired; the screen may sleep.
+        # POWER_REQUEST_TYPE: SystemRequired=1, ExecutionRequired=3 (both required).
         for kind in (1, 3):
             if not api.PowerSetRequest(handle, kind):
                 raise ctypes.WinError(ctypes.get_last_error())
             requests.append(kind)
+        # DisplayRequired=0: keep the screen on too (the user's wish, 2026-12-08: the run and
+        # the Printer activity box stay visible). Best effort: without it sleep is still prevented.
+        if api.PowerSetRequest(handle, 0):
+            requests.append(0)
+        else:
+            LOG.warning("PowerSetRequest(DisplayRequired) failed: %s; the screen may turn off",
+                        ctypes.get_last_error())
     except BaseException:
         try:
             release()

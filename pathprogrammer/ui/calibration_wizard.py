@@ -204,7 +204,9 @@ class CalibrationWizard(QDialog):
 
     def saved(self, name):
         """Head position (x, y, z) on this cone from the last good calibration, or None."""
-        return self.settings.calibration.cone_position(name)
+        m = self.manifest()          # moved to where the cone lies on THIS plate (another layout)
+        return self.settings.calibration.cone_position(
+            name, bed=machine_settings.cone_bed((m or {}).get("fiducials", []), name))
 
     def target(self, name):
         """(x, y, travel z, final z or None, known?) for fiducial `name`: the saved head position
@@ -577,7 +579,9 @@ class CalibrationWizard(QDialog):
         cones = {f"cone_{p}": ([round(v, 3) for v in self.sent[p]] if p in measured else [])
                  for p in calibration.POINTS}
         try:
-            self.settings = machine_settings.save_values("calibration", cones)
+            m = self.manifest()
+            self.settings = machine_settings.save_values(
+                "calibration", machine_settings.cone_values(cones, (m or {}).get("fiducials", [])))
             if off is not None and off_z is not None:
                 try:
                     self.settings = machine_settings.save_values(

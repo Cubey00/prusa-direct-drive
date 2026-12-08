@@ -97,8 +97,8 @@ def move_purge(lines, start_x, y, mesh_min_y=MESH_MIN[1]):
     if PURGE_PROBE in lines:
         # a 20 mm deep box at the purge line, from the front of the mesh at the earliest (Prusa's: Y 0..20)
         x0 = start_x - PURGE_LENGTH - 10
-        y0 = max(mesh_min_y, y - 8)
-        h = max(y + 8, y0 + 20) - y0
+        y0 = min(max(mesh_min_y, y - 8), MESH_MAX[1] - 20)
+        h = min(max(y + 8, y0 + 20), MESH_MAX[1]) - y0
         lines[lines.index(PURGE_PROBE)] = (f"G29 P1 X{x0:g} Y{y0:.1f} W{PURGE_LENGTH + 20:g} "
                                            f"H{h:.1f} C ; probe near purge place")
     return f"purge line X{start_x:g} -> X{start_x - PURGE_LENGTH:g} at Y{y:g}"

@@ -39,6 +39,7 @@ PROBE_CLEARANCE = 3.0   # mm kept free around the firmware's G28 probe points
 # mm a saved cone position may lie outside the head's travel: the automatic calibration computes a
 # centre the head can't reach from the photo (with the lower sensor head cone 1 lies ~5 mm past X -2).
 CONE_REACH_TOL = 10.0
+PURGE_BED_EDGE = 5.0             # mm a purge line behind the parts keeps from the back of the bed
 PURGE_LENGTH = 50.0              # mm, the purge line from purge_start_x to the left (slicing/startgcode.py)
 
 
@@ -194,10 +195,22 @@ class Calibration:
     cone_F1: tuple                # (x, y, z) head position on that cone, or () if not known
     cone_F2: tuple
     cone_F3: tuple
+    # bed (x, y) of that cone on the plate it was measured on, () = unknown (optional keys): plates
+    # sliced with another layout have their cones elsewhere (2026-12-08: the usable area grew to
+    # the front and a cone saved for the new layout was looked for 53 mm off on an old plate)
+    cone_bed_F1: tuple = ()
+    cone_bed_F2: tuple = ()
+    cone_bed_F3: tuple = ()
 
-    def cone_position(self, name):
-        """Saved head position (x, y, z) on fiducial `name` (F1/F2/F3), or None."""
-        return getattr(self, f"cone_{name}", ()) or None
+    def cone_position(self, name, bed=None):
+        """Saved head position (x, y, z) on fiducial `name` (F1/F2/F3), or None. bed: (x, y) of
+        that cone on the plate now on the bed; when the cone was saved on a plate where it lay
+        elsewhere, the head position moves by the same amount (head X/Y = bed X/Y + a constant)."""
+        pos = getattr(self, f"cone_{name}", ()) or None
+        saved_bed = getattr(self, f"cone_bed_{name}", ())
+        if pos and bed is not None and saved_bed:
+            return (pos[0] + float(bed[0]) - saved_bed[0], pos[1] + float(bed[1]) - saved_bed[1], pos[2])
+        return pos
 
 
 @dataclass(frozen=True)
@@ -342,6 +355,11 @@ def _get(data, section, key, kind, where):
                 or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in value)):
             raise SettingsError(f"{where}: [{section}] {key} must be [] or [x, y, z], got {value!r}")
         return tuple(float(v) for v in value)
+    if kind == "xy_or_empty":
+        if (not isinstance(value, list) or len(value) not in (0, 2)
+                or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in value)):
+            raise SettingsError(f"{where}: [{section}] {key} must be [] or [x, y], got {value!r}")
+        return tuple(float(v) for v in value)
     if kind == "matrix_or_empty":
         if (not isinstance(value, list) or len(value) not in (0, 2)
                 or any(not isinstance(r, list) or len(r) != 2 for r in value)
@@ -355,6 +373,29 @@ def _get(data, section, key, kind, where):
                                 f"got {value!r}")
         return float(value[0]), float(value[1])
     raise TypeError(kind)
+
+
+CONE_BED_KEYS = ("cone_bed_F1", "cone_bed_F2", "cone_bed_F3")   # optional [calibration] keys
+
+
+def cone_bed(fids, name):
+    """(x, y) of cone `name` in a plate manifest's fiducials (list or dict by name), or None."""
+    if isinstance(fids, dict):
+        f = fids.get(name)
+    else:
+        f = next((f for f in fids or () if f.get("name") == name), None)
+    return None if f is None else (float(f["x"]), float(f["y"]))
+
+
+def cone_values(cones, fids):
+    """save_values items for [calibration]: cone_<p> plus, when the file has them, cone_bed_<p> =
+    where that cone lay on the plate it was measured on ([] for a cone not saved)."""
+    out = dict(cones)
+    for key, value in cones.items():
+        name = key.removeprefix("cone_")
+        b = cone_bed(fids, name) if value else None
+        out[f"cone_bed_{name}"] = [round(b[0], 3), round(b[1], 3)] if b else []
+    return out
 
 
 LABEL_KEYS = ("label_force_tolerance_g", "label_max_force_gap_s", "label_max_capture_s",
@@ -390,9 +431,6 @@ def _check(s, where):
     if not (tx0 <= pr.purge_start_x - PURGE_LENGTH and pr.purge_start_x + 2 <= tx1):
         fail(f"[printing] purge line X {pr.purge_start_x - PURGE_LENGTH:g}..{pr.purge_start_x:g} is outside what "
              f"the nozzle can reach (X {tx0:g}..{tx1:g})")
-    if not (ty0 <= pr.purge_y and pr.purge_y + 4 <= uy0):
-        fail(f"[printing] purge_y {pr.purge_y:g} must lie between the nozzle's reach (Y {ty0:g}) and the "
-             f"usable area (Y {uy0:g}) minus 4 mm")
     for px, py in s.work_area.probe_points:
         if pr.purge_start_x - PURGE_LENGTH - 5 < px < pr.purge_start_x + 5 and abs(py - pr.purge_y) < 5:
             fail(f"[printing] the purge line passes the G28 probe point ({px:g}, {py:g}): move it")
@@ -433,6 +471,11 @@ def _check(s, where):
             fail(f"[work_area] usable X {ux0:g}..{ux1:g}, Y {uy0:g}..{uy1:g} is not inside what the "
                  f"{what} can reach (X {rx0:g}..{rx1:g}, Y {ry0:g}..{ry1:g}, 1 mm margin); "
                  "shrink usable_x / usable_y or check [printer] travel and [sensor] offset")
+    front = ty0 <= pr.purge_y and pr.purge_y + 4 <= uy0
+    back = uy1 + 4 <= pr.purge_y <= min(ty1, bh - PURGE_BED_EDGE)
+    if not (front or back):
+        fail(f"[printing] purge_y {pr.purge_y:g} must lie at least 4 mm in front of the usable area (Y "
+             f"{ty0:g}..{uy0 - 4:g}) or behind it (Y {uy1 + 4:g}..{min(ty1, bh - PURGE_BED_EDGE):g})")
     if not 0 < -se.offset_z + s.fiducials.height + se.hover_clearance < s.printer.z_max:
         fail("[sensor] offset_z and hover_clearance put the travel height outside 0..z_max")
     r = s.raster
@@ -564,7 +607,8 @@ def parse(data, where="settings"):
                       **{k: float for k in LABEL_KEYS if k in data.get("forces", {})}),
         calibration=_build(Calibration, data, "calibration", where, min_distance=float, scale_tol=float,
                            residual_tol=float, cone_F1="xyz_or_empty", cone_F2="xyz_or_empty",
-                           cone_F3="xyz_or_empty"),
+                           cone_F3="xyz_or_empty",
+                           **{k: "xy_or_empty" for k in CONE_BED_KEYS if k in data.get("calibration", {})}),
         dock=_build(Dock, data, "dock", where, pickup="xyz_or_empty", lineup_y=float, slow_mm=float,
                     fast_speed=float, slow_speed=float, settle_s=float, keepout_x="pair", park="pair",
                     measured=bool, **({"pickup_detect_g": float}
@@ -588,6 +632,13 @@ def save_values(section, values, path=None, dry_run=False):
     path = Path(path or os.environ.get(ENV_VAR) or DEFAULT_PATH)
     lines = path.read_text(encoding="utf-8").splitlines(keepends=True)
     current, todo = None, dict(values)
+    if section == "calibration":
+        # a cone saved without where it lay on the plate must not keep an older plate position
+        for name in ("F1", "F2", "F3"):
+            if f"cone_{name}" in todo and f"cone_bed_{name}" not in todo:
+                key = f"cone_bed_{name}"
+                if any(re.match(rf"\s*{key}\s*=", line) for line in lines):
+                    todo[key] = []
     for i, line in enumerate(lines):
         head = re.match(r"\s*\[([^\]]+)\]", line)
         if head:
@@ -610,6 +661,17 @@ def save_values(section, values, path=None, dry_run=False):
             else:
                 text = repr(float(value))
             lines[i] = f"{m.group(1)}{m.group(2)}{m.group(3)}{text}{m.group(5) or ''}{m.group(7) or ''}"
+    optional = [k for k in todo if section == "calibration" and k in CONE_BED_KEYS]
+    if optional:
+        # an older file without them: add them under cone_F3
+        at = next((i for i, line in enumerate(lines) if re.match(r"\s*cone_F3\s*=", line)), None)
+        if at is not None:
+            def fmt_xy(v):
+                return "[" + ", ".join(f"{float(x):.3f}" for x in v) + "]"
+            new = [f"{k} = {fmt_xy(todo.pop(k))}" + chr(10) for k in sorted(optional)]
+            if not lines[at].endswith(chr(10)):
+                lines[at] += chr(10)
+            lines[at + 1:at + 1] = new
     if todo:
         raise SettingsError(f"{path.name}: no [{section}] {', '.join(todo)} to change")
     new_text = "".join(lines)

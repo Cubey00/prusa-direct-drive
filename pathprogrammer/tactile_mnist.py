@@ -203,7 +203,7 @@ class _Clearance:
         fids = {f["name"]: (f["x"], f["y"]) for f in manifest["fiducials"]}
         allowed_error = acq.positioning_mm
         for name, head in machine.items():
-            measured_xy = settings.calibration.cone_position(name)[:2]
+            measured_xy = settings.calibration.cone_position(name, bed=fids[name])[:2]
             fit = self.to_head(*fids[name])
             if math.dist(head, measured_xy) > allowed_error or math.dist(head, fit) > allowed_error:
                 raise measure.MeasureError("The cone XY fit exceeds benchmark positioning uncertainty. Recalibrate all three cones.")

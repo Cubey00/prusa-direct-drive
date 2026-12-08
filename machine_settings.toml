@@ -38,32 +38,32 @@ filament = "Generic PETG @COREONE HF0.4"
 # about 30 mm around it (42 points on our plates). We don't print that precisely: the printer
 # probes only these spots (bed X/Y in mm; each snaps to the nearest point of the printer's probe
 # grid) and fills in the rest of the mesh itself. [] = Prusa's full probing.
-bed_probe_points = [[10, 14], [190, 14], [10, 169], [190, 169], [100, 91]]
+bed_probe_points = [[10, 54], [190, 54], [10, 169], [190, 169], [100, 111]]
 # After the bed reaches its temperature, wait until the whole bed frame has warmed up as well
 # ("Absorbing heat" on the printer's screen). Takes minutes from a cold bed; false skips it.
 wait_for_bed_frame = false
 # Purge line at the start of every print. Prusa's start G-code draws it at the very front right
 # (X 249 -> 199, Y -2.5), which the X spacer block makes unreachable (nozzle X -2..201): the nozzle
-# then starts the parts empty. Since the front (Y) spacers are gone the nozzle reaches Prusa's own
-# purge strip in front of the print area again (Y -2.5), so only X moves: from purge_start_x 50 mm
-# to the left (199 -> 149: right of the sensor holder, like Prusa's own layout next to the G28
-# probe points); the nozzle cleaning (G29 P9) and the probe box of the purge place move along.
-# (Before 2026-12-08: X 80 -> 30 at Y 47, in a front strip that cost 56 mm of the bed.)
+# then starts the parts empty. It goes from purge_start_x 50 mm to the left at purge_y, either in
+# front of the usable area or behind it (4 mm clear of it); the nozzle cleaning (G29 P9) and the
+# probe box of the purge place move along. Now at the back right, just behind the skirt (the back
+# edge of the usable area is 179): the front of the bed is kept free, there the nozzle could knock
+# the sensor out of its holder. (Before: X 80 -> 30 at Y 47; on 2026-12-08 X 199 -> 149 at Y -2.5.)
 purge_start_x = 199.0
-purge_y = -2.5
+purge_y = 184.0
 
 [work_area]
 # Plates and fiducials stay inside this rectangle (bed coordinates). It must be reachable by the
 # NOZZLE (to print: [printer] travel) and by the SENSOR (to measure: travel + [sensor] offset);
 # both are checked at start-up. With the sensor 40 mm in front of the nozzle it reaches at most
 # Y 221 - 40 = 181, hence the back edge at 179.
-# The front edge: the front (Y) spacers are gone, so the nozzle reaches the front of the bed again
-# and the purge line lies in front of the print area (Y -2.5, [printing]); 3 mm keeps the parts
-# clear of it and inside the firmware's bed mesh (Y from 2.8). The G28 probe points (probe_points,
-# in front of the bed) stay more than 3 mm away. (Before 2026-12-08: Y 56, the old front stop.)
+# The front edge: the front (Y) spacers are gone, so the nozzle could reach the front of the bed,
+# but printing there the head knocks the sensor out of its holder (front left), so the parts stay
+# 40 mm further in, from Y 43. The G28 probe points (probe_points, in front of the bed) stay more
+# than 3 mm away. (Until 2026-12-08: Y 56, the old front stop; briefly Y 3 that day.)
 # The back edge (sensor reach) and the right edge (X spacer block) are real limits.
 usable_x = [0.0, 200.0]
-usable_y = [3.0, 179.0]
+usable_y = [43.0, 179.0]
 probe_points = [[189.0, -9.0], [194.0, -17.0]]  # firmware Z_SAFE_HOMING / DETECT_PRINT_SHEET (X, Y):
                                                 # (X max - 12, Y min + 10) and (X max - 7, Y min + 2)
 
@@ -96,7 +96,7 @@ mount = "side mount"               # which bracket is fitted (side mount / fan m
 offset_x = 0.0
 offset_y = -40.0
 # Lower (shorter) sensor head since 2026-12-02: it touches a cone tip (5 mm) at head Z 50.
-offset_z = -50.09
+offset_z = -50.68
 measured = false
 hover_clearance = 10.0             # mm the sensor stays above the plate (cones, parts) when it travels
 # Size of the sensor housing, for clearance checks between neighbouring parts. TODO measure.
@@ -137,9 +137,9 @@ measured = false
 # pixels per mm of head move [[du/dx, du/dy], [dv/dx, dv/dy]] (u right, v down in the image), and
 # when / where (its autocal folder) it was measured. Every Measure run copies it, as rotation,
 # mirroring and scale, into procedure.json ("camera_orientation"). [] = not measured yet.
-px_per_mm_head = [[151.069, -13.843], [5.639, -169.612]]
-orientation_measured_at = "2026-12-08T11:49:14"
-orientation_source = "C:\\Users\\Semal\\Desktop\\TU Delft\\BEP\\prusa-direct-drive\\photos\\autocal_2026-12-08_11-49-14"
+px_per_mm_head = [[160.663, -12.500], [-39.224, -175.891]]
+orientation_measured_at = "2026-12-08T13:40:11"
+orientation_source = "C:\\Users\\Semal\\Desktop\\TU Delft\\BEP\\prusa-direct-drive\\photos\\autocal_2026-12-08_13-40-11"
 # The round sensor window in the image: the live preview shows only this circle (outside it the image
 # is often blown out) and the dynamic range per channel is measured inside it. Centre [x, y] as
 # fraction of the frame's width / height, radius as fraction of its short side. Set with "Circle..."
@@ -213,11 +213,15 @@ residual_tol = 0.5                 # mm: warn if a point is further than this of
 # Z moved 17.175 mm down for the lower sensor head (contact at Z 50 instead of 67.175). X/Y moved
 # with the cones (inset 10 -> 15: F1 +5/+5, F2 -5/+5 mm); only a first guess for plates printed
 # after that change: the next calibration measures them.
-# 2026-12-08: the usable area grew to the front (Y 56 -> 3): F1/F2 lie 53 mm further forward on
-# plates sliced after that (F1 moved with them; F3 stays). Plates sliced before keep the old place.
-cone_F1 = [1.039, 56.058, 55.390]
-cone_F2 = []
-cone_F3 = [0.324, 201.945, 54.780]
+# cone_bed_F1..F3: where that cone lay on the plate it was measured on (bed X, Y). A plate with
+# another layout (2026-12-08: the usable area grew to the front, F1/F2 53 mm further forward) has
+# its cones elsewhere; the saved head position then moves by the same amount. [] = unknown.
+cone_F1 = [0.793, 108.408, 55.700]
+cone_F2 = [168.256, 108.441, 56.190]
+cone_F3 = [0.128, 201.726, 55.150]
+cone_bed_F1 = [15.000, 71.000]
+cone_bed_F2 = []
+cone_bed_F3 = [15.000, 164.000]
 
 [focusfield]
 # Deliberately disabled. Measure the optical fixture independently before enabling.
