@@ -263,7 +263,7 @@ def test_hardware_activity_blocks_touch_calibration_and_printer_actions(window, 
     window._optical_activity(False)
 
 
-def test_unmeasured_physical_scan_cannot_start(window, monkeypatch):
+def test_unmeasured_physical_scan_cannot_start(window, monkeypatch, unmeasured_settings):
     warnings = []
     monkeypatch.setattr(QMessageBox, "warning", lambda *args: warnings.append(args[2]))
     window.focusfield.simulate.setChecked(False)
@@ -534,16 +534,15 @@ def test_safety_checks_come_first_and_sections_are_numbered_as_shown(window):
         "1. Physical fixture and safety checks", "2. Set the measurement distance", "3. Review the scan"]
 
 
-def test_fixture_settings_dialog_saves_the_flags_only_when_confirmed(qtbot, tmp_path, monkeypatch):
+def test_fixture_settings_dialog_saves_the_flags_only_when_confirmed(qtbot, tmp_path, monkeypatch,
+                                                                    unmeasured_settings):
     """The flags that unlock motion lived only in machine_settings.toml; ticking the tab's
     session check boxes did not set them and the error did not say which were missing."""
-    import shutil
     from dataclasses import replace
-    from machine_settings import DEFAULT_PATH, load, save_values
+    from machine_settings import load, save_values
     from pathprogrammer.ui.optical_setup_dialogs import FIXTURE_CONFIRM_WORD, FixtureSettingsDialog
 
-    path = tmp_path / "machine_settings.toml"
-    shutil.copy(DEFAULT_PATH, path)
+    path = unmeasured_settings
     save_values("focusfield", dict(safe_z_max_mm=60.0, reference_z_mm=40.0, camera_serial=""), path=path)
     fixture = replace(load(path).focusfield, fixture_id="mount", calibration_id="wd-1", camera_serial="123",
                       wd_uncertainty_mm=0.05)
@@ -580,7 +579,7 @@ def test_fixture_settings_dialog_saves_the_flags_only_when_confirmed(qtbot, tmp_
 def test_motion_error_names_the_missing_settings():
     from dataclasses import replace
     from machine_settings import SETTINGS
-    fixture = replace(SETTINGS.focusfield, enabled=True, measured=True)
+    fixture = replace(SETTINGS.focusfield, enabled=True, measured=True, motion_safety_verified=False)
     with pytest.raises(ValueError, match=r"needs in \[focusfield\].*: motion_safety_verified = true\. "
                                          r"Set them with Fixture settings"):
         fixture.validate_motion_safety()
