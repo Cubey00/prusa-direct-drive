@@ -755,6 +755,11 @@ GUI: `python -m focusfield simulate --quick`, `python -m focusfield analyze <run
 Chart: `python generate_focus_chart.py --output focus_field_chart.svg --field-width 60 --field-height 45`.
 Read [docs/focusfield.md](docs/focusfield.md) before using it on hardware.
 
+**Camera view** (both Focus-Field tabs, real mode): between tasks the image beside the controls is the
+live camera feed (the same one as Photo control), so the chart and lens can be aimed and focused while
+watching. While a task (Check chart, a scan, XY mapping…) has the camera, it shows the frames that task
+captures instead; in simulation it shows only simulated frames.
+
 **Sensor profiles** (both Focus-Field tabs, real mode): once the WD reference (both measured Z/WD
 pairs), the fixture settings and the sweep distances are entered for a sensor/camera setup,
 **Save sensor profile…** stores them under a name (new, update, or save as a copy). Selecting the
