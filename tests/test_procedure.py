@@ -141,7 +141,8 @@ def test_a_stale_live_force_is_null_with_its_reason_in_procedure_json(run, qtbot
     assert "NaN" not in text                                # strict JSON
     photo = json.loads(text)["photos"][1]
     assert photo["force_g"] is None and photo["force_stale"] is True
-    assert "5.0 s old" in photo["force_note"]
+    age = re.search(r"last value (\d+\.\d) s old", photo["force_note"])
+    assert age and 5.0 <= float(age.group(1)) < 30    # a slow machine adds a little (CI: 5.1 s)
 
 
 def test_procedure_records_the_camera_orientation(run, qtbot):

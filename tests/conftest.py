@@ -32,6 +32,18 @@ def _dock_state(tmp_path_factory, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _collect_qt_garbage_on_the_main_thread(request):
+    """After a Qt test, collect its garbage here, on the main thread. Otherwise Python's cyclic GC
+    can run later inside a worker thread and free Qt objects there, which crashes the process
+    (CI macos-15, 2026-12-08: segfault in the executor thread while it imported matplotlib,
+    'Garbage-collecting' at the top of the trace)."""
+    yield
+    if "qtbot" in request.fixturenames:
+        import gc
+        gc.collect()
+
+
+@pytest.fixture(autouse=True)
 def _usb_link_not_kept_open():
     """gantry_controls.keep_link_open() is process-wide: never let it leak into the next test."""
     yield

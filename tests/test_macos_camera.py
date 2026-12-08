@@ -413,15 +413,17 @@ def test_imaging_and_benchmark_use_portable_mac_output(monkeypatch, tmp_path):
         while not list((tmp_path / "photos").glob("*.tiff")) and time.monotonic() < deadline:
             time.sleep(0.01)
         path, = (tmp_path / "photos").glob("*.tiff")
-        # Wait until the asynchronous writer has finished, not merely created the file.
+        # Wait until the asynchronous writer has finished, not merely created the file. A half
+        # written TIFF can also read as an empty array with only a warning (CI 2026-12-08).
         while True:
             try:
                 image = tifffile.imread(path)
-                break
+                if image.shape == (48, 64, 3) or time.monotonic() >= deadline:
+                    break
             except (ValueError, OSError):
                 if time.monotonic() >= deadline:
                     raise
-                time.sleep(0.01)
+            time.sleep(0.01)
         assert image.shape == (48, 64, 3) and image.dtype == np.uint8
     finally:
         imaging["camera"].close()
