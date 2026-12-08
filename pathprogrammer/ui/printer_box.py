@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QDialog, QDialogButtonBo
                                QGridLayout, QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QProgressBar, QPushButton, QVBoxLayout)
 
 from machine_settings import SETTINGS
+from printer_watch import PrusaLinkLog
 from prusalink import PrusaLink, PrusaLinkConnectionError, PrusaLinkError, fmt_duration, safe_name
 from .style import GO, GO_DARK, action_button
 
@@ -270,6 +271,7 @@ class PrinterBox(QGroupBox):
         self.bedHoldDone.connect(self._on_bed_hold_done)
         self.bedHoldFailed.connect(self._on_bed_hold_failed)
 
+        self._link_log = PrusaLinkLog()   # state changes / outages into the serial log (restarts)
         self.timer = QTimer(self)
         self.timer.timeout.connect(self.poll)
         self._restart_polling()
@@ -364,6 +366,7 @@ class PrinterBox(QGroupBox):
         recent = 0 <= now - self._status_at <= BED_HOLD_FRESH_S
         self._status_at = now
         self.status = st
+        self._link_log.status(st.state, st.message)
         self._set_dot(True)
         if self.timer.interval() != POLL_MS:
             self.timer.setInterval(POLL_MS)
@@ -402,6 +405,7 @@ class PrinterBox(QGroupBox):
 
     def _on_poll_failed(self, message):
         self._polling = False
+        self._link_log.failed(message)
         self.status = None
         self._set_dot(False)
         self.timer.setInterval(POLL_OFFLINE_MS)

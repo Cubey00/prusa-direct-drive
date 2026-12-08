@@ -1238,6 +1238,9 @@ def main():
             link = CalibratorClient(args.link, start=False)     # hello only once it can take commands
         app = App(root, link, hidden=args.hidden)
         root.title(root.title() + " — Sleep prevention requested")
+        if link is None:                # launched by the path programmer: that one watches already
+            import printer_watch
+            printer_watch.start_usb_watch()   # USB plug/unplug of the printer into the serial log
         if link is not None:
             link.on_message = lambda msg: root.after(0, app.on_link_message, msg)
             import gantry_controls      # what the serial link is doing, for the path programmer's Activity box

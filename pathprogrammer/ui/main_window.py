@@ -26,6 +26,7 @@ from .sensor_offset import SensorOffsetDialog, offset_text
 from .dock_question import ask_sensor_place, save_place
 import dock
 import machine_settings
+import printer_watch
 
 from .. import calibration, config, program as prog_mod
 from ..executor import ExecutorWorker
@@ -77,6 +78,7 @@ class MainWindow(QMainWindow):
         self.left = LeftPanel()
         self.plates = PlatesPanel(self.settings)
         self.printer = PrinterBox(self._selected_plate, self.settings)
+        printer_watch.start_usb_watch()   # USB plug/unplug of the printer into the serial log
         self.view = FaceView(self.points)
         self.table = PointTable(self.points)
         self.run = RunControls()
@@ -2705,6 +2707,7 @@ class MainWindow(QMainWindow):
                 return
             self.plates.shutdown()
         self.printer.shutdown()
+        printer_watch.stop_usb_watch()
         self.photo.shutdown()
         self.settings.setValue("geometry", self.saveGeometry())
         self.server.quit_calibrator()
