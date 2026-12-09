@@ -49,11 +49,12 @@ def make_grid(area=cfg.USABLE_AREA, margin=(cfg.MARGIN_X, cfg.MARGIN_Y), pitch=c
 
 
 def fiducials(area=cfg.USABLE_AREA, inset=cfg.FIDUCIAL_INSET, height=cfg.FIDUCIAL_HEIGHT):
-    """Tip positions of the three cones: F1 front-left, F2 front-right, F3 back-left."""
+    """Tip positions of the three cones: F1 front-left, F2 back-right, F3 back-left. F2 was front-right
+    until 2026-12-09: homing after a print (Y to the door, then X to the right) ran the head into it."""
     (x0, x1), (y0, y1) = area
     return [
         {"name": "F1", "x": x0 + inset, "y": y0 + inset, "z": height},
-        {"name": "F2", "x": x1 - inset, "y": y0 + inset, "z": height},
+        {"name": "F2", "x": x1 - inset, "y": y1 - inset, "z": height},
         {"name": "F3", "x": x0 + inset, "y": y1 - inset, "z": height},
     ]
 

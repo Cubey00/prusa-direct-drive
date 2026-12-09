@@ -19,7 +19,7 @@ def test_default_file_loads_with_the_known_values():
     assert s.printer.bed_size == (250.0, 220.0)
     assert (s.prusalink.host, s.prusalink.user) == ("192.168.50.2", "maker")
     assert s.printing.filament == "Generic PETG @COREONE HF0.4"
-    assert s.work_area.usable == ((0.0, 200.0), (13.0, 179.0))
+    assert s.work_area.usable == ((0.0, 200.0), (26.0, 179.0))
     assert s.printer.travel == ((-2.0, 201.0), (-19.0, 221.0))
     assert len(s.sensor.offset) == 3            # the value itself is this laptop's last calibration
     assert s.work_area.probe_points == ((189.0, -9.0), (194.0, -17.0))
@@ -28,7 +28,7 @@ def test_default_file_loads_with_the_known_values():
     assert (s.fiducials.inset, s.fiducials.height) == (15.0, 5.0)
     assert (s.forces.contact_g, s.forces.max_force_g, s.forces.guard_trip_g) == (5.0, 1100.0, 1200.0)
     assert s.forces.telemetry_max_age_s == 0.25
-    assert set(s.unmeasured()) == {"sensor", "camera"}
+    assert set(s.unmeasured()) == {"camera"}      # sensor offset measured (2026-12-09)
 
 
 def test_config_modules_use_the_settings():
@@ -133,11 +133,11 @@ def test_save_values_keeps_comments_and_refuses_bad_values(tmp_path):
     path = tmp_path / "settings.toml"
     path.write_text(ms.DEFAULT_PATH.read_text(encoding="utf-8"), encoding="utf-8")
     before = path.read_text(encoding="utf-8")
-    s = ms.save_values("sensor", {"offset_y": -38.5, "offset_z": -81.0, "measured": True}, path)
-    assert s.sensor.offset == (0.0, -38.5, -81.0) and s.sensor.measured
+    s = ms.save_values("sensor", {"offset_y": -38.5, "offset_z": -81.0, "measured": False}, path)
+    assert s.sensor.offset[1:] == (-38.5, -81.0) and not s.sensor.measured
     after = path.read_text(encoding="utf-8")
     changed = [(a, b) for a, b in zip(before.splitlines(), after.splitlines()) if a != b]
-    assert [b for _, b in changed] == ["offset_y = -38.5", "offset_z = -81.0", "measured = true"]
+    assert [b for _, b in changed] == ["offset_y = -38.5", "offset_z = -81.0", "measured = false"]
     with pytest.raises(ms.SettingsError, match="sensor can reach"):
         ms.save_values("sensor", {"offset_y": -60.0}, path)
     assert path.read_text(encoding="utf-8") == after       # nothing written

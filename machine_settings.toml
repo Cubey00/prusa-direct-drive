@@ -38,7 +38,7 @@ filament = "Generic PETG @COREONE HF0.4"
 # about 30 mm around it (42 points on our plates). We don't print that precisely: the printer
 # probes only these spots (bed X/Y in mm; each snaps to the nearest point of the printer's probe
 # grid) and fills in the rest of the mesh itself. [] = Prusa's full probing.
-bed_probe_points = [[10, 24], [190, 24], [10, 169], [190, 169], [100, 96]]
+bed_probe_points = [[10, 37], [190, 37], [10, 169], [190, 169], [100, 103]]
 # After the bed reaches its temperature, wait until the whole bed frame has warmed up as well
 # ("Absorbing heat" on the printer's screen). Takes minutes from a cold bed; false skips it.
 wait_for_bed_frame = false
@@ -59,11 +59,11 @@ purge_y = 184.0
 # Y 221 - 40 = 181, hence the back edge at 179.
 # The front edge: the front (Y) spacers are gone, so the nozzle could reach the front of the bed,
 # but printing at the very front the head knocks the sensor out of its holder (front left), so
-# the parts start at Y 13. The G28 probe points (probe_points, in front of the bed) stay more
-# than 3 mm away. (Until 2026-12-08: Y 56, the old front stop; then briefly Y 3 and Y 43.)
+# the parts start at Y 26. The G28 probe points (probe_points, in front of the bed) stay more
+# than 3 mm away. (Until 2026-12-08: Y 56, the old front stop; then briefly Y 3, Y 43 and Y 13.)
 # The back edge (sensor reach) and the right edge (X spacer block) are real limits.
 usable_x = [0.0, 200.0]
-usable_y = [13.0, 179.0]
+usable_y = [26.0, 179.0]
 probe_points = [[189.0, -9.0], [194.0, -17.0]]  # firmware Z_SAFE_HOMING / DETECT_PRINT_SHEET (X, Y):
                                                 # (X max - 12, Y min + 10) and (X max - 7, Y min + 2)
 
@@ -75,7 +75,8 @@ min_gap = 5.0                      # mm free between a part and the edge of the 
 max_part_height = 50.0             # taller parts are refused
 
 [fiducials]
-# Cones printed on every plate: F1 front-left, F2 front-right, F3 back-left of the usable area.
+# Cones printed on every plate: F1 front-left, F2 back-right, F3 back-left of the usable area (F2 was
+# front-right until 2026-12-09: the head hit it when homing after a print).
 # mm from the usable area's edges to the cone axis. 15 (was 10): the head stops at X -2 (firmware
 # software limit) and with the lower sensor head cone 1 at bed X 10 lay ~5 mm past it. Not more:
 # the first Tactile MNIST part sits at bed X 31 and the 22 mm active sensor area must clear the cone.
@@ -93,11 +94,11 @@ height = 5.0                       # tip height above the bed
 # step A1); "Start calibration" can save new values here. Used to send the sensor to the
 # fiducials, to keep it clear of the plate, and to check the usable area.
 mount = "side mount"               # which bracket is fitted (side mount / fan mount V2)
-offset_x = 0.0
-offset_y = -40.0
+offset_x = 14.43
+offset_y = -38.86
 # Lower (shorter) sensor head since 2026-12-02: it touches a cone tip (5 mm) at head Z 50.
-offset_z = -50.41
-measured = false
+offset_z = -50.66
+measured = true
 hover_clearance = 10.0             # mm the sensor stays above the plate (cones, parts) when it travels
 # Size of the sensor housing, for clearance checks between neighbouring parts. TODO measure.
 active_diameter = 22.0            # active polymer diameter for tactile benchmark plans
@@ -137,9 +138,9 @@ measured = false
 # pixels per mm of head move [[du/dx, du/dy], [dv/dx, dv/dy]] (u right, v down in the image), and
 # when / where (its autocal folder) it was measured. Every Measure run copies it, as rotation,
 # mirroring and scale, into procedure.json ("camera_orientation"). [] = not measured yet.
-px_per_mm_head = [[160.663, -12.500], [-39.224, -175.891]]
-orientation_measured_at = "2026-12-09T11:07:51"
-orientation_source = "C:\\Users\\Semal\\Desktop\\TU Delft\\BEP\\prusa-direct-drive\\photos\\autocal_2026-12-09_11-07-51"
+px_per_mm_head = [[142.719, -7.957], [-6.569, -159.395]]
+orientation_measured_at = "2026-12-09T11:47:44"
+orientation_source = "C:\\Users\\Semal\\Desktop\\TU Delft\\BEP\\prusa-direct-drive\\photos\\autocal_2026-12-09_11-47-44"
 # The round sensor window in the image: the live preview shows only this circle (outside it the image
 # is often blown out) and the dynamic range per channel is measured inside it. Centre [x, y] as
 # fraction of the frame's width / height, radius as fraction of its short side. Set with "Circle..."
@@ -206,11 +207,11 @@ residual_tol = 0.5                 # mm: warn if a point is further than this of
 # cone_bed_F1..F3: where that cone lay on the plate it was measured on (bed X, Y). A plate with
 # another layout (2026-12-08: the usable area grew to the front, F1/F2 53 mm further forward) has
 # its cones elsewhere; the saved head position then moves by the same amount. [] = unknown.
-cone_F1 = [0.521, 95.345, 55.610]
-cone_F2 = []
-cone_F3 = [0.084, 201.868, 55.220]
-cone_bed_F1 = [15.000, 58.000]
-cone_bed_F2 = []
+cone_F1 = [1.232, 66.699, 55.640]
+cone_F2 = [169.665, 67.114, 56.310]
+cone_F3 = [0.805, 202.760, 55.040]
+cone_bed_F1 = [15.000, 28.000]
+cone_bed_F2 = [185.000, 28.000]
 cone_bed_F3 = [15.000, 164.000]
 
 [focusfield]

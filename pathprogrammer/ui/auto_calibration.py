@@ -43,10 +43,12 @@ DEEPER_MM = 1.5           # a touch without an imprint: search this much further
 # The saved position is the head position PLUS the correction the last photo gives, so the head
 # need not stand exactly on the centre: the result's error is about the scale's error times the
 # remaining correction (~10 % of 0.5 mm = 0.05 mm).
-TOL_MM = 0.5              # centred enough when the correction is smaller than this (0.3, 0.1 cost touches)
+TOL_MM = 0.3              # centred enough when the correction is smaller than this (0.5 until 2026-12-09: the
+                          # Tactile MNIST fit check allows 0.3 mm per cone; 0.1 costs touches)
 ACCEPT_MM = 2.0           # no centred touch (touches used up, or no imprint any more): the best estimate
                           # of the cone still counts when its correction was below this, with a note
-MAX_TOUCHES = 6           # touches per cone (scale touches not counted); then the best estimate counts
+MAX_TOUCHES = 12          # touches per cone (scale touches not counted); then the best estimate counts
+                          # (6 until 2026-12-09: stopping costs the user far more than a few touches)
 DAMP = 0.85               # move this part of the computed correction: no overshoot, no swinging
 SCALE_STEP_MM = 2.0       # head shift for measuring the camera scale (1 mm: the ~0.5 mm noise of the
                           # imprint centre gave scales 50 % apart between runs)

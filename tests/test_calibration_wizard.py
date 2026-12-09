@@ -256,18 +256,19 @@ def test_only_cone_2_gives_a_shift_calibration(win, plate):
 
 
 def test_offset_outside_reach_still_saves_cones_and_height(win, plate):
-    """Sensor measured 1.5 mm left of the nozzle: the reach check refuses that X offset, but the
+    """Sensor measured 30 mm right of the nozzle: the reach check refuses that X offset, but the
     cone positions and the measured height must still be saved (Meten needs them)."""
     win.open_model(plate)
     win.start_calibration()
     wiz = win.wizard
     wiz.mode_f2.setChecked(True)
     fids = fiducials(plate)
-    do_point(win, "F2", fids["F2"]["x"] + 1.5, fids["F2"]["y"] + 39.2)
+    before = machine_settings.load().sensor.offset
+    do_point(win, "F2", fids["F2"]["x"] - 30, fids["F2"]["y"] + 39.2)
     assert "Calibration successful" in wiz.text_label.text() and "not saved" in wiz.text_label.text()
     saved = machine_settings.load()
     assert saved.calibration.cone_position("F2") is not None
-    assert saved.sensor.offset == pytest.approx((0.0, -40.0, fids["F2"]["z"] - 85.2))
+    assert saved.sensor.offset == pytest.approx((*before[:2], fids["F2"]["z"] - 85.2))
 
 
 def test_cone_2_with_a_big_x_offset_saves_and_meten_works(win, plate):

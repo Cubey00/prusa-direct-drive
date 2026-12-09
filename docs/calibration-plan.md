@@ -15,7 +15,7 @@ All numbers that depend on the setup are in **[`machine_settings.toml`](../machi
 
 | Part | Where |
 |---|---|
-| Plate with F1 (front left), F2 (front right) and F3 (back left); the manifest knows their bed coordinates and tip height (5 mm) | `slicing/`, `plates/<set>/plate_NN.json` |
+| Plate with F1 (front left), F2 (back right) and F3 (back left); the manifest knows their bed coordinates and tip height (5 mm) | `slicing/`, `plates/<set>/plate_NN.json` |
 | Open the plate in the path programmer; the face points of F1–F3 are filled in from the manifest | *Open plate in programmer* |
 | Send the machine position per point from the calibrator (actual position from the metrics) | `GUI.py`, F1/F2/F3 buttons |
 | XY fit over 3 points (least squares), residual per point, check for points on one line | `pathprogrammer/calibration.py` |

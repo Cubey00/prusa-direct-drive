@@ -88,7 +88,8 @@ def test_cell_order_row_by_row_from_front_left():
 def test_fiducials_in_margin_l_shape_clear_of_cells():
     g = make_grid()
     f = {p["name"]: p for p in fiducials()}
-    assert f["F1"]["y"] == f["F2"]["y"] and f["F1"]["x"] == f["F3"]["x"]
+    assert f["F2"]["y"] == f["F3"]["y"] and f["F1"]["x"] == f["F3"]["x"]       # F2 back right (2026-12-09)
+    assert f["F2"]["x"] > f["F1"]["x"] and f["F2"]["y"] > f["F1"]["y"]
     r = cfg.FIDUCIAL_BASE_D / 2
     for p in f.values():
         for i in range(g.capacity):

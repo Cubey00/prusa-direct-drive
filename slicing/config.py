@@ -24,7 +24,8 @@ CELL_PITCH = SETTINGS.raster.cell_pitch
 MIN_GAP = SETTINGS.raster.min_gap
 
 # ---------------- fiducials ([fiducials]) ----------------
-# Three cones in an L in the side strips (front-left, front-right, back-left of the usable area),
+# Three cones in an L in the side strips (front-left, back-right, back-left of the usable area; F2 was
+# front-right until 2026-12-09, where the head hit it when homing after a print),
 # so the plate can't be read rotated.
 FIDUCIAL_INSET = SETTINGS.fiducials.inset
 FIDUCIAL_BASE_D = SETTINGS.fiducials.base_diameter

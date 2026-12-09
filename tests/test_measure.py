@@ -286,7 +286,33 @@ def test_benchmark_preflight_checks_cone_fit_against_positioning_uncertainty(win
 
     model = benchmark_plate()
     settings, manifest = calibrate(model)
+    good = build_plan(manifest, model.parent, settings, None, Acquisition())
+    # one cone not quite right: the plan goes on with the other two (no stop), and says so
     x, y, z = settings.calibration.cone_F1
-    bad = replace(settings, calibration=replace(settings.calibration, cone_F1=(x + 5, y, z)))
-    with pytest.raises(measure.MeasureError, match="positioning uncertainty"):
-        build_plan(manifest, model.parent, bad, None, Acquisition())
+    one_off = replace(settings, calibration=replace(settings.calibration, cone_F1=(x + 5, y, z)))
+    plan = build_plan(manifest, model.parent, one_off, None, Acquisition())
+    (t,) = plan.targets
+    assert "cone 1 left out of the XY fit" in t.source and not plan.failures
+    assert (t.x, t.y) == pytest.approx((good.targets[0].x, good.targets[0].y), abs=1e-6)
+    # two cones wrong (each along a side of the L, so every pair's distance is off): then it stops
+    x3, y3, z3 = settings.calibration.cone_F3
+    two_off = replace(settings, calibration=replace(settings.calibration, cone_F1=(x, y + 5, z),
+                                                    cone_F3=(x3 + 5, y3, z3)))
+    with pytest.raises(measure.MeasureError, match="positioning uncertainty .* even with two cones"):
+        build_plan(manifest, model.parent, two_off, None, Acquisition())
+
+
+def test_the_three_cone_fit_is_rotation_and_shift_only():
+    """2026-12-09: no scale (the plate is not scaled); the cones' errors are averaged."""
+    from pathprogrammer import calibration
+    cal = calibration.CalPoints()
+    bed = {"F1": (15, 28), "F2": (185, 28), "F3": (15, 164)}
+    head = {"F1": (1.232, 66.699), "F2": (169.665, 67.114), "F3": (0.805, 202.760)}   # F1-F2 1.6 mm short
+    for p in calibration.POINTS:
+        cal.face[p] = (bed[p][0], -bed[p][1])
+        cal.machine[p] = head[p]
+    t = calibration.fit(cal)
+    assert t.scale == pytest.approx(1.0)
+    assert calibration.measured_scale(cal) == pytest.approx(0.9947, abs=1e-4)
+    r = calibration.residuals(cal, t)
+    assert sum(r.values()) / 3 < 0.7 and r["F3"] < 0.3

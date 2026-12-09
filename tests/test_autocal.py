@@ -286,7 +286,8 @@ def test_a_cone_well_out_of_reach_is_still_saved(sim, qtbot, monkeypatch):
     monkeypatch.setattr(auto_mod, "SCALE_STEP_MM", 1.0)
     machine_settings.save_values("calibration", {"cone_F1": [-2.0, fids["F1"]["y"] + 40, 85.0]})
     truth["F1"] = (-4.2, fids["F1"]["y"] + 40 - 0.3)
-    truth["F2"] = (truth["F1"][0] + fids["F2"]["x"] - fids["F1"]["x"] + 0.1, truth["F1"][1] + 0.2)
+    truth["F2"] = (truth["F1"][0] + fids["F2"]["x"] - fids["F1"]["x"] + 0.1,
+                   truth["F1"][1] + fids["F2"]["y"] - fids["F1"]["y"] + 0.2)
     run(w, qtbot)
     assert "successful" in w.left.auto_status.text(), w.left.auto_status.text()
     assert "out of the head's reach" in w.left.auto_status.text()

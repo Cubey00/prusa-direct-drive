@@ -1,13 +1,16 @@
 """Face <-> machine similarity transform from three calibration point pairs. No GUI dependency.
 
 The three points are the fiducial cones printed on every plate (slicing/): F1 front-left,
-F2 front-right, F3 back-left of the usable bed area. On a plate 3MF their face coordinates come
+F2 back-right (front-right until 2026-12-09), F3 back-left of the usable bed area. On a plate 3MF their face coordinates come
 from the plate manifest; the machine coordinates are the head positions sent by the calibrator.
 
 Face points become w = x + i*(y_sign*y), machine points m = X + i*Y, and m = a*w + b, fitted by
-least squares over the three pairs. The mirror is the y_sign convention, so a and b describe
-rotation, scale and shift only. With three points the fit is overdetermined: each point's
-residual shows whether a point was mistaken or measured badly.
+least squares over the three pairs. The mirror is the y_sign convention. The fit is RIGID: |a| = 1,
+so a and b are rotation and shift only (since 2026-12-09: the plate is not really scaled, so a
+fitted scale only absorbed measuring errors of the cones; now those are averaged over the three
+cones). With three points the fit is overdetermined: each point's residual shows whether a point
+was mistaken or measured badly. `measured_scale` (the scale a similarity fit would take) is only
+reported, as a check.
 """
 import cmath
 import math
@@ -17,7 +20,7 @@ from pathlib import Path
 from . import config
 
 POINTS = ("F1", "F2", "F3")
-LABELS = {"F1": "F1 front left", "F2": "F2 front right", "F3": "F3 back left"}
+LABELS = {"F1": "F1 front left", "F2": "F2 back right", "F3": "F3 back left"}
 
 
 @dataclass
@@ -107,8 +110,9 @@ def validate(cal, y_sign=config.FACE_Y_TO_MACHINE_SIGN):
     if issues:
         return issues
     t = _solve(cal, y_sign)
-    if abs(t.scale - 1) > config.CAL_SCALE_TOL:
-        issues.append(Issue("warning", f"Scale {t.scale:.4f} is far from 1: wrong points or wrong model scale?"))
+    scale = measured_scale(cal, y_sign)
+    if abs(scale - 1) > config.CAL_SCALE_TOL:
+        issues.append(Issue("warning", f"Scale {scale:.4f} is far from 1: wrong points or wrong model scale?"))
     for p, r in residuals(cal, t).items():
         if r > config.CAL_RESIDUAL_TOL:
             issues.append(Issue("warning", f"{p} is {r:.2f} mm off the fit: wrong point, swapped "
@@ -116,12 +120,39 @@ def validate(cal, y_sign=config.FACE_Y_TO_MACHINE_SIGN):
     return issues
 
 
-def _solve(cal, y_sign):
+def _centred(cal, y_sign):
     w = [complex(x, y_sign * y) for x, y in (cal.face[p] for p in POINTS)]
     m = [complex(*cal.machine[p]) for p in POINTS]
     wc, mc = sum(w) / len(w), sum(m) / len(m)
-    a = sum((mi - mc) * (wi - wc).conjugate() for wi, mi in zip(w, m)) / sum(abs(wi - wc) ** 2 for wi in w)
+    s = sum((mi - mc) * (wi - wc).conjugate() for wi, mi in zip(w, m))
+    return w, wc, mc, s
+
+
+def _solve(cal, y_sign):
+    """Least-squares rotation + shift (no scale): the centroid of the cones maps onto the centroid
+    of the head positions, the rotation is the best one for all three together."""
+    w, wc, mc, s = _centred(cal, y_sign)
+    a = s / abs(s) if abs(s) > 0 else 1 + 0j
     return Transform(a, mc - a * wc, y_sign)
+
+
+def rigid_fit(face, machine, y_sign=config.FACE_Y_TO_MACHINE_SIGN):
+    """Rotation + shift (least squares, no scale) for any two or more face -> machine pairs
+    (lists of (x, y)); e.g. two cones when the third is left out."""
+    w = [complex(x, y_sign * y) for x, y in face]
+    m = [complex(*p) for p in machine]
+    wc, mc = sum(w) / len(w), sum(m) / len(m)
+    s = sum((mi - mc) * (wi - wc).conjugate() for wi, mi in zip(w, m))
+    if abs(s) == 0:
+        raise ValueError("The calibration points coincide.")
+    a = s / abs(s)
+    return Transform(a, mc - a * wc, y_sign)
+
+
+def measured_scale(cal, y_sign=config.FACE_Y_TO_MACHINE_SIGN):
+    """The scale a similarity fit would take (head distance / plate distance): only a check."""
+    w, wc, mc, s = _centred(cal, y_sign)
+    return abs(s) / sum(abs(wi - wc) ** 2 for wi in w)
 
 
 def residuals(cal, t):

@@ -38,11 +38,11 @@ def test_offset_the_sensor_cannot_work_with_is_refused(qtbot, tmp_path, monkeypa
     dlg = SensorOffsetDialog(machine_settings.load())
     qtbot.addWidget(dlg)
     dlg.sure.setChecked(True)
-    dlg.fields[1].setValue(-45.0)                 # sensor can no longer reach the back of the plate
+    dlg.fields[1].setValue(-50.0)                 # sensor can no longer reach the back cells
     dlg.word.setText("ADJUST")
     dlg.buttons.button(QDialogButtonBox.Save).click()
     assert shown and "sensor can reach" in shown[0] and dlg.saved is None
-    assert machine_settings.load().sensor.offset[1] != -45.0
+    assert machine_settings.load().sensor.offset[1] != -50.0
 
 
 def test_main_window_shows_the_offset(qtbot, tmp_path, monkeypatch):

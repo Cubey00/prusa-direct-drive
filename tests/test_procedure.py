@@ -427,8 +427,8 @@ def test_a_complete_run_says_complete_and_csv_matches_procedure_json(run, qtbot)
     wait(qtbot, lambda: w._proc is None)
     data = json.loads((folder / "procedure.json").read_text())
     assert data["status"] == "complete" and "[complete]" in w.measure.status.text()
-    assert (data["photos_valid"], data["photos_invalid"], data["labels_invalid"], data["samples_valid"]) == (4, 0, 0, 4)
-    assert data["failed_photos"] == [] and all(p["valid"] and p["label_valid"] for p in data["photos"])
+    assert (data["photos_valid"], data["photos_invalid"]) == (4, 0)
+    assert data["failed_photos"] == [] and all(p["valid"] and "label_valid" not in p for p in data["photos"])
     lines = (folder / "measurements.csv").read_text().splitlines()
     assert lines[0].split(";")[:5] == ["file", "time", "object", "indentation_mm", "force_g"]   # old columns first
     assert [ln.split(";")[0] for ln in lines[1:]] == [p["file"] for p in data["photos"]]
@@ -456,7 +456,7 @@ def test_a_failed_photo_save_is_invalid_and_fails_the_run(run, qtbot):
     (bad,) = data["failed_photos"]
     assert bad["file"] == w._shots[1].name and bad["valid"] is False
     assert "No space left" in bad["invalid_reason"] and bad["indentation_mm"] == pytest.approx(0.1)
-    assert (data["photos_valid"], data["photos_invalid"], data["samples_valid"]) == (1, 1, 1)
+    assert (data["photos_valid"], data["photos_invalid"]) == (1, 1)
     assert w._shots[1].name not in (folder / "measurements.csv").read_text()
     report = _validate(folder)
     assert report.ok, report.text()                        # marked correctly: only warnings
@@ -475,7 +475,7 @@ def test_an_empty_photo_file_is_not_a_valid_photo(run, qtbot):
     assert data["status"] == "failed"
 
 
-def test_a_stale_force_photo_is_a_valid_image_with_an_invalid_label(run, qtbot):
+def test_a_stale_force_photo_is_a_valid_image_with_its_reason(run, qtbot):
     w = run
     start(w, steps=1)
     reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
@@ -487,13 +487,13 @@ def test_a_stale_force_photo_is_a_valid_image_with_an_invalid_label(run, qtbot):
     w._procedure_finish("All parts measured.", "ok", retract=False)
     data = json.loads((folder / "procedure.json").read_text())
     stale = data["photos"][1]
-    assert stale["valid"] is True and stale["label_valid"] is False and "5.0 s old" in stale["label_invalid_reason"]
-    assert (data["photos_valid"], data["labels_invalid"], data["samples_valid"]) == (2, 1, 1)
-    assert data["status"] == "partial"                      # ended normally, but one label is missing
+    assert stale["valid"] is True and stale["force_g"] is None and "5.0 s old" in stale["force_note"]
+    assert "label_valid" not in stale and data["photos_valid"] == 2
+    assert data["status"] == "complete"                     # the software does not judge force labels
     row = (folder / "measurements.csv").read_text().splitlines()[2].split(";")
-    assert row[4] == "" and row[9] == "0" and "5.0 s old" in row[10]
+    assert row[4] == ""                                     # no force value: left empty
     report = _validate(folder)
-    assert report.ok and any("no valid force label" in x["message"] for x in report.warnings), report.text()
+    assert report.ok, report.text()
 
 
 def test_a_failed_log_write_ends_the_run_visibly(run, qtbot, monkeypatch):

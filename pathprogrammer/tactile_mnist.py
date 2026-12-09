@@ -202,15 +202,41 @@ class _Clearance:
         self.plane = _bed_plane(manifest, settings)
         fids = {f["name"]: (f["x"], f["y"]) for f in manifest["fiducials"]}
         allowed_error = acq.positioning_mm
-        for name, head in machine.items():
-            measured_xy = settings.calibration.cone_position(name, bed=fids[name])[:2]
-            fit = self.to_head(*fids[name])
-            if math.dist(head, measured_xy) > allowed_error or math.dist(head, fit) > allowed_error:
-                raise measure.MeasureError("The cone XY fit exceeds benchmark positioning uncertainty. Recalibrate all three cones.")
-        base_distance = math.dist(fids["F1"], fids["F2"])
-        scale = math.dist(self.to_head(*fids["F1"]), self.to_head(*fids["F2"])) / base_distance
-        if abs(scale - 1) * settings.sensor.housing_diameter / 2 > allowed_error:
-            raise measure.MeasureError("The cone XY fit changes the sensor envelope beyond the positioning uncertainty.")
+        # the fit is rigid (rotation + shift, measure.bed_transform): each cone used must lie within
+        # the positioning uncertainty of it, else the clearances below cannot be trusted. When one
+        # cone is not quite right, the run goes on with the best two (stopping costs the user far
+        # more time; the user, 2026-12-09); only when no two cones agree does it stop.
+        def offsets(to_head, names):
+            out = {}
+            for name in names:
+                head = machine[name]
+                measured_xy = settings.calibration.cone_position(name, bed=fids[name])[:2]
+                out[name] = max(math.dist(head[:2], measured_xy), math.dist(head[:2], to_head(*fids[name])))
+            return out
+
+        off = offsets(self.to_head, machine)
+        self.cones_used, self.cone_left_out = sorted(machine), None
+        if max(off.values()) > allowed_error:
+            best = None
+            for left in sorted(machine):
+                names = [n for n in sorted(machine) if n != left]
+                to_head = measure.bed_transform_from(manifest, machine, names)
+                o = offsets(to_head, names)
+                if best is None or max(o.values()) < max(best[2].values()):
+                    best = (left, to_head, o)
+            left, to_head, o = best
+            detail = ", ".join(f"cone {n[1:]} {d:.2f} mm" for n, d in sorted(off.items()))
+            if max(o.values()) > allowed_error:
+                raise measure.MeasureError(
+                    f"The cone XY fit exceeds benchmark positioning uncertainty ({allowed_error:g} mm) even "
+                    f"with two cones: {detail} off the best rotation + shift of the plate. Recalibrate "
+                    "the cones, or check the distances between the cones on the printed plate.")
+            self.to_head, self.cones_used, self.cone_left_out = to_head, sorted(o), left
+            self.fit_note = (f"cone {left[1:]} left out of the XY fit (three-cone fit: {detail}; "
+                             f"allowed {allowed_error:g} mm)")
+            self.source = f"{self.source}; {self.fit_note}"
+        else:
+            self.fit_note = None
         self.active = radius + acq.positioning_mm
         sensor = settings.sensor
         self.housing = sensor.housing_diameter / 2 + acq.positioning_mm

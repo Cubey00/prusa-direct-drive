@@ -329,8 +329,8 @@ contact heights, and a computed cone has no measured height.
 | `FRINGE_BAND`, `FRINGE_MIN` | 1.5 / 6 px, 15 | the fine rings: an imprint also counts with $F \ge 15$ |
 | inner mask | 0.85 $r$ | part of the window searched |
 | `DAMP` | 0.85 | part of the correction moved |
-| `TOL_MM` | 0.5 mm | accept when the correction is smaller |
-| `MAX_TOUCHES` | 6 | touches per cone; then the best estimate counts |
+| `TOL_MM` | 0.3 mm | accept when the correction is smaller (0.5 mm until 2026-12-09) |
+| `MAX_TOUCHES` | 12 | touches per cone; then the best estimate counts (6 until 2026-12-09) |
 | `ACCEPT_MM` | 2 mm | a best estimate counts when its correction was below this |
 | `SCALE_STEP_MM` | 2 mm | head shift for measuring $J$ |
 | `MAX_STEP_MM` | 3 mm | longest correction move per touch |

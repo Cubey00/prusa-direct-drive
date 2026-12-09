@@ -104,6 +104,17 @@ def bed_transform(manifest, machine):
     return lambda bx, by: t.face_to_machine(bx, -by)
 
 
+def bed_transform_from(manifest, machine, names):
+    """Like bed_transform, on only these cones (e.g. two, the third left out): rotation + shift."""
+    fids = {f["name"]: f for f in manifest["fiducials"]}
+    try:
+        t = calibration.rigid_fit([(float(fids[p]["x"]), -float(fids[p]["y"])) for p in names],
+                                  [tuple(map(float, machine[p][:2])) for p in names])
+    except (KeyError, ValueError) as e:
+        raise MeasureError(f"Calibration is not right: {e}")
+    return lambda bx, by: t.face_to_machine(bx, -by)
+
+
 def hover_target(manifest, settings, session_cal=None, part_index=0, hover=HOVER_MM):
     """Head position that hangs the sensor `hover` mm above part `part_index` of the plate."""
     if not manifest or not manifest.get("parts"):

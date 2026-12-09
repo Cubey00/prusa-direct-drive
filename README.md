@@ -147,11 +147,11 @@ Measure, Calibrate and in the Printer box are gone; their messages all land here
    `plates/<folder name>/`, one file to `plates/<file name>/`, several files to
    `plates/<their folder>_selection/` (a new selection from that folder replaces the previous one).
 3. The program checks every part and lays them out on plates:
-   - a fixed raster of **8 × 8 = 64 cells** of 20 mm per plate, filled row by row from the front left
-     (the usable area is bed X 0–200, Y 13–179: the first centimetre at the door stays free,
+   - a fixed raster of **8 × 7 = 56 cells** of 20 mm per plate, filled row by row from the front left
+     (the usable area is bed X 0–200, Y 26–179: the first 2.6 cm at the door stay free,
      because printing at the very front the head knocks the sensor out of its holder; the back is limited by how far
      back the sensor reaches, the right by the X spacer block);
-   - three **cones F1 (front left), F2 (front right), F3 (back left)** on every plate, used to find
+   - three **cones F1 (front left), F2 (back right), F3 (back left)** on every plate, used to find
      the plate again;
    - parts are **rejected** when the footprint is over 15 × 15 mm, the height over 50 mm, or they
      need support (overhangs steeper than 45°). The reasons are shown and kept in `summary.json`.
@@ -204,7 +204,11 @@ The requested stroke is **Down per step** multiplied by **Steps**. The first-con
 clearance reserves at least 1 mm for stroke, plus **Bed clearance margin** and **Z uncertainty**.
 For example, ten 0.1 mm steps with a 0.5 mm margin and 0.3 mm Z uncertainty require at least
 1.8 mm at first contact. The planner also checks the housing and nearby parts. **XY uncertainty**
-allows for lateral positioning error. The benchmark uses **Slow speed** for the entire contact
+allows for lateral positioning error. The plate's position comes from the three calibrated cones
+(rotation + shift, no scale: the plate is not scaled, so the cones' errors are averaged). Each cone
+must lie within the XY uncertainty of that fit; when one does not, the run goes on with the best
+two cones (the touch targets' source then says *cone N left out of the XY fit*), and it only stops
+when no two cones agree. The benchmark uses **Slow speed** for the entire contact
 search. Start acquisition with **Do whole measuring procedure**.
 
 `procedure.json` records the dataset revision, sample IDs, scales, positions and outcomes. Grid
@@ -361,7 +365,7 @@ with a jogger. Choose one of three modes (the choice is remembered on this lapto
 | Mode | When | What it does |
 |---|---|---|
 | **All 3 cones** | First time, or after moving cones / mount | Measures F1, F2, F3: shift, rotation and scale of the plate. Most accurate. |
-| **Only cone 2** | Normal per-plate calibration | Measures F2 (front right) only: shift; F1/F3 follow from their distance to F2. |
+| **Only cone 2** | Normal per-plate calibration | Measures F2 (back right) only: shift; F1/F3 follow from their distance to F2. |
 | **Home X and Y only** | The calibration is still right (same plate, printer not switched off) | Lowers the bed, homes X and Y, then **Go to point 1** goes straight to measuring. |
 
 Per cone, one step at a time:
@@ -390,14 +394,14 @@ their bed plane goes through three *measured* cone tips. The saved cones then ho
 print in the same place, so **Print and measure** can start from an empty bed.
 
 It is tolerant: the head does not have to stand exactly on a cone, because the photo says how far
-off it still is and that is added to the saved position. It stops touching a cone within 0.5 mm,
-and when 6 touches are used up, or a retouch leaves no clear imprint, the best estimate so far
+off it still is and that is added to the saved position. It stops touching a cone within 0.3 mm,
+and when 12 touches are used up, or a retouch leaves no clear imprint, the best estimate so far
 counts (if it was within 2 mm). A cone the head cannot reach (with the lower sensor head cone 1 is
 about 5 mm left of the head's travel) is computed from the photo. The result says which cones were
 a best estimate or computed.
 
 A cone can come loose from the plate. When a cone is not found (no contact, the sensor touches the
-plate more than 3 mm below the expected tip, no imprint, or not found after 6 touches), the
+plate more than 3 mm below the expected tip, no imprint, or not found after 12 touches), the
 calibration **skips it and goes on** with the next cone; two cones are enough, the third follows
 from them (it is saved empty, and the result names the skipped cone and why). A two-cone run then
 tries the cone it left out. Only with fewer than two cones found does it stop. A Tactile MNIST plate

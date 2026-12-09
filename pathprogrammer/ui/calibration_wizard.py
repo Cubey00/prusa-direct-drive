@@ -28,7 +28,7 @@ from PySide6.QtWidgets import (QButtonGroup, QDialog, QGridLayout, QHBoxLayout, 
 import machine_settings
 from .. import calibration, measure
 
-PLACE = {"F1": "front left", "F2": "front right", "F3": "back left"}
+PLACE = {"F1": "front left", "F2": "back right", "F3": "back left"}
 GOTO_ANSWER_MS = 20000      # no reply from the calibrator within this time: tell the user why
 HOME_ANSWER_MS = 90000      # the same when it homes X/Y first
 JOG_STEPS = (5.0, 1.0, 0.5, 0.1, 0.05)  # mm
@@ -72,7 +72,7 @@ class CalibrationWizard(QDialog):
         ml.setContentsMargins(0, 0, 0, 0)
         self.mode_group = QButtonGroup(self)
         self.mode_all = QRadioButton("All 3 cones (most accurate: shift, rotation and scale)")
-        self.mode_f2 = QRadioButton("Only cone 2, front right (faster: shift only, the plate is "
+        self.mode_f2 = QRadioButton("Only cone 2, back right (faster: shift only, the plate is "
                                     "assumed straight)")
         self.mode_home = QRadioButton("Home X and Y only (the calibration is already right: the saved "
                                       "cone position is used)")

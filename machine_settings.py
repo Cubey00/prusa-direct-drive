@@ -459,12 +459,19 @@ def _check(s, where):
     se = s.sensor
     if not math.isfinite(se.active_diameter) or se.active_diameter <= 0:
         fail("[sensor] active_diameter must be positive and finite")
-    reach = {"nozzle": (s.printer.travel_x, s.printer.travel_y),
-             "sensor": ((s.printer.travel_x[0] + se.offset_x, s.printer.travel_x[1] + se.offset_x),
-                        (s.printer.travel_y[0] + se.offset_y, s.printer.travel_y[1] + se.offset_y))}
-    for what, ((rx0, rx1), (ry0, ry1)) in reach.items():
-        if not (rx0 <= ux0 and ux1 <= rx1 - 1 and ry0 + 1 <= uy0 and uy1 <= ry1 - 1):
-            fail(f"[work_area] usable X {ux0:g}..{ux1:g}, Y {uy0:g}..{uy1:g} is not inside what the "
+    # the nozzle prints the whole usable area; the sensor only has to reach what it measures: the
+    # raster cells and the cone tips (the cones sit `inset` in, the cells `margin` in). Since
+    # 2026-12-09: with the sensor 14 mm right of the nozzle it cannot reach bed X 0..12, which held
+    # nothing, and the whole-area check refused every measured sensor offset.
+    ins, mx, my = s.fiducials.inset, s.raster.margin_x, s.raster.margin_y
+    reach = {"nozzle": ((s.printer.travel_x, s.printer.travel_y), ((ux0, ux1), (uy0, uy1)), "usable"),
+             "sensor": (((s.printer.travel_x[0] + se.offset_x, s.printer.travel_x[1] + se.offset_x),
+                         (s.printer.travel_y[0] + se.offset_y, s.printer.travel_y[1] + se.offset_y)),
+                        ((ux0 + min(ins, mx), ux1 - min(ins, mx)), (uy0 + min(ins, my), uy1 - min(ins, my))),
+                        "measured (cells and cone tips)")}
+    for what, (((rx0, rx1), (ry0, ry1)), ((ax0, ax1), (ay0, ay1)), name) in reach.items():
+        if not (rx0 <= ax0 and ax1 <= rx1 - 1 and ry0 + 1 <= ay0 and ay1 <= ry1 - 1):
+            fail(f"[work_area] the {name} area X {ax0:g}..{ax1:g}, Y {ay0:g}..{ay1:g} is not inside what the "
                  f"{what} can reach (X {rx0:g}..{rx1:g}, Y {ry0:g}..{ry1:g}, 1 mm margin); "
                  "shrink usable_x / usable_y or check [printer] travel and [sensor] offset")
     front = ty0 <= pr.purge_y and pr.purge_y + 4 <= uy0
