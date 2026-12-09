@@ -16,7 +16,12 @@ from .flat_calibration import StationaryCalibrationController, checkerboard_cent
 
 OFFSETS = np.array([(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1),
                     (0, 0), (.5, .5), (-.5, -.5), (0, 0)])
-MAX_ERROR_PX = 3.0
+# px, fit residual + return error. 3 px (~0.03 mm) until 2026-12-09: with the corners refined,
+# the same setup repeated to ~0.01 mm in one run and ~0.04-0.07 mm in the next (a shift from the
+# first Y move on), so 3 px passed or failed by chance. 12 px (~0.12 mm) passes that, still
+# catches a wrong or reversed axis, and the XY step default went from 0.5 to 1 mm so the
+# trusted image area (valid radius = sample hull - residual - return error) stays large.
+MAX_ERROR_PX = 12.0
 # mm: every position (the start too) is approached from this far in -X only, so the last move
 # is a pure +X move. On the Core One (CoreXY) a pure X move turns BOTH belt motors forward, so
 # the belt play of both is taken up the same way in every photo. The first fix (2026-12-08)

@@ -13,7 +13,7 @@ from focusfield.controller import OperatorChecks
 from focusfield.generate_chart import build_parser, generate_chart
 from focusfield.hardware import SimStage, ZStage
 from focusfield.lens import LensCalibration
-from focusfield.xy_calibration import OFFSETS, XYMappingController, _fit_mapping
+from focusfield.xy_calibration import MAX_ERROR_PX, OFFSETS, XYMappingController, _fit_mapping
 from machine_settings import SETTINGS
 
 
@@ -172,7 +172,7 @@ def test_mapping_report_points_at_the_position_that_is_off():
 def test_mapping_rejects_independent_diagonal_error():
     xy = OFFSETS * .5
     pixels = xy @ JACOBIAN.T + [320, 240]
-    pixels[6] += [4, 0]
+    pixels[6] += [MAX_ERROR_PX + 1, 0]
     with pytest.raises(ValueError, match="XY mapping validation failed"):
         _fit_mapping(xy, pixels)
 
@@ -181,15 +181,16 @@ def test_a_return_that_misses_the_start_suggests_checking_the_belts():
     """2026-12-09: a mapping that fails because the head does not come back to the same spot names
     the likely cause; one that fails on the fit alone does not blame the belts."""
     from focusfield.xy_calibration import BELT_HINT_RETURN_PX
+    miss = max(BELT_HINT_RETURN_PX, MAX_ERROR_PX) + 2
     xy = OFFSETS * .5
     pixels = xy @ JACOBIAN.T + [320, 240]
-    pixels[8] += [BELT_HINT_RETURN_PX + 2, 0]
+    pixels[8] += [miss, 0]
     with pytest.raises(ValueError, match="check the belt tension") as failed:
         _fit_mapping(xy, pixels)
-    mm = np.linalg.norm(np.linalg.solve(JACOBIAN, [BELT_HINT_RETURN_PX + 2, 0]))
+    mm = np.linalg.norm(np.linalg.solve(JACOBIAN, [miss, 0]))
     assert f"({mm:.3f} mm)" in str(failed.value)
     pixels = xy @ JACOBIAN.T + [320, 240]
-    pixels[6] += [4, 0]
+    pixels[6] += [MAX_ERROR_PX + 1, 0]
     with pytest.raises(ValueError) as failed:
         _fit_mapping(xy, pixels)
     assert "belt" not in str(failed.value)
