@@ -120,9 +120,9 @@ def test_mapping_guard_and_stop_do_not_save_or_recover(mapping_rig, tmp_path, fa
     assert result.state == ("ABORTED" if failure == "stop" else "FAILED"), result.message
     assert not list(tmp_path.glob("*/optical_xy_mapping.json"))
     moves = [call for call in stage.calls if call[0].startswith("move")]
-    start = [("move_xy", 149.7, 149.7), ("move_xy", 150., 150.)]      # the start is approached too
-    assert moves == {"target_lost": start + [("move_xy", 150.2, 149.7), ("move_xy", 150.5, 150.)],
-                     "stop": start + [("move_xy", 150.2, 149.7), ("move_xy", 150.5, 150.)],
+    start = [("move_xy", 149.7, 150.), ("move_xy", 150., 150.)]      # the start is approached too
+    assert moves == {"target_lost": start + [("move_xy", 150.2, 150.), ("move_xy", 150.5, 150.)],
+                     "stop": start + [("move_xy", 150.2, 150.), ("move_xy", 150.5, 150.)],
                      "no_target": start}.get(failure, [])
     samples = list(tmp_path.glob("xy-*/xy_mapping_samples.json"))
     if failure in ("approval", "motion_only"):
@@ -138,7 +138,7 @@ def test_mapping_guard_and_stop_do_not_save_or_recover(mapping_rig, tmp_path, fa
             assert str(samples[0].parent) in result.message
 
 
-def test_every_position_is_approached_from_minus_x_minus_y_and_recorded(mapping_rig):
+def test_every_position_is_approached_from_minus_x_only_and_recorded(mapping_rig):
     import json
     from focusfield.xy_calibration import APPROACH_MM, SAMPLES_FILE
     controller, _, stage, _ = mapping_rig
@@ -147,7 +147,7 @@ def test_every_position_is_approached_from_minus_x_minus_y_and_recorded(mapping_
     moves = [np.array(call[1:]) for call in stage.calls if call[0] == "move_xy"]
     assert len(moves) == 2 * len(OFFSETS)
     for approach, target, offset in zip(moves[::2], moves[1::2], OFFSETS):
-        np.testing.assert_allclose(target - approach, [APPROACH_MM, APPROACH_MM])
+        np.testing.assert_allclose(target - approach, [APPROACH_MM, 0.0])
         np.testing.assert_allclose(target, 150 + offset * .5)
     folder = Path(result.details["xy_path"]).parent
     record = json.loads((folder / SAMPLES_FILE).read_text())
@@ -175,6 +175,48 @@ def test_mapping_rejects_independent_diagonal_error():
     pixels[6] += [4, 0]
     with pytest.raises(ValueError, match="XY mapping validation failed"):
         _fit_mapping(xy, pixels)
+
+
+def test_a_return_that_misses_the_start_suggests_checking_the_belts():
+    """2026-12-09: a mapping that fails because the head does not come back to the same spot names
+    the likely cause; one that fails on the fit alone does not blame the belts."""
+    from focusfield.xy_calibration import BELT_HINT_RETURN_PX
+    xy = OFFSETS * .5
+    pixels = xy @ JACOBIAN.T + [320, 240]
+    pixels[8] += [BELT_HINT_RETURN_PX + 2, 0]
+    with pytest.raises(ValueError, match="check the belt tension") as failed:
+        _fit_mapping(xy, pixels)
+    mm = np.linalg.norm(np.linalg.solve(JACOBIAN, [BELT_HINT_RETURN_PX + 2, 0]))
+    assert f"({mm:.3f} mm)" in str(failed.value)
+    pixels = xy @ JACOBIAN.T + [320, 240]
+    pixels[6] += [4, 0]
+    with pytest.raises(ValueError) as failed:
+        _fit_mapping(xy, pixels)
+    assert "belt" not in str(failed.value)
+
+
+def test_blurred_checkerboard_corners_are_refined_below_a_pixel():
+    """2026-12-09: the detectors' 5 px refinement left blurred corners on whole/half pixels of the
+    halved copy (steps of 2-4 sensor px), failing XY mappings; they are refined on the full plane."""
+    from focusfield.flat_calibration import checkerboard_corners
+    board = {"inner_corners": [7, 5], "square_mm": 3.0}
+    square = 170
+    for shift in (0.0, 0.3, 0.55, 0.8):
+        x0, y0 = 300 + shift, 220 + shift / 2
+        # smooth edges (tanh, zero exactly at x0 + k * square) so a sub-pixel shift really moves them
+        ys, xs = np.mgrid[0:1520, 0:2028].astype(np.float32)
+        fx = np.tanh(np.sin(np.pi * (xs - x0) / square) * 8)
+        fy = np.tanh(np.sin(np.pi * (ys - y0) / square) * 8)
+        inside = (xs > x0) & (xs < x0 + 8*square) & (ys > y0) & (ys < y0 + 6*square)
+        plane = np.where(inside, 0.5 + 0.4 * fx * fy, 0.9).astype(np.float32)
+        plane = cv2.GaussianBlur(plane, (0, 0), 10)
+        mosaic = np.zeros((3040, 4056), np.uint16)
+        mosaic[0::2, 1::2] = np.uint16(plane * 4095)
+        points = checkerboard_corners(Capture(mosaic, capture_metadata("BayerRG12", "sim", 1000., 1.)), board)
+        expected = np.array([(x0 + c*square, y0 + r*square) for r in range(1, 6) for c in range(1, 8)])
+        expected = expected * 2 + [1, 0]          # green lattice -> sensor px
+        distance = np.linalg.norm(points[:, None] - expected[None], axis=2).min(axis=1)
+        assert len(points) == 35 and distance.max() < 0.5, (shift, distance.max())
 
 
 @pytest.mark.parametrize("pixel_format", ["Mono8", "BayerRG8"])

@@ -420,9 +420,19 @@ image repeatability on two returns to the starting position. It uses the
 checkerboard's central corners in native sensor coordinates, so the first
 mapping can be measured before the MTF marker check or lens calibration.
 Every position, the start and both returns included, is approached from
-`APPROACH_MM` (0.3 mm) in −X and −Y, so the last move always runs +X +Y and belt
-play is the same in every photo (on 2026-12-08 returns approached from another side
-were 8.85 px off with identical motor step counts). Each attempt gets its own runs
+`APPROACH_MM` (0.3 mm) in −X only, so the last move is a pure +X move. The Core One
+is a CoreXY printer: a pure X move turns both belt motors forward, so the belt play of
+both is the same in every photo (on 2026-12-08 returns approached from another side
+were 8.85 px off with identical motor step counts). An approach from −X −Y does not do
+this: a diagonal move turns only one motor, and on 2026-12-09 all the error lay along
+x − y, the motor it never moved. The checkerboard corners are refined to sub-pixel on the
+full-resolution analysis plane with a window of a quarter of the corner spacing
+(`flat_calibration.REFINE_WINDOW`): the detectors' own 5 px refinement left the corners of a
+blurred board on steps of 2–4 sensor px, and on 2026-12-09 that alone failed three mappings
+(up to 6 px residual + 10 px return error) that pass at about 1 + 1 px with the refinement.
+When a failed mapping's returns to the start are at least 1.5 px off
+(`BELT_HINT_RETURN_PX`), the message says how far in mm the head missed the start and asks
+to check the belt tension and that the camera and the checkerboard cannot move. Each attempt gets its own runs
 subfolder `xy-<time>-<id>/` with `xy_mapping_samples.json` (per position: offset,
 target and reported XY, checkerboard centre, device frame ID; the per-sample fit and
 return errors; outcome and message) and `position_NN.tiff`, kept when the mapping
