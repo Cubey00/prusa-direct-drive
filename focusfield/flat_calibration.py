@@ -182,6 +182,57 @@ def frame_validity_problem(matrix, coeffs, image_size, model="fisheye"):
     return None
 
 
+COVERAGE_SECTORS = 24          # 15 deg directions around the optical centre
+
+
+def coverage(points, matrix, image_size):
+    """How far out from the optical centre the board was seen, per direction, against the region
+    of interest: the largest circle centred in the frame (radius = half the short side). The
+    fisheye model is the same in every direction, so `measured_radially` (seen at least as far
+    out as the circle's farthest point, in some direction) means the model's distortion is
+    measured over the whole circle; `sectors` show where it was not seen out to the circle's edge
+    (only an uneven lens, which the model cannot describe, would differ there)."""
+    points = np.asarray(points, float).reshape(-1, 2)
+    centre = np.asarray(matrix, float)[:2, 2]
+    width, height = image_size
+    roi_centre, roi_radius = np.array([width / 2, height / 2]), min(width, height) / 2
+    offset = points - centre
+    angle = np.degrees(np.arctan2(offset[:, 1], offset[:, 0]))
+    radius = np.linalg.norm(offset, axis=1)
+    sectors = []
+    step = 360 / COVERAGE_SECTORS
+    for i in range(COVERAGE_SECTORS):
+        direction = -180 + i * step
+        inside = np.abs((angle - direction + 180) % 360 - 180) < step / 2
+        seen = float(radius[inside].max()) if inside.any() else 0.0
+        unit = np.array([np.cos(np.radians(direction)), np.sin(np.radians(direction))])
+        p = centre - roi_centre
+        b = p @ unit
+        edge = float(-b + np.sqrt(b * b - (p @ p - roi_radius**2)))
+        sectors.append(dict(direction_deg=direction, seen_to_px=round(seen, 1), roi_edge_px=round(edge, 1),
+                            short_px=round(max(0.0, edge - seen), 1)))
+    roi_farthest = float(np.linalg.norm(centre - roi_centre) + roi_radius)
+    return dict(
+        note="Directions from the optical centre in image coordinates (0 deg = +x, 90 deg = +y = down).",
+        optical_centre_px=centre.tolist(), roi_centre_px=roi_centre.tolist(), roi_radius_px=roi_radius,
+        seen_to_px=float(radius.max()), roi_farthest_px=roi_farthest,
+        measured_radially=bool(radius.max() >= roi_farthest),
+        sectors_short_of_roi=sum(sector["short_px"] > 0 for sector in sectors),
+        largest_short_px=max(sector["short_px"] for sector in sectors), sectors=sectors)
+
+
+def coverage_text(cov):
+    """One sentence for the result message."""
+    text = (f"Board seen out to {cov['seen_to_px']:.0f} px from the optical centre; the region of interest "
+            f"reaches {cov['roi_farthest_px']:.0f} px")
+    if not cov["measured_radially"]:
+        return text + ": its outer part is extrapolated."
+    if cov["sectors_short_of_roi"]:
+        return (text + f" (measured radially; in {cov['sectors_short_of_roi']} of {len(cov['sectors'])} "
+                f"directions the board stopped up to {cov['largest_short_px']:.0f} px short of its edge).")
+    return text + "."
+
+
 def fit_flat_lens(groups, board, image_size, serial, nominal_wd_mm, max_rms_px, *, check_abort=lambda: None,
                   report=None, nominal_focal_px=None):
     """Each group has a fixed XY placement and near, middle and far (Z, corners) observations.
@@ -321,6 +372,7 @@ def fit_flat_lens(groups, board, image_size, serial, nominal_wd_mm, max_rms_px, 
                   view_shifts_mm=shift.tolist(), fit_evaluations=int(result.nfev),
                   fit_hit_evaluation_cap=bool(result.status == 0), heldout_view_rms_px=[],
                   nominal_focal_px=nominal_focal_px)
+    report["coverage"] = coverage(pixels, matrix, image_size)
     problem = frame_validity_problem(matrix, coeffs, image_size)
     report["frame_problem"] = problem
     if problem:
@@ -571,6 +623,9 @@ class FlatCalibrationController(StationaryCalibrationController):
             atomic_json(path, asdict(lens))
             details = {"lens_calibration": lens, "lens_path": str(path)}
             message = f"Saved {path}. Lens validation {max(lens.validation_rms_px):.2f} px RMS."
+            fit_report = self._diagnostics.get("fit", {})
+            if fit_report.get("coverage"):
+                message += " " + coverage_text(fit_report["coverage"])
             if "mtf" in self.panel_positions:
                 self._state("CHECKING", "Moving to the MTF target for a corrected chart check")
                 self._move(*self.panel_positions["mtf"], mid)

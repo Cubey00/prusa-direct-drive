@@ -87,6 +87,25 @@ def test_a_lens_that_cannot_map_the_whole_frame_is_refused():
     assert radius_slope(COEFFS, np.radians(np.linspace(0, 85, 50))).min() > 0
 
 
+def test_coverage_compares_where_the_board_was_seen_with_the_centred_circle():
+    """2026-12-09: the region of interest is the largest circle centred in the frame. The board was
+    seen out to 1668 px from the optical centre (the circle reaches 1593 px), but towards the top
+    and bottom only to ~1000-1250 px: recorded per direction, not judged."""
+    from focusfield.flat_calibration import COVERAGE_SECTORS, coverage, coverage_text
+    matrix = [[1000, 0, 2100], [0, 1000, 1540], [0, 0, 1]]
+    seen = np.array([[2100 + 1700, 1540], [2100, 1540 - 900], [2100 - 1000, 1540]])
+    cov = coverage(seen, matrix, (4056, 3040))
+    assert cov["roi_radius_px"] == 1520 and cov["measured_radially"]
+    assert abs(cov["roi_farthest_px"] - (1520 + np.hypot(72, 20))) < 1e-6
+    sectors = {sector["direction_deg"]: sector for sector in cov["sectors"]}
+    assert len(sectors) == COVERAGE_SECTORS and sectors[0]["short_px"] == 0
+    up = sectors[-90]
+    edge = 20 + np.sqrt(1520**2 - 72**2)      # optical centre 72 px right of, 20 px below the circle's
+    assert up["seen_to_px"] == 900 and abs(up["roi_edge_px"] - edge) < .1 and abs(up["short_px"] - (edge - 900)) < .1
+    assert "measured radially" in coverage_text(cov)
+    assert "extrapolated" in coverage_text(coverage(seen[1:], matrix, (4056, 3040)))
+
+
 def test_a_board_that_cannot_be_right_is_refused():
     """A corner detected 1 mm off in every photo is not a printing error: refused, not absorbed."""
     from focusfield.flat_calibration import BOARD_MAX_OFFSET_MM
@@ -195,6 +214,7 @@ def test_combined_controller_fits_before_mtf_and_stops_without_transfer(
     else:
         assert result.state == "COMPLETED", result.message
         assert len(record["samples"]) == 3 * 7 and np.array(record["fit"]["fit_view_rms_px"]).shape == (5, 3)
+        assert record["fit"]["coverage"]["sectors"] and "Board seen out to" in result.message
         # depths: wider than the recipe's +-0.5 mm sweep where the usable Z allows (99..101 here,
         # far keeps room to approach), every depth reached moving -Z from 0.3 mm above
         from focusfield.flat_calibration import LENS_Z_APPROACH_MM

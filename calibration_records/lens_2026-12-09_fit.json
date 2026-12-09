@@ -394,6 +394,169 @@
       ]
     ],
     "nominal_focal_px": 2064.516129032258,
-    "frame_problem": null
+    "frame_problem": null,
+    "coverage": {
+      "note": "Directions from the optical centre in image coordinates (0 deg = +x, 90 deg = +y = down).",
+      "optical_centre_px": [
+        2097.4300321225874,
+        1543.548157011694
+      ],
+      "roi_centre_px": [
+        2028.0,
+        1520.0
+      ],
+      "roi_radius_px": 1520.0,
+      "seen_to_px": 1667.9386539532488,
+      "roi_farthest_px": 1593.3146987935634,
+      "measured_radially": true,
+      "sectors_short_of_roi": 21,
+      "largest_short_px": 849.3,
+      "sectors": [
+        {
+          "direction_deg": -180.0,
+          "seen_to_px": 1461.4,
+          "roi_edge_px": 1589.2,
+          "short_px": 127.9
+        },
+        {
+          "direction_deg": -165.0,
+          "seen_to_px": 1506.8,
+          "roi_edge_px": 1593.2,
+          "short_px": 86.4
+        },
+        {
+          "direction_deg": -150.0,
+          "seen_to_px": 1667.9,
+          "roi_edge_px": 1591.8,
+          "short_px": 0.0
+        },
+        {
+          "direction_deg": -135.0,
+          "seen_to_px": 1532.4,
+          "roi_edge_px": 1585.4,
+          "short_px": 53.0
+        },
+        {
+          "direction_deg": -120.0,
+          "seen_to_px": 1402.3,
+          "roi_edge_px": 1574.3,
+          "short_px": 172.0
+        },
+        {
+          "direction_deg": -105.0,
+          "seen_to_px": 1301.8,
+          "roi_edge_px": 1559.5,
+          "short_px": 257.7
+        },
+        {
+          "direction_deg": -90.0,
+          "seen_to_px": 1247.5,
+          "roi_edge_px": 1542.0,
+          "short_px": 294.5
+        },
+        {
+          "direction_deg": -75.0,
+          "seen_to_px": 1256.8,
+          "roi_edge_px": 1523.0,
+          "short_px": 266.2
+        },
+        {
+          "direction_deg": -60.0,
+          "seen_to_px": 1441.2,
+          "roi_edge_px": 1504.0,
+          "short_px": 62.8
+        },
+        {
+          "direction_deg": -45.0,
+          "seen_to_px": 1290.8,
+          "roi_edge_px": 1486.1,
+          "short_px": 195.4
+        },
+        {
+          "direction_deg": -30.0,
+          "seen_to_px": 1480.1,
+          "roi_edge_px": 1470.6,
+          "short_px": 0.0
+        },
+        {
+          "direction_deg": -15.0,
+          "seen_to_px": 1400.7,
+          "roi_edge_px": 1458.5,
+          "short_px": 57.8
+        },
+        {
+          "direction_deg": 0.0,
+          "seen_to_px": 1357.9,
+          "roi_edge_px": 1450.4,
+          "short_px": 92.5
+        },
+        {
+          "direction_deg": 15.0,
+          "seen_to_px": 1423.8,
+          "roi_edge_px": 1446.8,
+          "short_px": 23.0
+        },
+        {
+          "direction_deg": 30.0,
+          "seen_to_px": 1454.0,
+          "roi_edge_px": 1448.0,
+          "short_px": 0.0
+        },
+        {
+          "direction_deg": 45.0,
+          "seen_to_px": 1280.4,
+          "roi_edge_px": 1453.9,
+          "short_px": 173.5
+        },
+        {
+          "direction_deg": 60.0,
+          "seen_to_px": 1110.1,
+          "roi_edge_px": 1464.1,
+          "short_px": 354.0
+        },
+        {
+          "direction_deg": 75.0,
+          "seen_to_px": 1003.8,
+          "roi_edge_px": 1478.1,
+          "short_px": 474.2
+        },
+        {
+          "direction_deg": 90.0,
+          "seen_to_px": 981.6,
+          "roi_edge_px": 1494.9,
+          "short_px": 513.3
+        },
+        {
+          "direction_deg": 105.0,
+          "seen_to_px": 664.2,
+          "roi_edge_px": 1513.5,
+          "short_px": 849.3
+        },
+        {
+          "direction_deg": 120.0,
+          "seen_to_px": 1055.7,
+          "roi_edge_px": 1532.6,
+          "short_px": 477.0
+        },
+        {
+          "direction_deg": 135.0,
+          "seen_to_px": 1358.3,
+          "roi_edge_px": 1551.0,
+          "short_px": 192.7
+        },
+        {
+          "direction_deg": 150.0,
+          "seen_to_px": 1292.9,
+          "roi_edge_px": 1567.4,
+          "short_px": 274.5
+        },
+        {
+          "direction_deg": 165.0,
+          "seen_to_px": 1486.2,
+          "roi_edge_px": 1580.4,
+          "short_px": 94.2
+        }
+      ]
+    }
   }
 }

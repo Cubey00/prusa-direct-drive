@@ -159,6 +159,18 @@ checked across the complete scan. For a distorted lens, use a measured lens prof
    detected corners, and the fit: camera matrix, distortion, placements, the estimated
    printed-corner offsets and heights, each photo's XY shift, and the RMS error of every
    view for the rigid and the final fit. A failed fit names its worst view (position and depth).
+   The fit report also records the **coverage**: how far from the optical centre the board
+   was seen, in 24 directions, against the region of interest (the largest circle centred
+   in the frame). The fisheye model is the same in every direction, so when the board was
+   seen at least as far out as the circle's farthest point in some direction
+   (`measured_radially`), the model's distortion is measured over the whole circle; the
+   directions where the board stopped short only matter for an uneven (tilted or
+   decentred) lens, which the model cannot describe. The success message says it in one
+   sentence. On 2026-12-09: seen to 1668 px, the circle reaches 1593 px, but towards the
+   top and bottom only ~1000–1250 px. The detector needs the whole board in view, so
+   corners can come no closer to the frame edge than about one square; the circle touches
+   the top and bottom of the frame, so no full-board checkerboard reaches there (1.5 mm
+   squares would gain ~140 px).
    When the held-out views pass the 3-pixel limit, the app saves and loads
    `lens.json` in that folder. If you recorded
    the MTF position, it moves there and checks the chart with the correction applied.
