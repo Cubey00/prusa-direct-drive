@@ -41,6 +41,24 @@ def test_profiles_restore_managed_reference_and_selection(tmp_path, verified_opt
         restored.validate_motion_safety()
 
 
+def test_a_profile_saved_before_the_lens_record_still_loads(tmp_path, verified_optical_fixture):
+    """Profiles saved before [focusfield] lens_calibration_record existed (2026-12-09) lack the key:
+    they load and take the machine settings' value instead of failing every profile."""
+    import machine_settings
+    library_path = tmp_path / "library"
+    profiles = SensorProfiles(machine_settings.DEFAULT_PATH, directory=library_path)
+    profiles.save("A", verified_optical_fixture, SweepDefaults(20, 0.1, 0.5, True, 19.8, 20.2),
+                  SETTINGS.printer.z_max)
+    data = json.loads(profiles.path.read_text(encoding="utf-8"))
+    for entry in data["profiles"].values():
+        del entry["fixture"]["lens_calibration_record"]
+    profiles.path.write_text(json.dumps(data), encoding="utf-8")
+    reopened = SensorProfiles(machine_settings.DEFAULT_PATH, directory=library_path)
+    assert reopened.error is None and reopened.active is not None
+    expected = machine_settings.load(machine_settings.DEFAULT_PATH).focusfield.lens_calibration_record
+    assert reopened.active.fixture.lens_calibration_record == expected
+
+
 @pytest.fixture
 def window(qtbot, tmp_path, monkeypatch, verified_optical_fixture):
     settings = replace(SETTINGS, path=tmp_path / "machine.toml", focusfield=verified_optical_fixture)

@@ -15,6 +15,9 @@ from machine_settings import FocusFixture, check_focus_fixture
 
 
 MACHINE_SETTINGS_LABEL = "Machine settings"
+# FocusFixture fields added after profiles were first saved: a profile without one takes the
+# machine settings' value (lens_calibration_record, 2026-12-09), so older profiles still load.
+LATER_FIXTURE_FIELDS = ("lens_calibration_record",)
 
 
 @dataclass(frozen=True)
@@ -70,13 +73,19 @@ class SensorProfiles(QObject):
             self._saved = self._read()
             self.active_id = self._saved["active"]
             field_defaults = asdict(FocusFixture())
+            later = {}
+            if any(key not in entry["fixture"] for entry in self._saved["profiles"].values()
+                   for key in LATER_FIXTURE_FIELDS):
+                from machine_settings import load as load_settings
+                machine = load_settings(machine_path).focusfield
+                later = {key: getattr(machine, key) for key in LATER_FIXTURE_FIELDS}
             names = {MACHINE_SETTINGS_LABEL.casefold()}
             for key, entry in self._saved["profiles"].items():
                 name = entry["name"]
                 if not isinstance(name, str) or not name.strip() or name.casefold() in names:
                     raise ValueError("Invalid or duplicate sensor profile name")
                 names.add(name.casefold())
-                values = entry["fixture"]
+                values = {**later, **entry["fixture"]}
                 if (values.keys() != field_defaults.keys()
                         or any(type(values[k]) not in ((int, float) if type(v) is float else (type(v),))
                                for k, v in field_defaults.items())):

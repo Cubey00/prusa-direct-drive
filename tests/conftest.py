@@ -57,6 +57,13 @@ def _no_focusfield_pre_move_pause(monkeypatch):
     monkeypatch.setattr("focusfield.controller.PRE_MOVE_PAUSE_S", 0)
 
 
+@pytest.fixture(autouse=True)
+def _no_standard_lens(monkeypatch):
+    """The Focus-Field panel loads [focusfield] lens_calibration_record in real mode; tests must
+    not depend on which lens this laptop's settings name. Tests of it set it again."""
+    monkeypatch.setattr("pathprogrammer.ui.focusfield_panel.LOAD_STANDARD_LENS", False)
+
+
 UNMEASURED_FOCUSFIELD = dict(enabled=False, measured=False, motion_safety_verified=False,
                              camera_pipeline_verified=False, frame_timing_verified=False, firmware_id="")
 

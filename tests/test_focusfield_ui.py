@@ -583,3 +583,29 @@ def test_motion_error_names_the_missing_settings():
     with pytest.raises(ValueError, match=r"needs in \[focusfield\].*: motion_safety_verified = true\. "
                                          r"Set them with Fixture settings"):
         fixture.validate_motion_safety()
+
+
+def test_the_standard_lens_is_loaded_for_its_camera_in_real_mode(window, tmp_path, monkeypatch):
+    """[focusfield] lens_calibration_record is loaded when the real setup is chosen and no lens is
+    loaded; a profile for another camera is left out and named in the label."""
+    from dataclasses import asdict, replace
+    import json
+    from focusfield.lens import LensCalibration
+    monkeypatch.setattr("pathprogrammer.ui.focusfield_panel.LOAD_STANDARD_LENS", True)
+    panel = window.focusfield
+    lens = LensCalibration("CAM-1", (160, 120), ((120, 0, 80), (0, 120, 60), (0, 0, 1)), (-0.2, 0.04, 0, 0),
+                           model="fisheye")
+    path = tmp_path / "lens.json"
+    path.write_text(json.dumps(asdict(lens)))
+    panel.fixture_profile = replace(panel.fixture_profile, camera_serial="CAM-1",
+                                    lens_calibration_record=str(path))
+    panel.set_lens_calibration(None)
+    panel.apply_standard_lens()
+    assert panel.recipe.lens_calibration == lens
+    panel.update_lens_label()
+    assert "Standard (lens.json)" in panel.lens_label.text()
+    panel.set_lens_calibration(None)
+    panel.fixture_profile = replace(panel.fixture_profile, camera_serial="CAM-2")
+    panel.apply_standard_lens()
+    panel.update_lens_label()
+    assert panel.recipe.lens_calibration is None and "is for camera CAM-1, not CAM-2" in panel.lens_label.text()

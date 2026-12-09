@@ -248,6 +248,9 @@ class FocusFixture:
     verified_pixel_format: str = ""
     frame_timing_verified: bool = False
     wd_reference_record: str = ""
+    # The measured lens profile (lens.json) loaded by default for this camera, like the WD
+    # reference relative to the project folder (calibration_records/); "" = none.
+    lens_calibration_record: str = ""
     sfr_reference_verified: bool = False
     sfr_validation_id: str = ""
     lens_focal_mm: float = 3.2
