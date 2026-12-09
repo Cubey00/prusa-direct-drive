@@ -379,7 +379,7 @@ def xy_mapping_dialog(parent, fixture, nominal_wd_mm, previous=None):
     step = QDoubleSpinBox()
     step.setRange(.25, 1.)
     step.setDecimals(3)
-    step.setValue(.5)
+    step.setValue(1.)              # 1 mm: a larger trusted image area for the 12 px limit
     form.addRow("Test displacement per axis (mm)", step)
     checked = QCheckBox("I verified clearance across the full XY envelope and Z interval")
     form.addRow(checked)

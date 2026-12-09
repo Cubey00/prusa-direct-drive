@@ -100,3 +100,16 @@ def test_wd_reference_kept_in_the_project_travels_with_git(tmp_path):
     fixture = machine_settings.load().focusfield
     if fixture.wd_reference_record and not Path(fixture.wd_reference_record).is_absolute():
         assert validate_reference(fixture)["calibration_id"] == fixture.calibration_id
+
+
+def test_the_standard_lens_record_loads_and_fits_the_configured_camera():
+    """[focusfield] lens_calibration_record (2026-12-09: calibration_records/lens_2026-12-09.json)
+    is a lens.json kept with the code, loaded by default for the configured camera."""
+    import machine_settings
+    from focusfield.lens import LensCalibration
+    fixture = machine_settings.load().focusfield
+    if not fixture.lens_calibration_record:
+        pytest.skip("no standard lens configured")
+    lens = LensCalibration.load(machine_settings.project_path(fixture.lens_calibration_record))
+    assert lens.camera_serial == fixture.camera_serial and lens.model == "fisheye"
+    assert max(lens.validation_rms_px) <= 3 and lens.image_size_px == (4056, 3040)

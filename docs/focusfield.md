@@ -117,17 +117,80 @@ checked across the complete scan. For a distorted lens, use a measured lens prof
    frame the MTF panel and select **Record MTF chart XY**. That button saves
    printer coordinates and works before the MTF markers pass calibrated detection.
 3. Choose **Calibrate lens…** or **Calibrate lens and review scan…** and approve the printer motion. The app
-   samples multiple XY positions and uses the near, middle and far depths of the
-   selected sweep, with the lens focus fixed. It fits a fisheye model using the
-   printed square spacing and measured changes in Z. The calibration needs the
+   samples multiple XY positions at a near, middle and far depth, with the lens focus
+   fixed. The depths are the selected sweep's ends, widened to at least 1.5 mm either side
+   of the middle (`LENS_DEPTH_HALF_SPAN_MM`, inside the fixture's usable Z), and every
+   depth is reached moving towards the lens from 0.3 mm farther away
+   (`LENS_Z_APPROACH_MM`), so Z play is the same in every photo. The fit gets the paper
+   distance, and with it the focal length (their ratio is well pinned, ~121 px/mm), from
+   how the board grows over these steps: on 2026-12-09, with ±0.5 mm and the near depth
+   reached moving down but the far one moving up, the near photos sat ~0.08 mm short
+   (backlash) and distances from 21 to 23 mm fitted almost equally well. The fit does not
+   use the nominal working distance except as a starting value. A wider span blurs the
+   board more at the ends; if it is no longer detected there, the attempt folder shows it. It fits a fisheye model using the
+   printed square spacing and measured changes in Z, in two stages. First a rigid
+   fit: the drawn 3 mm grid, a flat board and one XY per position. Then, starting from
+   that, it also estimates where each printed corner really is (in the board plane
+   and in height) and gives each near and far photo its own XY relative to that
+   position's middle photo. A paper chart is not exact (on 2026-12-09: corners up to
+   0.17 mm off the grid, heights ±0.1 mm) and the head moves by up to ~0.09 mm between
+   the photos of one position, so the rigid fit was 5.76 px RMS; the second stage fit
+   the same photos at 1.77 px, held-out views 2.0–2.7 px. The board estimate cannot
+   change the scale (the average square stays 3 mm). The fit is refused when a printed
+   corner would have to be more than 0.5 mm off the grid or 1 mm off flat, or a photo
+   more than 0.3 mm off its middle photo. A flat, rigid chart gives more margin.
+   The lens must also be valid over the whole frame, not only where the board was seen:
+   the fit keeps the image radius growing with the ray angle out to 85° and pulls the
+   focal length weakly towards the fixture's nominal lens (`lens_focal_mm` /
+   `pixel_size_um`), and a result whose radius stops growing before the farthest frame
+   corner, or that does not undistort and distort a grid over the whole frame back to
+   within 0.5 px, is refused ("not valid across the whole frame"). On 2026-12-09 a fit
+   without these had its radius turn back at 2027 px (53°) while the frame corners lie
+   2604 px from the optical centre; the board had only been seen out to 1668 px. Photos
+   with the board nearer the frame edges measure the outer distortion instead of
+   extrapolating it. The calibration needs the
    raw camera data: choose the **Measurement** scan preset. On **Quick check**
    (8-bit RGB, demosaiced) the app refuses it; there the corners land up to
    ~14 px from the raw Bayer ones, fine for checking the framing only.
-4. When the held-out views pass the 3-pixel limit, the app saves and loads
-   `lens.json` in a new lens folder under the Focus-Field runs folder. If you recorded
+4. Every attempt gets its own folder `lens-<time>-<id>/` under the Focus-Field runs
+   folder, kept when the calibration fails too (the failure message names it):
+   `position_<N>_<near|mid|far>.tiff` (21 raw frames, about 0.5 GB),
+   `lens_samples.json` with per photo the target and reported position and the 35
+   detected corners, and the fit: camera matrix, distortion, placements, the estimated
+   printed-corner offsets and heights, each photo's XY shift, and the RMS error of every
+   view for the rigid and the final fit. A failed fit names its worst view (position and depth).
+   The fit report also records the **coverage**: how far from the optical centre the board
+   was seen, in 24 directions, against the region of interest (the largest circle centred
+   in the frame). The fisheye model is the same in every direction, so when the board was
+   seen at least as far out as the circle's farthest point in some direction
+   (`measured_radially`), the model's distortion is measured over the whole circle; the
+   directions where the board stopped short only matter for an uneven (tilted or
+   decentred) lens, which the model cannot describe. The success message says it in one
+   sentence. On 2026-12-09: seen to 1668 px, the circle reaches 1593 px, but towards the
+   top and bottom only ~1000–1250 px. The detector needs the whole board in view, so
+   corners can come no closer to the frame edge than about one square; the circle touches
+   the top and bottom of the frame, so no full-board checkerboard reaches there (1.5 mm
+   squares would gain ~140 px).
+   When the held-out views pass the 3-pixel limit, the app saves and loads
+   `lens.json` in that folder. If you recorded
    the MTF position, it moves there and checks the chart with the correction applied.
    A passing check opens the usual scan review for approval. Otherwise, center the MTF
    panel and select **Check chart** when ready. STOP cancels the active operation.
+5. The team's standard lens profile is kept in git as
+   `calibration_records/lens_<date>.json` (with `lens_<date>_fit.json`: how it was
+   fitted and from which attempt) and named in `[focusfield] lens_calibration_record`.
+   When you switch to the real camera and no lens is loaded, the panel loads it if its
+   camera serial matches `camera_serial`; the lens label then says *Standard*. A file that
+   is missing or belongs to another camera is not loaded and the label says why. To make
+   a new calibration the standard, copy its `lens.json` into `calibration_records/` under
+   a new dated name and point the setting at it. The current one,
+   `lens_2026-12-09.json`, was fitted afterwards from the saved corners of attempt
+   `lens-20261209T134055-1aaa9402` with the two-stage fit, the shape constraint and the
+   whole-frame check (1.77 px RMS, held-out 2.0–2.7 px, focal length 2602 px). Its focal
+   length is ~26% above the nominal 3.2 mm lens (2065 px); held at the nominal value the
+   fit is 3.9 px with the board 17 mm away instead of 20, so the data disagree with the
+   datasheet, and ±0.5 mm of depth cannot separate focal length from distance well. No MTF
+   chart check followed that fit, so run **Check chart** once.
 
 ### Calibrate the lens from saved checkerboard images
 
@@ -198,6 +261,7 @@ real profile.
 | `verified_pixel_format` | Optional verified native capture format used automatically by the physical Measurement preset |
 | `frame_timing_verified` | Supervised verification that restart/discard accepts only post-settle exposures |
 | `wd_reference_record` | Immutable JSON record of two independently measured WD/Z positions, with date, method, lens plane and operator. Saved by default in `calibration_records/` inside the project and written as a relative path, so it travels with git to every laptop (an absolute path still works) |
+| `lens_calibration_record` | Measured lens profile (`lens.json`) the panel loads by default in real mode for this `camera_serial`, relative to the project folder like the WD reference (`calibration_records/lens_2026-12-09.json`); `""` = none |
 | `sfr_reference_verified`, `sfr_validation_id` | Separate investigator attestation of same-raw-image reference comparison; needed for measurement validity, not merely acquisition |
 
 The mapping is `WD = reference_wd_mm + reported_Z - reference_z_mm`: increasing Z lowers
@@ -430,8 +494,13 @@ full-resolution analysis plane with a window of a quarter of the corner spacing
 (`flat_calibration.REFINE_WINDOW`): the detectors' own 5 px refinement left the corners of a
 blurred board on steps of 2–4 sensor px, and on 2026-12-09 that alone failed three mappings
 (up to 6 px residual + 10 px return error) that pass at about 1 + 1 px with the refinement.
-When a failed mapping's returns to the start are at least 1.5 px off
-(`BELT_HINT_RETURN_PX`), the message says how far in mm the head missed the start and asks
+The mapping passes when the largest fit residual plus the largest return error is at most
+`MAX_ERROR_PX` 12 px (about 0.12 mm; 3 px until 2026-12-09, when the same setup repeated to
+about 0.01 mm in one run and 0.04–0.07 mm in the next, so 3 px passed or failed by chance).
+The test displacement defaults to 1 mm per axis (0.25–1 mm): the image area the mapping
+trusts is the sample hull minus residual and return error, about 20 px at 0.5 mm with
+10 px of error and about four times that at 1 mm. When a failed mapping's returns to the
+start are at least 6 px off (`BELT_HINT_RETURN_PX`, half the limit), the message says how far in mm the head missed the start and asks
 to check the belt tension and that the camera and the checkerboard cannot move. Each attempt gets its own runs
 subfolder `xy-<time>-<id>/` with `xy_mapping_samples.json` (per position: offset,
 target and reported XY, checkerboard centre, device frame ID; the per-sample fit and

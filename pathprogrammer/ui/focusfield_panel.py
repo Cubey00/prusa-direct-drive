@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog
                                QProgressBar, QPushButton, QScrollArea, QSpinBox,
                                QSplitter, QTextEdit, QVBoxLayout, QWidget)
 
-from machine_settings import SETTINGS, check_focus_fixture, load as load_settings
+from machine_settings import SETTINGS, check_focus_fixture, load as load_settings, project_path
 from focusfield.acquisition import FORMATS, CameraAdapter, check_cancel
 from focusfield.chart import load_chart
 from focusfield.config import (DEFAULT_RECIPE, centered_scan_bounds, load_recipe, nominal_on_grid,
@@ -84,6 +84,10 @@ def _working_distance_message(result):
 IDLE_TEXT = "The live camera view appears here; a task shows the frames it captures."
 
 
+
+# Real mode loads [focusfield] lens_calibration_record when no lens is loaded (tests switch it off).
+LOAD_STANDARD_LENS = True
+
 class OpticalWorker(QObject):
     finished = Signal(object)
     event = Signal(str, object)
@@ -130,6 +134,7 @@ class FocusFieldPanel(QWidget):
         self.recipe = load_recipe()
         self.fixture_profile = SETTINGS.focusfield
         self._applying_recipe = False
+        self.standard_lens_note = ""      # why [focusfield] lens_calibration_record was not loaded
         outer = QVBoxLayout(self)
         split = QSplitter(Qt.Horizontal)
         setup = QWidget()
@@ -532,6 +537,8 @@ class FocusFieldPanel(QWidget):
                     box.setChecked(False)
             if selected or (old.fixture_id, old.camera_serial) != (fixture.fixture_id, fixture.camera_serial):
                 self.recipe = replace(self.recipe, lens_calibration=None, optical_reference=None)
+                if not self.simulate.isChecked():
+                    self.apply_standard_lens()
             if selected:
                 with QSignalBlocker(self.lens_focal), QSignalBlocker(self.pixel_size):
                     self.lens_focal.setValue(fixture.lens_focal_mm)
@@ -609,6 +616,8 @@ class FocusFieldPanel(QWidget):
                 self.fixture_profile = load_settings().focusfield
             except ValueError as exc:
                 QMessageBox.warning(self, "Fixture settings", str(exc))
+        if not simulated:
+            self.apply_standard_lens()
         self.update_lens_label()
         self.invalidate_preview()
 
@@ -895,7 +904,18 @@ class FocusFieldPanel(QWidget):
         else:
             width, height = lens.image_size_px
             mode = " · Inactive in simulation" if self.simulate.isChecked() else ""
-            self.lens_label.setText(f"Lens calibration for {lens.camera_serial} · {width} × {height} px{mode}")
+            record = self.fixture_profile.lens_calibration_record
+            standard = ""
+            if record:
+                try:
+                    if LensCalibration.load(project_path(record)) == lens:
+                        standard = f" · Standard ({Path(record).name})"
+                except (OSError, TypeError, ValueError):
+                    pass
+            self.lens_label.setText(f"Lens calibration for {lens.camera_serial} · {width} × {height} px"
+                                    f"{standard}{mode}")
+        if lens is None and self.standard_lens_note:
+            self.lens_label.setText(f"{self.lens_label.text()}\n{self.standard_lens_note}")
 
     def show_lens_guide(self):
         guide = QMessageBox(self)
@@ -934,6 +954,25 @@ class FocusFieldPanel(QWidget):
             )
         guide.setDetailedText(command)
         guide.exec()
+
+    def apply_standard_lens(self):
+        """With no lens loaded, load [focusfield] lens_calibration_record when it belongs to this
+        fixture's camera. A file that cannot be used is left out and named in the lens label."""
+        self.standard_lens_note = ""
+        record = self.fixture_profile.lens_calibration_record
+        if not LOAD_STANDARD_LENS or self.recipe.lens_calibration is not None or not record:
+            return
+        try:
+            lens = LensCalibration.load(project_path(record))
+        except (OSError, TypeError, ValueError) as exc:
+            self.standard_lens_note = f"Standard lens {record} could not be loaded: {exc}"
+            return
+        if lens.camera_serial != self.fixture_profile.camera_serial:
+            self.standard_lens_note = (f"Standard lens {record} is for camera {lens.camera_serial}, "
+                                       f"not {self.fixture_profile.camera_serial or 'this camera'}")
+            return
+        self.recipe = replace(self.recipe, lens_calibration=lens)
+        self.invalidate_preview()
 
     def set_lens_calibration(self, lens):
         self.recipe = replace(self.recipe, lens_calibration=lens)

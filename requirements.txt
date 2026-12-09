@@ -2,6 +2,7 @@ numpy
 pillow
 pyserial
 trimesh
+rtree             # trimesh ray casting (slicing overhang check: what rests on what)
 scipy
 networkx
 lxml
