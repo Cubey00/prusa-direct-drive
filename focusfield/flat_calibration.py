@@ -28,6 +28,14 @@ DETECT_MAX_SIDE = 2048
 DETECT_MIN_SIDE = 500
 # RGB8 (the Quick check preset) is demosaiced and cut to 8 bits: its corners lay up to 14 px
 # from the raw Bayer ones on 2026-12-09. Good for framing, not for a lens profile.
+# The detectors' own corner refinement (cornerSubPix with a 5 px window) does not move the corners
+# of a blurred board: they stay on the detector's grid, whole or half pixels of the (halved) copy,
+# i.e. steps of 2-4 sensor px. On 2026-12-09 that alone failed three optical XY mappings (up to
+# 6 px residual + 10 px return error); the same photos passed at about 1 + 1 px once the corners
+# were refined on the full analysis plane with a window of REFINE_WINDOW x the corner spacing
+# (0.15-0.35 gave the same result). Kept below half the spacing so a window never reaches the
+# next corner.
+REFINE_WINDOW = 0.25
 LENS_NEEDS_RAW = ("A lens calibration needs the raw camera data. Choose the Measurement scan preset; "
                   "Quick check captures 8-bit RGB, which is only good for checking the framing.")
 
@@ -58,10 +66,27 @@ def checkerboard_corners(capture, board):
         raise ValueError("Checkerboard not found. Frame the entire board with a white margin and check exposure.")
     # INTER_AREA maps pixel centres: full = (small + 0.5) / scale - 0.5.
     corners = (corners.astype(float) + .5) / scale - .5
-    points = corners.reshape(-1, 2).astype(float) * pitch
+    corners = _refine(plane, corners.reshape(-1, 2), size)
+    points = corners * pitch
     if pitch == 2:
         points[:, 0] += 1  # The Bayer green analysis lattice starts at sensor column one.
     return points
+
+
+def _refine(plane, corners, size):
+    """Corners refined to sub-pixel on the full-resolution analysis plane (see REFINE_WINDOW)."""
+    cols, rows = size
+    grid = corners.reshape(rows, cols, 2)
+    spacing = np.median(np.r_[np.linalg.norm(np.diff(grid, axis=1), axis=2).ravel(),
+                              np.linalg.norm(np.diff(grid, axis=0), axis=2).ravel()])
+    half = int(max(5, round(REFINE_WINDOW * spacing)))
+    refined = np.ascontiguousarray(corners, np.float32).reshape(-1, 1, 2)
+    cv2.cornerSubPix(np.ascontiguousarray(plane, np.float32), refined, (half, half), (-1, -1),
+                     (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_COUNT, 100, 0.001))
+    refined = refined.reshape(-1, 2).astype(float)
+    # A refinement that wandered off (no corner under the window) keeps the detector's corner.
+    moved = np.linalg.norm(refined - corners, axis=1)
+    return np.where((np.isfinite(refined).all(axis=1) & (moved <= half))[:, None], refined, corners)
 
 
 def checkerboard_center(points, board):
