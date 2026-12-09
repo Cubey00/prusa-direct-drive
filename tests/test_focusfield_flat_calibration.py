@@ -126,3 +126,48 @@ def test_combined_controller_fits_before_mtf_and_stops_without_transfer(
         else:
             assert "preview_registration" not in result.details
             assert ("move_xy", 185., 150.) not in stage.calls
+
+
+def test_a_real_lens_calibration_refuses_8_bit_rgb_before_anything_moves(tmp_path):
+    from focusfield.flat_calibration import LENS_NEEDS_RAW
+    fixture = simulation_fixture()
+    recipe = Recipe(pixel_format="RGB8")
+    stage = SimStage(fixture)
+    stage.simulated = False
+
+    class RealCamera:
+        simulated = False
+
+        def open(self):
+            pytest.fail("The camera was opened")
+
+        def close(self):
+            pass
+
+    controller = FlatCalibrationController(recipe, SETTINGS, fixture, stage, RealCamera(), tmp_path,
+                                           xy_calibration=simulation_xy_calibration(fixture),
+                                           panel_positions={"checkerboard": (150., 150.)})
+    result = controller.run()
+    assert result.state == "FAILED" and LENS_NEEDS_RAW in result.message
+    assert not [call for call in stage.calls if call[0].startswith("move")]
+    assert not list(tmp_path.glob("lens-*"))
+
+
+def test_checkerboard_is_found_in_a_full_size_rgb_frame(tmp_path):
+    """A 4056 x 3040 RGB8 frame is searched on a halved copy; corners come back in full pixels,
+    a few px off: good enough for checking the framing, which is all RGB8 is used for."""
+    from focusfield.flat_calibration import checkerboard_corners
+    board = {"inner_corners": [7, 5], "square_mm": 3.0}
+    square = 300
+    image = np.full((3040, 4056), 230, np.uint8)
+    x0, y0 = 800, 600
+    for row in range(6):
+        for col in range(8):
+            if (row + col) % 2 == 0:
+                image[y0 + row*square:y0 + (row+1)*square, x0 + col*square:x0 + (col+1)*square] = 25
+    image = cv2.GaussianBlur(image, (0, 0), 12)
+    rgb = np.repeat(image[..., None], 3, axis=2)
+    points = checkerboard_corners(Capture(rgb, capture_metadata("RGB8", "sim", 1000., 1.)), board)
+    expected = np.array([(x0 + c*square, y0 + r*square) for r in range(1, 6) for c in range(1, 8)], float)
+    distance = np.linalg.norm(points[:, None] - expected[None], axis=2).min(axis=1)
+    assert len(points) == 35 and distance.max() < 3

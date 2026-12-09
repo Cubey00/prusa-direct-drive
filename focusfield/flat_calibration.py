@@ -19,18 +19,45 @@ FIT_PLACEMENTS = 5
 PLACEMENTS = FIT_PLACEMENTS + 2
 
 
-def checkerboard_corners(capture, board):
-    plane, pitch = analysis_plane(capture.pixels, capture.metadata)
-    image = np.uint8(plane * 255)
-    size = tuple(board["inner_corners"])
+# OpenCV's detectors miss a blurred, strongly distorted board in a full-resolution frame
+# (2026-12-09: the guided preview's 4056 x 3040 RGB8 capture failed after 14 s, while the Bayer
+# green plane of the same frame, 2028 x 1520, was found). The board is searched on a copy whose
+# long side is at most DETECT_MAX_SIDE px (the Bayer plane stays as it is), halved again while
+# not found down to DETECT_MIN_SIDE: the largest size that works keeps the corners precise.
+DETECT_MAX_SIDE = 2048
+DETECT_MIN_SIDE = 500
+# RGB8 (the Quick check preset) is demosaiced and cut to 8 bits: its corners lay up to 14 px
+# from the raw Bayer ones on 2026-12-09. Good for framing, not for a lens profile.
+LENS_NEEDS_RAW = ("A lens calibration needs the raw camera data. Choose the Measurement scan preset; "
+                  "Quick check captures 8-bit RGB, which is only good for checking the framing.")
+
+
+def _find_board(image, size):
     found, corners = cv2.findChessboardCorners(image, size, cv2.CALIB_CB_ADAPTIVE_THRESH |
                                               cv2.CALIB_CB_NORMALIZE_IMAGE | cv2.CALIB_CB_FAST_CHECK)
     if found:
         cv2.cornerSubPix(image, corners, (5, 5), (-1, -1), (3, 40, 0.001))
-    else:
-        found, corners = cv2.findChessboardCornersSB(image, size, cv2.CALIB_CB_NORMALIZE_IMAGE)
-    if not found:
+        return corners
+    found, corners = cv2.findChessboardCornersSB(image, size, cv2.CALIB_CB_NORMALIZE_IMAGE)
+    return corners if found else None
+
+
+def checkerboard_corners(capture, board):
+    plane, pitch = analysis_plane(capture.pixels, capture.metadata)
+    image = np.uint8(np.clip(plane, 0, 1) * 255)
+    size = tuple(board["inner_corners"])
+    scale = min(1.0, DETECT_MAX_SIDE / max(image.shape[:2]))
+    corners = None
+    while corners is None and max(image.shape[:2]) * scale >= DETECT_MIN_SIDE:
+        small = image if scale == 1 else cv2.resize(image, None, fx=scale, fy=scale,
+                                                    interpolation=cv2.INTER_AREA)
+        corners = _find_board(small, size)
+        if corners is None:
+            scale /= 2
+    if corners is None:
         raise ValueError("Checkerboard not found. Frame the entire board with a white margin and check exposure.")
+    # INTER_AREA maps pixel centres: full = (small + 0.5) / scale - 0.5.
+    corners = (corners.astype(float) + .5) / scale - .5
     points = corners.reshape(-1, 2).astype(float) * pitch
     if pitch == 2:
         points[:, 0] += 1  # The Bayer green analysis lattice starts at sensor column one.
@@ -254,6 +281,8 @@ class FlatCalibrationController(StationaryCalibrationController):
         outcome, message, details = "FAILED", "", {}
         try:
             self._state("PREFLIGHT")
+            if not self.simulated and self.recipe.pixel_format == "RGB8":
+                raise ValueError(LENS_NEEDS_RAW)
             self.recipe.validate_fixture(self.fixture, self.settings.printer.z_max, simulation=self.simulated)
             if not self.simulated:
                 if self.operator_confirmed is not True:

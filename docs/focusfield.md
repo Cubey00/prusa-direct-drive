@@ -119,7 +119,10 @@ checked across the complete scan. For a distorted lens, use a measured lens prof
 3. Choose **Calibrate lens…** or **Calibrate lens and review scan…** and approve the printer motion. The app
    samples multiple XY positions and uses the near, middle and far depths of the
    selected sweep, with the lens focus fixed. It fits a fisheye model using the
-   printed square spacing and measured changes in Z.
+   printed square spacing and measured changes in Z. The calibration needs the
+   raw camera data: choose the **Measurement** scan preset. On **Quick check**
+   (8-bit RGB, demosaiced) the app refuses it; there the corners land up to
+   ~14 px from the raw Bayer ones, fine for checking the framing only.
 4. When the held-out views pass the 3-pixel limit, the app saves and loads
    `lens.json` in a new lens folder under the Focus-Field runs folder. If you recorded
    the MTF position, it moves there and checks the chart with the correction applied.
