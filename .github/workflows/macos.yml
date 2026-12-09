@@ -15,7 +15,8 @@ jobs:
       matrix:
         os: [macos-15-intel, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 15
+    # the Intel runner needs ~12 min when all goes well; 15 left no room (2026-12-09)
+    timeout-minutes: 25
     env:
       QT_QPA_PLATFORM: offscreen
       PRUSA_CAMERA_BACKEND: simulated
