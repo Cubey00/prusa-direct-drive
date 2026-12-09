@@ -149,7 +149,11 @@ On macOS, Aravis is the default SCC backend. `camera_index` retains main's index
 selection behavior. Set `PRUSA_CAMERA_ID` to an exact discovered SCC ID to choose a
 specific camera instead. The app uses synchronous USB transfers for USB3 Vision
 cameras on macOS to avoid intermittent stream startup timeouts seen with the IDS
-camera. To use the simulator, select it explicitly:
+camera. Synchronous reads lose parts of full-size frames at the camera's default
+link speed (162 MB/s), so on opening the app caps `DeviceLinkThroughputLimit` at
+60 MB/s (`macos_camera.USB_THROUGHPUT_LIMIT_BPS`, ~3 fps at 4056 × 3040). Without
+that, Focus-Field captures failed with *no retained complete frame before timeout*.
+To use the simulator, select it explicitly:
 
 ```sh
 export PRUSA_CAMERA_BACKEND=simulated
