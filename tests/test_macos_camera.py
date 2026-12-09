@@ -211,6 +211,8 @@ def test_macos_selects_sync_for_the_selected_usb_camera(monkeypatch, camera_id, 
     driver = SimpleNamespace(usb_mode=None)
     session = Mock()
     session.configuration.pixel_format = "BayerRG12g24IDS"
+    session.device.device.get_integer_feature_bounds.return_value = (46_000_000, 300_000_000)
+    session.capabilities.return_value.frame_rate = None
     manager = Mock(diagnostics={})
     manager.discover.return_value = [
         scientific_camera.CameraInfo("aravis:usb", "aravis", transport="usb3vision"),
@@ -228,6 +230,12 @@ def test_macos_selects_sync_for_the_selected_usb_camera(monkeypatch, camera_id, 
     monkeypatch.setattr(scientific_camera, "CameraManager", lambda **kwargs: manager)
     camera = IDS_Camera(backend="aravis", camera_id=camera_id)
     camera.close()
+    limit = session.device.device.set_integer_feature_value
+    if expected_mode == "sync":
+        # Full frames over synchronous USB on macOS arrive broken at the default 162 MB/s.
+        limit.assert_called_once_with("DeviceLinkThroughputLimit", 60_000_000)
+    else:
+        limit.assert_not_called()
 
 
 @needs_camera_package

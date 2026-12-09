@@ -17,6 +17,13 @@ FULL_SENSOR_SAMPLING = dict(binning_horizontal=1, binning_vertical=1,
                             decimation_horizontal=1, decimation_vertical=1,
                             reverse_x=False, reverse_y=False)
 SCC_UPDATE_GUIDANCE = "Update Scientific Camera Capture as described in docs/macos-setup.md."
+# Synchronous USB reads on macOS lose part of a full 18.5 MB frame at the camera's default link
+# speed (162 MB/s): Aravis returns it as 'size-mismatch' (incomplete) and sometimes no complete
+# frame came for 8-12 s (2026-12-09: Focus-Field "Check checkerboard" failed with
+# 'no retained complete frame before timeout'). Measured on the U3-38L1XLS-C: 162 MB/s almost
+# none complete, 100 MB/s ~1 in 4 broken, 80 and 60 MB/s all complete (4.2 / 3.1 fps).
+USB_THROUGHPUT_LIMIT_BPS = 60_000_000
+FRAME_TIMEOUT_S = 5
 
 
 def _last_supported_value(bounds):
@@ -68,9 +75,10 @@ class IDS_Camera:
             if not isinstance(camera_index, int) or camera_index < 0 or camera_index >= len(devices):
                 raise RuntimeError(f"Camera {camera_index} does not exist. Found {len(devices)} camera(s).")
             camera_id = devices[camera_index].id
-        if backend == "aravis" and any(
+        usb3 = backend == "aravis" and any(
             info.id == camera_id and info.transport == "usb3vision" for info in devices
-        ):
+        )
+        if usb3:
             # Asynchronous USB transfers can stall at acquisition startup on macOS.
             driver.usb_mode = "sync"
         try:
@@ -80,6 +88,8 @@ class IDS_Camera:
             except DeviceBusy as exc:
                 raise RuntimeError(f"Camera {camera_id} is busy: {exc}") from exc
             self._camera = manager.open(camera_id)
+            if usb3:
+                self._limit_usb_throughput()
             if pixel_format is not None:
                 # FocusField uses the unpacked sample name in recipes and records.
                 if pixel_format == "BayerRG12":
@@ -109,6 +119,33 @@ class IDS_Camera:
             self.close()
             raise
 
+    def _limit_usb_throughput(self):
+        """Cap the camera's USB link (see USB_THROUGHPUT_LIMIT_BPS) on the idle camera, then run
+        at the highest frame rate the cap allows. A camera without the node is left alone."""
+        native = getattr(getattr(self._camera, "device", None), "device", None)
+        if native is None or not hasattr(native, "is_feature_available"):
+            return
+        if not native.is_feature_available("DeviceLinkThroughputLimit"):
+            return
+        low, high = native.get_integer_feature_bounds("DeviceLinkThroughputLimit")
+        native.set_integer_feature_value("DeviceLinkThroughputLimit",
+                                         max(low, min(high, USB_THROUGHPUT_LIMIT_BPS)))
+        rate = self._camera.capabilities().frame_rate
+        if rate is not None:
+            from scientific_camera import CameraConfiguration
+            self._camera.configure(CameraConfiguration(frame_rate=_last_supported_value(rate)))
+
+    def _next_complete_frame(self):
+        from scientific_camera.errors import CaptureTimeoutError
+        try:
+            return self._stream.next_frame(timeout=FRAME_TIMEOUT_S)
+        except CaptureTimeoutError as exc:
+            stats = self._stream.stats()
+            raise CaptureTimeoutError(
+                f"no complete camera frame within {FRAME_TIMEOUT_S} s: {stats.delivered_frames} "
+                f"frames arrived, {stats.incomplete_frames} of them incomplete (USB transfer). "
+                "Check the camera cable and USB port.") from exc
+
     def _ensure_open(self):
         if self._closed:
             raise RuntimeError("Camera has been closed.")
@@ -134,7 +171,7 @@ class IDS_Camera:
         from pathprogrammer.preview_frames import BayerFrame, to_uint8
         with self._lock:
             self._ensure_open()
-            frame = self._stream.next_frame(timeout=5)
+            frame = self._next_complete_frame()
             if frame.metadata.status != "complete":
                 raise RuntimeError("Incomplete SCC frame")
             self._last_frame_info = self._frame_info(frame)
@@ -256,7 +293,7 @@ class IDS_Camera:
         from focusfield.acquisition import Capture
         with self._lock:
             self._ensure_open()
-            frame = self._stream.next_frame(timeout=5)
+            frame = self._next_complete_frame()
             if frame.metadata.status != "complete":
                 raise RuntimeError("Incomplete SCC frame")
             if frame.metadata.pixel_format not in RAW_FORMATS:
