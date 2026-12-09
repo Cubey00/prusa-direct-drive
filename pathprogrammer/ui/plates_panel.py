@@ -15,7 +15,7 @@ from PySide6.QtWidgets import (QComboBox, QDialog, QDialogButtonBox, QDoubleSpin
                                QListWidget, QListWidgetItem, QMenu, QMessageBox, QPlainTextEdit, QPushButton,
                                QSpinBox, QToolTip, QWidget)
 
-from slicing import mnist3d, pipeline
+from slicing import large_object, mnist3d, pipeline
 from slicing.plate import dataset_name
 from slicing import config as slicing_config
 from slicing.config import PROJECT_DIR
@@ -62,7 +62,8 @@ class PlateWorker(QObject):
     failed = Signal(str)
     setup_failed = Signal(str)
 
-    def __init__(self, dataset, out_dir, make_testset=None, filament=None, mnist_options=None, *, mnist_setup=()):
+    def __init__(self, dataset, out_dir, make_testset=None, filament=None, mnist_options=None, *, mnist_setup=(),
+                 large_options=None):
         """make_testset: None for a user's dataset, else a function that writes the parts into it.
         filament: PrusaSlicer filament preset to slice with (None = the profile's own)."""
         super().__init__()
@@ -72,6 +73,7 @@ class PlateWorker(QObject):
         self.filament = filament
         self.mnist_options = mnist_options
         self.mnist_setup = mnist_setup
+        self.large_options = large_options
 
     def run(self):
         try:
@@ -82,7 +84,8 @@ class PlateWorker(QObject):
                 n = len(self.make_testset(self.dataset))
                 self.status.emit(f"Wrote {n} test parts to {self.dataset}")
             self.done.emit(pipeline.run(self.dataset, self.out_dir, on_status=self.status.emit,
-                                        filament=self.filament, mnist_options=self.mnist_options))
+                                        filament=self.filament, mnist_options=self.mnist_options,
+                                        large_options=self.large_options))
         except Exception as e:
             self.failed.emit(f"{type(e).__name__}: {e}")
 
@@ -176,6 +179,82 @@ class MnistImportDialog(QDialog):
         except ValueError as e:
             QMessageBox.warning(self, "MNIST 3D settings", str(e))
             return
+        super().accept()
+
+
+class LargeObjectDialog(QDialog):
+    """One large object (e.g. a relief map) alone on a plate for a grid scan: file, size, height."""
+
+    def __init__(self, source, active_diameter, parent=None):
+        super().__init__(parent)
+        self.source, self.active_diameter, self.options = Path(source), active_diameter, None
+        self.setWindowTitle("Import a large object")
+        form = QFormLayout(self)
+        fx, fy = large_object.max_footprint()
+        self.longest = QDoubleSpinBox()
+        self.longest.setRange(0.0, max(fx, fy) * 2)
+        self.longest.setDecimals(1)
+        self.longest.setSuffix(" mm")
+        self.longest.setSpecialValueText("As in the file")
+        self.height = QDoubleSpinBox()
+        self.height.setRange(0.0, slicing_config.MAX_HEIGHT)
+        self.height.setDecimals(2)
+        self.height.setSuffix(" mm")
+        self.height.setSpecialValueText("As in the file")
+        self.cap = QDoubleSpinBox()
+        self.cap.setRange(0.0, slicing_config.MAX_HEIGHT)
+        self.cap.setDecimals(2)
+        self.cap.setSuffix(" mm")
+        self.cap.setSpecialValueText("No cap")
+        self.rotate = QComboBox()
+        self.rotate.addItem("As in the file", False)
+        self.rotate.addItem("A quarter turn", True)
+        fields = (
+            ("File", QLabel(self.source.name), "The object, in mm (.stl or .3mf)."),
+            ("Longest side", self.longest, "Scale X and Y together so the longest side is this long. "
+             f"The object must fit {fx:g} x {fy:g} mm (X x Y) between the cones; up to about "
+             f"{fx - 20:g} mm wide every grid point can be touched, wider ones lose the points next to the cones."),
+            ("Height", self.height, "Scale Z so the highest point is this far above the bed. Keep a base of "
+             "at least 2 mm: near the cones the surface must lie ~1.6 mm above the bed to press into it."),
+            ("Cap height at", self.cap, "Flatten everything above this height (after the Height scaling): "
+             "tall towers get a flat top. The sensor housing hangs only ~5 mm above the gel, so pressing "
+             "into a street next to a much taller tower would put the housing on the tower and that touch "
+             "is skipped. Keep the cap at most ~3.3 mm above the lowest street for a 1 mm stroke (Delft: streets 2.4, cap 5.8)."),
+            ("Rotation", self.rotate, "Turn it a quarter turn about Z first (portrait <-> landscape)."),
+        )
+        for label, widget, explanation in fields:
+            add_input_help_row(form, label, widget, explanation)
+        self.size_note = QLabel(wordWrap=True)
+        form.addRow(self.size_note)
+        for w in (self.longest, self.height, self.cap):
+            w.valueChanged.connect(self._update)
+        self.rotate.currentIndexChanged.connect(self._update)
+        buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        form.addRow(buttons)
+        self._update()
+
+    def _options(self):
+        return large_object.Options(self.source, self.longest.value() or None, self.height.value() or None,
+                                    bool(self.rotate.currentData()), self.cap.value() or None, self.active_diameter)
+
+    def _update(self):
+        try:
+            _, info = large_object.scaled(self._options())
+        except (ValueError, OSError) as e:
+            self.size_note.setText(f"<span style='color:#b91c1c'>{e}</span>")
+            return False
+        x, y, z = info["size_mm"]
+        self.size_note.setText(f"Printed size {x:.1f} x {y:.1f} x {z:.1f} mm (X x Y x Z)."
+                               + (f" Flattened above {info['cap_mm']:g} mm." if info["capped_vertices"] else ""))
+        return True
+
+    def accept(self):
+        if not self._update():
+            QMessageBox.warning(self, "Large object", self.size_note.text().split(">")[1].split("<")[0])
+            return
+        self.options = self._options()
         super().accept()
 
 
@@ -299,6 +378,9 @@ class PlatesPanel(QGroupBox):
         self.files_action = dataset_menu.addAction("Single files...", self.import_files_dialog)
         self.dataset_btn.setMenu(dataset_menu)
         self.mnist_btn = QPushButton("MNIST 3D…")
+        self.large_btn = QPushButton("Large object…")
+        self.large_btn.setToolTip("One large object (e.g. a relief map) alone on a plate between the cones, "
+                                  "for a grid scan that touches it every few mm")
         self.testset_btn = QPushButton("Test set")
         self.testset_btn.setToolTip(f"Write the 30 simple test parts to {TESTSET_DIR.name}/, "
                                     "lay them out and slice them")
@@ -343,7 +425,7 @@ class PlatesPanel(QGroupBox):
         g.addLayout(frow, 0, 0, 1, 2)
         brow = QHBoxLayout()
         brow.addWidget(QLabel("Import:"))
-        for b in (self.dataset_btn, self.testset_btn, self.mini_btn, self.mnist_btn):
+        for b in (self.dataset_btn, self.testset_btn, self.mini_btn, self.mnist_btn, self.large_btn):
             brow.addWidget(b)
         g.addLayout(brow, 1, 0, 1, 2)
         g.addWidget(self.status, 2, 0, 1, 2)
@@ -355,6 +437,7 @@ class PlatesPanel(QGroupBox):
         self.status.setStyleSheet("font-weight: normal;")
 
         self.mnist_btn.clicked.connect(self.import_mnist_dialog)
+        self.large_btn.clicked.connect(self.import_large_dialog)
         self.testset_btn.clicked.connect(self.import_testset)
         self.mini_btn.clicked.connect(self.import_mini_testset)
         self.plate_list.currentRowChanged.connect(self._show_plate)
@@ -386,6 +469,31 @@ class PlatesPanel(QGroupBox):
         dialog = MnistImportDialog(active, self)
         if dialog.exec():
             self.import_mnist(dialog.options)
+
+    def import_large_dialog(self):
+        start = self.settings.value("dataset_folder", str(PROJECT_DIR))
+        file, _ = QFileDialog.getOpenFileName(self, "Select the large object (.stl / .3mf)", start,
+                                              "Models (*.3mf *.stl *.3MF *.STL);;All files (*)")
+        if not file:
+            return
+        self.settings.setValue("dataset_folder", str(Path(file).parent))
+        try:
+            active = machine_settings.load().sensor.active_diameter
+        except machine_settings.SettingsError as e:
+            QMessageBox.warning(self, "Large object", str(e))
+            return
+        dialog = LargeObjectDialog(file, active, self)
+        if dialog.exec():
+            self.import_large(dialog.options)
+
+    def import_large(self, options):
+        """Lay out one large object in plates/<name>-<date>/ (a new folder per import, so every run
+        stays linked to the geometry it measured) and slice it."""
+        if self.is_busy():
+            return False
+        date = datetime.now().strftime("%Y%m%d-%H%M%S")
+        return self._start(Path(options.source), PLATES_DIR / f"{Path(options.source).stem}-{date}",
+                           large_options=options)
 
     def import_mnist(self, options):
         if self.is_busy():
@@ -423,7 +531,8 @@ class PlatesPanel(QGroupBox):
         return self._start(MINI_TESTSET_DIR, PLATES_DIR / MINI_TESTSET_DIR.name,
                            make_testset=write_mini_testset)
 
-    def _start(self, dataset, out_dir, make_testset=None, mnist_options=None, *, mnist_setup=()):
+    def _start(self, dataset, out_dir, make_testset=None, mnist_options=None, *, mnist_setup=(),
+               large_options=None):
         if self.thread is not None:
             return False
         if getattr(self, "_run_locked", False):
@@ -439,7 +548,7 @@ class PlatesPanel(QGroupBox):
         self._set_busy(True)
         self.thread = QThread(self)
         self.worker = PlateWorker(dataset, out_dir, make_testset, self.filament.currentData(), mnist_options,
-                                  mnist_setup=mnist_setup)
+                                  mnist_setup=mnist_setup, large_options=large_options)
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.status.connect(self.log.appendPlainText)
@@ -519,7 +628,7 @@ class PlatesPanel(QGroupBox):
 
     def _enable_imports(self, on):
         on = on and not getattr(self, "_run_locked", False)
-        for w in (self.dataset_btn, self.mnist_btn, self.testset_btn, self.mini_btn, self.filament):
+        for w in (self.dataset_btn, self.mnist_btn, self.large_btn, self.testset_btn, self.mini_btn, self.filament):
             w.setEnabled(on)
 
     def _set_busy(self, busy):

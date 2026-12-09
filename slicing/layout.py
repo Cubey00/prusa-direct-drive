@@ -69,12 +69,34 @@ def on_bed(mesh):
     return m
 
 
-def overhang_area(mesh, angle=cfg.OVERHANG_ANGLE, bed_tol=0.01):
-    """mm^2 of downward faces steeper than `angle` from vertical, not lying on the bed."""
+def overhang_area(mesh, angle=cfg.OVERHANG_ANGLE, bed_tol=0.01, rest_tol=0.05):
+    """mm^2 of downward faces steeper than `angle` from vertical, not lying on the bed and not
+    resting on another part of the model. A model of many bodies (a city map: ~1750 buildings
+    standing on a base plate, 2026-12-09) has the buildings' bottoms on the base's top: that is
+    supported. A face counts as resting when straight below its corners and centre the model's
+    surface is within `rest_tol` mm, or there is solid material right below it (the ray down
+    crosses an odd number of surfaces: the Delft map's base has no top face under a building)."""
     limit = -math.sin(math.radians(90 - angle))     # normal z below this needs support
     down = mesh.face_normals[:, 2] < limit
     lifted = mesh.triangles[:, :, 2].min(axis=1) > mesh.bounds[0][2] + bed_tol
-    return float(mesh.area_faces[down & lifted].sum())
+    candidates = np.flatnonzero(down & lifted)
+    if len(candidates) == 0:
+        return 0.0
+    tri = mesh.triangles[candidates]
+    centre = tri.mean(axis=1)
+    # corners pulled 10 % towards the centre, so a ray does not run along a neighbouring edge
+    points = np.concatenate([centre[:, None], centre[:, None] + 0.9 * (tri - centre[:, None])], axis=1)
+    origins = (points - [0, 0, 1e-4]).reshape(-1, 3)
+    rests = np.zeros(len(origins), dtype=bool)
+    hits, rays, _ = mesh.ray.intersects_location(origins, np.tile([0.0, 0.0, -1.0], (len(origins), 1)),
+                                                 multiple_hits=True)
+    if len(rays):
+        drop = origins[rays, 2] - hits[:, 2]
+        rests[np.unique(rays[drop <= rest_tol])] = True
+        crossings = np.bincount(rays[drop > rest_tol], minlength=len(origins))
+        rests |= crossings % 2 == 1
+    supported = rests.reshape(len(candidates), 4).all(axis=1)
+    return float(mesh.area_faces[candidates[~supported]].sum())
 
 
 @dataclass

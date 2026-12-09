@@ -134,7 +134,7 @@ def build_plates(folder, out_dir, grid=None, *, benchmark=None, samples=None, fo
     parts, rejected = load_dataset(folder, grid, footprint) if dataset_files(folder) or benchmark is None else ([], [])
     if benchmark is not None:
         for item in rejected:
-            item["sample_id"] = samples[Path(item["file"]).stem]["sample_id"]
+            item["sample_id"] = samples.get(Path(item["file"]).stem, {}).get("sample_id")
     manifests = [build_plate(chunk, grid, n, out_dir, benchmark, samples)
                  for n, chunk in enumerate(split_plates(parts, grid.capacity), start=1)]
     return manifests, rejected

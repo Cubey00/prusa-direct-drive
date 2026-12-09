@@ -39,14 +39,27 @@ def prepare_filament(filament, profile, out_dir):
 
 
 def run(dataset, out_dir, pitch=cfg.CELL_PITCH, profile=cfg.SLICER_PROFILE, do_slice=True,
-        on_status=print, filament=None, *, mnist_options=None, mnist_rows=None):
+        on_status=print, filament=None, *, mnist_options=None, mnist_rows=None, large_options=None):
     """Returns the summary dict (also written to summary.json) plus 'manifests' (not written).
     filament: a PrusaSlicer filament preset name (e.g. 'Generic PETG @COREONE HF0.4'); None keeps
     the one in the profile. Slicing problems don't raise: they end up in 'slice_error' (none
-    sliced) or 'slice_failed'."""
+    sliced) or 'slice_failed'. large_options (slicing.large_object.Options): one large object
+    alone on the plate for a grid scan; `dataset` is then only its name."""
     out_dir = Path(out_dir)
     grid = make_grid(pitch=pitch)
-    if mnist_options is None:
+    if large_options is not None:
+        from . import large_object
+
+        out_dir.mkdir(parents=True, exist_ok=False)          # one folder per import, like MNIST 3D
+        dataset = out_dir / "meshes"
+        benchmark, samples, rejected_early = large_object.prepare(dataset, large_options, on_status)
+        footprint = large_object.max_footprint()
+        (x0, x1), (y0, y1) = cfg.USABLE_AREA
+        grid = Grid(1, 1, min(footprint) + cfg.MIN_GAP, (x0 + x1) / 2, (y0 + y1) / 2)
+        manifests, rejected = build_plates(dataset, out_dir, grid, benchmark=benchmark,
+                                           samples=samples, footprint=footprint)
+        rejected = rejected_early + rejected
+    elif mnist_options is None:
         out_dir.mkdir(parents=True, exist_ok=True)
         clean_output(out_dir)
         manifests, rejected = build_plates(dataset, out_dir, grid)

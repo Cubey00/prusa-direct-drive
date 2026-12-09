@@ -47,7 +47,7 @@ def test_mnist_measure_has_help_for_each_input(qtbot):
     help_buttons = {button.accessibleName(): button for button in box.findChildren(QToolButton)}
 
     assert set(help_buttons) == {
-        "About Protocol", "About Random touch count", "About Random seed", "About Grid rows", "About Grid columns",
+        "About Protocol", "About Random touch count", "About Random seed", "About Grid rows", "About Grid columns", "About Grid spacing",
         "About Bed clearance margin", "About Z uncertainty", "About XY uncertainty", "About Max force",
         "About Down per step", "About Steps", "About Hover height", "About Fast approach", "About Slow last part",
         "About Slow speed", "About Photo settle time", "About Material", "About Specimen", "About Sensor",

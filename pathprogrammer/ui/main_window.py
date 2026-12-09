@@ -294,7 +294,7 @@ class MainWindow(QMainWindow):
         self.measure.preview_btn.clicked.connect(self.preview_benchmark)
         self.measure.protocol.currentIndexChanged.connect(self._invalidate_benchmark_plan)
         for w in (self.measure.random_count, self.measure.random_seed, self.measure.grid_rows,
-                  self.measure.grid_columns, self.measure.bed_margin, self.measure.z_uncertainty,
+                  self.measure.grid_columns, self.measure.grid_pitch, self.measure.bed_margin, self.measure.z_uncertainty,
                   self.measure.xy_uncertainty):
             w.valueChanged.connect(self._invalidate_benchmark_plan)
         # not connect(self.pickup_sensor): clicked(bool) would pass False as ask and skip the
@@ -429,14 +429,15 @@ class MainWindow(QMainWindow):
         self._render_cache.clear()
         self.model_path = Path(path)
         manifest = calibration.manifest_for(self.model_path)
-        mode = (manifest or {}).get("tactile_mnist", {}).get("mode")
+        bench = (manifest or {}).get("tactile_mnist", {})
+        mode = bench.get("mode")
         if mode or self._benchmark_plate:
             self._benchmark_plan = None
             self._hover_target = None
             self._hovering = False
             self._set_contact(None)
         self._benchmark_plate = mode is not None
-        self.measure.set_benchmark_mode(mode)
+        self.measure.set_benchmark_mode(mode, bench.get("kind"))
         self._point_index = None
         self._update_next_button(self._measuring is None)
         self.orientation = orientation or Orientation()
@@ -731,22 +732,28 @@ class MainWindow(QMainWindow):
             lines.extend(("", f"Preflight: {e}"))
         else:
             empty = sum(loc.status == "empty" for loc in plan.locations)
-            lines.extend(("", f"Touch locations: {len(plan.targets)}. Empty grid cells: {empty}.",
+            if plan.grid:
+                lines.append(f"Grid: {plan.grid[0]} rows x {plan.grid[1]} columns"
+                             + (f", {acq.pitch_mm:g} mm apart." if acq.pitch_mm > 0 else "."))
+            lines.extend(("", f"Touch locations: {len(plan.targets)}. Empty grid cells: {empty}. "
+                          f"Skipped (not safe to touch): {len(plan.skipped)}.",
                           f"Minimum bed clearance at first contact: {acq.required_mm:g} mm plus uncertainty."))
             if acq.protocol == "grid" and plan.locations:
                 status = {"planned": "●", "empty": "·", "unsafe": "×"}
                 cells = {(loc.row, loc.column): status[loc.status] for loc in plan.locations}
                 lines.extend(("", "Grid (bed Y up; ● planned, · empty, × unsafe):"))
-                for r in reversed(range(acq.rows)):
-                    lines.append(" ".join(cells.get((r, c), "?") for c in range(acq.columns)))
-            if plan.failures or plan.coverage:
-                lines.extend(("", *plan.failures, *plan.coverage))
+                rows, columns = plan.grid or (acq.rows, acq.columns)
+                for r in reversed(range(rows)):
+                    lines.append(" ".join(cells.get((r, c), "?") for c in range(columns)))
+            if plan.failures or plan.coverage or plan.skipped:
+                lines.extend(("", *plan.failures, *plan.skipped, *plan.coverage))
             if plan.locations:
                 lines.extend(("", "Touch ID | bed X | bed Y | status"))
                 lines.extend(f"{loc.touch_id} | {loc.bed_x:.3f} | {loc.bed_y:.3f} | {loc.status}"
                              for loc in plan.locations)
         dialog = QDialog(self)
-        dialog.setWindowTitle("Tactile MNIST touch plan")
+        dialog.setWindowTitle("Large object touch plan" if manifest["tactile_mnist"].get("kind") == "large_object"
+                              else "Tactile MNIST touch plan")
         layout = QVBoxLayout(dialog)
         preview = QPlainTextEdit("\n".join(lines))
         preview.setReadOnly(True)

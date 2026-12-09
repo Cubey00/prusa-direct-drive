@@ -1,6 +1,6 @@
 """Build and validate tactile benchmark locations in bed and calibrated head coordinates."""
 from collections import Counter
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 import math
 from pathlib import Path
 
@@ -17,6 +17,7 @@ class Acquisition:
     seed: int = 0
     rows: int = 4
     columns: int = 4
+    pitch_mm: float = 0.0       # grid spacing; > 0 replaces rows x columns (large objects: 10 = every cm)
     margin_mm: float = 0.5
     uncertainty_mm: float = 0.3
     positioning_mm: float = 0.3
@@ -56,6 +57,8 @@ class Plan:
     targets: list
     failures: list[str]
     coverage: list[str]
+    grid: tuple | None = None                       # (rows, columns) of a grid scan
+    skipped: list[str] = field(default_factory=list)   # large objects: unsafe points left out, run goes on
 
     def provenance(self, manifest, acquisition):
         targets = {target.touch_id: asdict(target) for target in self.targets}
@@ -65,7 +68,7 @@ class Plan:
             "required_clearance_at_contact_mm": acquisition.required_mm,
             "samples": {part["id"]: part["mnist3d"] for part in manifest["parts"]},
             "locations": [{**asdict(location), "target": targets.get(location.touch_id)} for location in self.locations],
-            "coverage": self.coverage,
+            "coverage": self.coverage, "grid": self.grid, "skipped": self.skipped,
         }
 
 
@@ -157,6 +160,8 @@ def _validate(acq, settings, benchmark):
         raise measure.MeasureError("Choose a grid-scale plate for a grid scan or a small plate for centered and random touches.")
     if min(acq.count, acq.rows, acq.columns, acq.steps) < 1:
         raise measure.MeasureError("Touch count, grid dimensions, and steps must be positive.")
+    if not (math.isfinite(acq.pitch_mm) and acq.pitch_mm >= 0):
+        raise measure.MeasureError("Grid spacing must be 0 (use rows x columns) or positive.")
     if not all(math.isfinite(v) and v > 0 for v in (acq.margin_mm, acq.uncertainty_mm, acq.positioning_mm,
                                                    acq.step_mm, acq.hover_mm)):
         raise measure.MeasureError("Set positive clearance, uncertainty, positioning, step and hover values.")
@@ -290,9 +295,32 @@ class _Clearance:
                                    stroke_mm=acq.stroke_mm)
 
 
+def grid_size(acq, width, height):
+    """(rows, columns) of a grid scan over a width x height (X x Y) object."""
+    if acq.pitch_mm > 0:
+        return (max(1, math.ceil(height / acq.pitch_mm - 1e-9)),
+                max(1, math.ceil(width / acq.pitch_mm - 1e-9)))
+    return acq.rows, acq.columns
+
+
+def grid_offsets(acq, width, height, rows, columns):
+    """(row, column, dx, dy) from the object's centre: with a spacing exactly `pitch_mm` apart,
+    centred on the object; else rows x columns cell centres."""
+    if acq.pitch_mm > 0:
+        p = acq.pitch_mm
+        return [(r, c, (c - (columns - 1) / 2) * p, (r - (rows - 1) / 2) * p)
+                for r in range(rows) for c in range(columns)]
+    return [(r, c, width * ((c + 0.5) / columns - 0.5), height * ((r + 0.5) / rows - 0.5))
+            for r in range(rows) for c in range(columns)]
+
+
 def build_plan(manifest, model_dir, settings, session_cal, acq):
-    """Return the complete plan, with empty locations and preflight failures, without moving."""
-    radius = _validate(acq, settings, manifest["tactile_mnist"])
+    """Return the complete plan, with empty locations and preflight failures, without moving.
+    Large objects (kind "large_object"): a point that is not safe to touch is skipped (listed in
+    `skipped`, status "unsafe") instead of failing the plan: the rest of the map is still measured."""
+    benchmark = manifest["tactile_mnist"]
+    radius = _validate(acq, settings, benchmark)
+    large = benchmark.get("kind") == "large_object"
     clearance = _Clearance(manifest, settings, session_cal, acq, radius)
     plan = Plan([], [], [], [])
     for part in manifest["parts"]:
@@ -310,10 +338,9 @@ def build_plan(manifest, model_dir, settings, session_cal, acq):
         radius_for_draw = radius - acq.positioning_mm
         if grid:
             width, height = meta["size_mm"][:2]
-            candidates = (
-                (r, c, width * ((c + 0.5) / acq.columns - 0.5), height * ((r + 0.5) / acq.rows - 0.5))
-                for r in range(acq.rows) for c in range(acq.columns)
-            )
+            rows, columns = grid_size(acq, width, height)
+            plan.grid = (rows, columns)
+            candidates = grid_offsets(acq, width, height, rows, columns)
         elif acq.protocol == "random":
             rng = np.random.default_rng(np.random.SeedSequence([acq.seed, meta["sample_id"]]))
             draws = rng.random((max(256, acq.count * 50), 2))
@@ -341,6 +368,9 @@ def build_plan(manifest, model_dir, settings, session_cal, acq):
             except measure.MeasureError as e:
                 if acq.protocol == "random":
                     rejected_draws[str(e)] += 1
+                elif large:
+                    plan.locations.append(Location(**{**asdict(loc), "status": "unsafe", "reason": str(e)}))
+                    plan.skipped.append(f"{touch_id}: {e}")
                 else:
                     plan.locations.append(Location(**{**asdict(loc), "status": "unsafe", "reason": str(e)}))
                     plan.failures.append(f"{touch_id}: {e}")
@@ -353,7 +383,20 @@ def build_plan(manifest, model_dir, settings, session_cal, acq):
         if acq.protocol == "random" and len(accepted) != acq.count:
             rejection = " ".join(reason for reason, _ in rejected_draws.most_common(2))
             plan.failures.append(f"{part['id']}: found {len(accepted)} of {acq.count} requested safe offsets. {rejection}")
-        if grid:
+        if grid and large:
+            # a map has long base triangles that the subdivision below cannot certify: check its
+            # vertices and triangle centres instead (each must lie under a touched disk)
+            points = np.concatenate([surface.triangles[:, :, :2].reshape(-1, 2),
+                                     surface.triangles[:, :, :2].mean(axis=1)])
+            if accepted:
+                d = np.min([np.hypot(*(points - c).T) for c in np.asarray(accepted)], axis=0)
+                points = points[d > radius_for_draw]
+            if len(points):
+                x0, y0 = points.min(axis=0) + (part["x"], part["y"])
+                x1, y1 = points.max(axis=0) + (part["x"], part["y"])
+                plan.coverage.append(f"{part['id']}: {len(points)} surface points not under a touch, "
+                                     f"bed X {x0:.1f}–{x1:.1f}, Y {y0:.1f}–{y1:.1f} mm.")
+        elif grid:
             outstanding = surface.uncovered_fragments(accepted, radius_for_draw)
             if len(outstanding):
                 x0, y0 = outstanding.min(axis=(0, 1)) + (part["x"], part["y"])

@@ -148,6 +148,10 @@ class MeasureBox(QGroupBox):
         for w in (self.grid_rows, self.grid_columns):
             w.setRange(1, 20)
             w.setValue(4)
+        self.grid_pitch = spin(0.0, 50.0, 0.0, 1, 1.0, " mm", "Distance between neighbouring touches of a "
+                               "grid scan, in X and Y. 0 = use Grid rows x Grid columns. Large objects: e.g. "
+                               "10 mm touches the object every centimetre (the 22 mm sensor overlaps, which is fine).")
+        self.grid_pitch.setSpecialValueText("Rows x columns")
         self.bed_margin = spin(0.01, 20.0, 0.5, 2, 0.1, " mm", "Extra space to keep above the bed after the "
                                "full stroke. The first-contact check reserves at least 1 mm for stroke plus this "
                                "margin and Z uncertainty.")
@@ -168,6 +172,7 @@ class MeasureBox(QGroupBox):
              "More rows reduce the distance between row centers."),
             ("Grid columns", self.grid_columns, "Number of columns from left to right, along X. "
              "More columns reduce the distance between column centers."),
+            ("Grid spacing", self.grid_pitch, self.grid_pitch.toolTip()),
             ("Bed clearance margin", self.bed_margin, self.bed_margin.toolTip()),
             ("Z uncertainty", self.z_uncertainty, self.z_uncertainty.toolTip()),
             ("XY uncertainty", self.xy_uncertainty, self.xy_uncertainty.toolTip()),
@@ -178,6 +183,7 @@ class MeasureBox(QGroupBox):
         controls.addRow(self.stroke_note)
         controls.addRow(self.preview_btn)
         self.protocol.currentIndexChanged.connect(self._protocol_controls)
+        self.grid_pitch.valueChanged.connect(self._protocol_controls)
         for w in (self.step_mm, self.n_steps, self.bed_margin, self.z_uncertainty):
             w.valueChanged.connect(self._update_stroke_note)
         self._update_stroke_note()
@@ -212,8 +218,13 @@ class MeasureBox(QGroupBox):
         lay.addWidget(self.depth_label)
         lay.addWidget(self.status)
 
-    def set_benchmark_mode(self, mode):
+    def set_benchmark_mode(self, mode, kind=None):
+        """kind "large_object": one large object (e.g. a map) scanned on a grid with a spacing in mm."""
         self.benchmark.setVisible(mode in ("small", "grid"))
+        large = kind == "large_object"
+        self.benchmark.setTitle("Large object grid scan" if large else "Tactile MNIST")
+        if large and self.grid_pitch.value() == 0:
+            self.grid_pitch.setValue(10.0)
         self.protocol.clear()
         if mode == "small":
             self.protocol.addItem("Centered", "centered")
@@ -226,8 +237,9 @@ class MeasureBox(QGroupBox):
         protocol = self.protocol.currentData()
         for w in (self.random_count, self.random_seed):
             w.setEnabled(protocol == "random")
+        self.grid_pitch.setEnabled(protocol == "grid")
         for w in (self.grid_rows, self.grid_columns):
-            w.setEnabled(protocol == "grid")
+            w.setEnabled(protocol == "grid" and self.grid_pitch.value() == 0)
 
     def _update_stroke_note(self):
         acq = self.acquisition()
@@ -238,7 +250,8 @@ class MeasureBox(QGroupBox):
     def acquisition(self):
         return tactile_mnist.Acquisition(
             protocol=self.protocol.currentData(), count=self.random_count.value(), seed=self.random_seed.value(),
-            rows=self.grid_rows.value(), columns=self.grid_columns.value(), margin_mm=self.bed_margin.value(),
+            rows=self.grid_rows.value(), columns=self.grid_columns.value(),
+            pitch_mm=self.grid_pitch.value(), margin_mm=self.bed_margin.value(),
             uncertainty_mm=self.z_uncertainty.value(), positioning_mm=self.xy_uncertainty.value(),
             steps=self.n_steps.value(), step_mm=self.step_mm.value(), hover_mm=self.hover_mm.value())
 

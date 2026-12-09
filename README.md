@@ -219,6 +219,37 @@ pilot.
 The upstream repository and mesh dataset license are recorded in the
 [Tactile MNIST implementation plan](docs/tactile-mnist-implementation-plan.md).
 
+#### Large objects (e.g. a relief map) scanned on a grid
+
+To feel a large object all over, for example a relief map of Delft that is later rebuilt from the
+touch data: in **Print plates**, click **Large object…** and pick the `.stl` or `.3mf` (in mm).
+The dialog can scale the **Longest side** (X and Y together) and the **Height**, turn it a
+**quarter turn**, **Cap height at** a given height (everything above is flattened), and shows
+the printed size. The object is placed alone in the middle of the
+plate, between the three cones, and sliced like any plate (`plates/<name>-<date>/`).
+
+**How big?** At most **160 × 143 mm** (X × Y) fits between the cones. Up to **140 × 143 mm**
+every grid point can be touched; on a wider object the points next to the cones are skipped,
+because the sensor would land on a cone. Keep a **base of at least 2 mm** with the relief on top
+(near the cones the surface must lie about 1.6 mm above the bed to press into it), no overhangs
+(it must print without support), at most 50 mm high. Keep tall things (towers, churches) at most
+about **3.3 mm above the lowest street**: the 50 mm sensor housing hangs only ~5 mm above the gel,
+so pressing 1 mm into a street next to a taller tower would put the housing on the tower, and
+those touches are skipped. **Cap height at** does this for you. Example: the Delft centre map
+(110 × 110 mm, streets 2.4 mm, churches 8.6 mm) gives 121 touches at 10 mm with a cap of 5.8 mm;
+without the cap 20 points around the churches are skipped.
+
+After printing, calibrate as usual. **Measure → Large object grid scan** shows **Grid spacing**
+(10 mm by default: a touch every centimetre in X and Y; the 22 mm sensor overlaps its neighbours,
+which is fine). Set it to 0 to use **Grid rows** × **Grid columns** instead. The touches lie
+exactly that far apart, centred on the object. **Preview touch plan…** shows the grid, the
+number of touches, and which points are skipped and why. A point that is not safe to touch is
+skipped and the rest is measured (it does not stop the run). **Do whole measuring procedure**
+then touches every point with the usual steps, photos and slides; at 10 mm a 140 × 143 mm map
+is 210 touches, roughly 3–4 hours with ten steps per touch. `procedure.json` holds, per touch,
+its bed X/Y, the photos at every indentation with their forces and the full load cell trace;
+`grid-contact.png` lays the first-contact photos out by position.
+
 ### 5.2 Print
 
 1. **Hang the sensor in its holder** (front-left of the frame), not on the head.
