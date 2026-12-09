@@ -195,6 +195,15 @@ def test_combined_controller_fits_before_mtf_and_stops_without_transfer(
     else:
         assert result.state == "COMPLETED", result.message
         assert len(record["samples"]) == 3 * 7 and np.array(record["fit"]["fit_view_rms_px"]).shape == (5, 3)
+        # depths: wider than the recipe's +-0.5 mm sweep where the usable Z allows (99..101 here,
+        # far keeps room to approach), every depth reached moving -Z from 0.3 mm above
+        from focusfield.flat_calibration import LENS_Z_APPROACH_MM
+        depths = record["depths_z_mm"]
+        assert depths == {"near": 99.0, "mid": 100.0, "far": round(101 - LENS_Z_APPROACH_MM, 3)}
+        z_moves = [call[1] for call in stage.calls if call[0] == "move"]
+        for before, target in zip(z_moves, z_moves[1:]):
+            if target in depths.values():
+                assert before == round(target + LENS_Z_APPROACH_MM, 3), (before, target)
         lens = LensCalibration.load(result.details["lens_path"])
         assert lens == result.details["lens_calibration"]
         assert lens.camera_serial == fixture.camera_serial

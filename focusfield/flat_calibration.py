@@ -42,6 +42,16 @@ VIEW_MAX_SHIFT_MM = 0.3         # near/far photo XY off its position's mid photo
 # worth one pixel of residual per FOCAL_PRIOR_PX_WEIGHT), and a result that still cannot map every
 # frame pixel (radius growing out to the frame corners, frame-wide round trip <= 0.5 px) is refused.
 SHAPE_TO_DEG = 85.0
+# Depths of the lens calibration photos. The fit gets the paper distance (and so the focal length:
+# their ratio is pinned, ~121 px/mm on 2026-12-09) from how the board grows over the Z steps, so:
+# - at least LENS_DEPTH_HALF_SPAN_MM either side of the middle (more when the scan sweep is wider),
+#   inside the fixture's usable Z: 2026-12-09 used the sweep's +-0.5 mm, and distances from 21 to
+#   23 mm (focal lengths 2550-2750 px) fitted almost equally well;
+# - every depth reached moving the same way, from LENS_Z_APPROACH_MM farther from the lens (+Z):
+#   with near reached moving down and far moving up, the near photos sat ~0.08 mm short of their
+#   Z (backlash), which made the 1 mm span ~10 % smaller and the fitted distance ~10 % too large.
+LENS_DEPTH_HALF_SPAN_MM = 1.5
+LENS_Z_APPROACH_MM = 0.3
 BOARD_FIT_EVALUATIONS = 400     # the board stage needed ~30 on the printer's data (see below)
 MIN_RADIUS_SLOPE = 0.2
 SHAPE_WEIGHT_PX = 1000.0
@@ -409,6 +419,7 @@ class FlatCalibrationController(StationaryCalibrationController):
         self.attempt_dir = Path(self.output_root) / self.attempt_id
         self.attempt_dir.mkdir(parents=True)
         self._diagnostics = dict(attempt_id=self.attempt_id, depths_z_mm=dict(near=near, mid=mid, far=far),
+                                 z_approach_mm=LENS_Z_APPROACH_MM,
                                  started=datetime.now(timezone.utc).isoformat(), samples=[])
         self._write_samples()
 
@@ -440,10 +451,17 @@ class FlatCalibrationController(StationaryCalibrationController):
         self._check_abort()
         self._printer_guard()
         cx, cy, cz = self._position()
+        above = round(z + LENS_Z_APPROACH_MM, 3)
         self.stage.check_xy(cx, cy, z)
         self.stage.check_xy(x, y, z)
+        self.stage.check_xy(cx, cy, above)
         tolerance = self.fixture.position_tolerance_mm
         if abs(cz - z) > .0005:
+            # always arrive moving -Z (towards the lens) from LENS_Z_APPROACH_MM above: the same Z
+            # play in every photo
+            if abs(cz - above) > .0005:
+                self.stage.move_z_absolute(above)
+                self._check_abort()
             self.stage.move_z_absolute(z)
             self._check_abort()
             if abs(self._position()[2] - z) > tolerance:
@@ -475,14 +493,19 @@ class FlatCalibrationController(StationaryCalibrationController):
         distances = self.recipe.distances()
         middle = min(distances[1:-1], key=lambda wd: abs(wd-self.recipe.nominal_wd_mm))
         near, mid, far = (round(self.fixture.z_for_wd(wd), 3) for wd in (distances[0], middle, distances[-1]))
+        # at least LENS_DEPTH_HALF_SPAN_MM either side, inside the usable Z (with room to approach from above)
+        lo, hi = self.fixture.usable_z()
+        near = round(max(lo, min(near, mid - LENS_DEPTH_HALF_SPAN_MM)), 3)
+        far = round(min(hi - LENS_Z_APPROACH_MM, max(far, mid + LENS_DEPTH_HALF_SPAN_MM)), 3)
         if min(mid-near, far-mid) <= 2*self.fixture.position_tolerance_mm:
             raise ValueError("Increase the sweep span so the measured calibration depths can be distinguished")
         checker = np.asarray(self.panel_positions["checkerboard"])
         mtf = self.panel_positions.get("mtf")
         if mtf is not None and np.linalg.norm(checker - mtf) <= self.fixture.position_tolerance_mm:
             raise ValueError("Record a different XY position for the MTF panel")
+        approach = round(far + LENS_Z_APPROACH_MM, 3)
         for center in self.panel_positions.values():
-            for z in (near, mid, far):
+            for z in (near, mid, far, approach):
                 self.stage.check_xy(*center, z)
         self._start_diagnostics(near, mid, far)
         self._move(*checker, mid)
@@ -499,7 +522,7 @@ class FlatCalibrationController(StationaryCalibrationController):
         offsets = np.array([(0, 0), (-1, 0), (1, 0), (0, -1), (0, 1), (-.8, -.8), (.8, .8)]) * shift
         positions = np.round(checker + np.linalg.solve(self.xy_calibration.jacobian_px_per_mm, offsets.T).T, 3)
         for x, y in positions:
-            for depth in (near, mid, far):
+            for depth in (near, mid, far, approach):
                 self.stage.check_xy(x, y, depth)
         groups = []
         for index, (x, y) in enumerate(positions):

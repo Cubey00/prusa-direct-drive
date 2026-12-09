@@ -117,8 +117,17 @@ checked across the complete scan. For a distorted lens, use a measured lens prof
    frame the MTF panel and select **Record MTF chart XY**. That button saves
    printer coordinates and works before the MTF markers pass calibrated detection.
 3. Choose **Calibrate lens…** or **Calibrate lens and review scan…** and approve the printer motion. The app
-   samples multiple XY positions and uses the near, middle and far depths of the
-   selected sweep, with the lens focus fixed. It fits a fisheye model using the
+   samples multiple XY positions at a near, middle and far depth, with the lens focus
+   fixed. The depths are the selected sweep's ends, widened to at least 1.5 mm either side
+   of the middle (`LENS_DEPTH_HALF_SPAN_MM`, inside the fixture's usable Z), and every
+   depth is reached moving towards the lens from 0.3 mm farther away
+   (`LENS_Z_APPROACH_MM`), so Z play is the same in every photo. The fit gets the paper
+   distance, and with it the focal length (their ratio is well pinned, ~121 px/mm), from
+   how the board grows over these steps: on 2026-12-09, with ±0.5 mm and the near depth
+   reached moving down but the far one moving up, the near photos sat ~0.08 mm short
+   (backlash) and distances from 21 to 23 mm fitted almost equally well. The fit does not
+   use the nominal working distance except as a starting value. A wider span blurs the
+   board more at the ends; if it is no longer detected there, the attempt folder shows it. It fits a fisheye model using the
    printed square spacing and measured changes in Z, in two stages. First a rigid
    fit: the drawn 3 mm grid, a flat board and one XY per position. Then, starting from
    that, it also estimates where each printed corner really is (in the board plane
