@@ -17,12 +17,23 @@ from .flat_calibration import StationaryCalibrationController, checkerboard_cent
 OFFSETS = np.array([(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1),
                     (0, 0), (.5, .5), (-.5, -.5), (0, 0)])
 MAX_ERROR_PX = 3.0
-# mm: every position (the start too) is approached from this far in -X and -Y, so the last move
-# always runs +X +Y and belt play (backlash) is the same in every photo. 2026-12-08 the returns
-# to the start, approached from another side than the first visit, were 8.85 px off while the
-# motor step counts were identical.
+# mm: every position (the start too) is approached from this far in -X only, so the last move
+# is a pure +X move. On the Core One (CoreXY) a pure X move turns BOTH belt motors forward, so
+# the belt play of both is taken up the same way in every photo. The first fix (2026-12-08)
+# approached from -X -Y: a diagonal move turns only one motor. (Most of the error seen on
+# 2026-12-08/09 turned out to be checkerboard corners left on a coarse grid, fixed in
+# flat_calibration._refine.) 2026-12-08 the returns to the start, approached from another side than the
+# first visit, were 8.85 px off while the motor step counts were identical.
 APPROACH_MM = 0.3
+APPROACH_OFFSET_MM = np.array([-APPROACH_MM, 0.0])
 SAMPLES_FILE = "xy_mapping_samples.json"
+# px: a failed mapping whose returns to the start are at least this far off gets a hint to check
+# the mechanics. A return error is the plain measure of "the head did not come back to the same
+# spot", so unlike a fit residual it does not depend on the shape of the fit.
+BELT_HINT_RETURN_PX = MAX_ERROR_PX / 2
+BELT_HINT = (" The head did not come back to the same spot ({mm:.3f} mm): check the belt tension "
+             "(see Prusa's Core One belt tensioning guide) and that the camera and the checkerboard "
+             "cannot move, then measure again.")
 
 
 def mapping_report(xy, pixels):
@@ -54,8 +65,12 @@ def _fit_mapping(xy, pixels):
     residual = float(np.max(errors[[0, 1, 2, 3, 5, 6]]))
     uncertainty = float(np.max(np.linalg.norm(image[[4, 7]], axis=1)))
     if residual + uncertainty > MAX_ERROR_PX:
-        raise ValueError(f"XY mapping validation failed: {residual:.2f} px residual + "
-                         f"{uncertainty:.2f} px return error exceeds {MAX_ERROR_PX:g} px")
+        message = (f"XY mapping validation failed: {residual:.2f} px residual + "
+                   f"{uncertainty:.2f} px return error exceeds {MAX_ERROR_PX:g} px.")
+        if uncertainty >= BELT_HINT_RETURN_PX:
+            returns_mm = np.linalg.solve(axes.T, image[[4, 7]].T).T
+            message += BELT_HINT.format(mm=float(np.max(np.linalg.norm(returns_mm, axis=1))))
+        raise ValueError(message)
     hull = cv2.convexHull(np.float32(image[:4])).reshape(-1, 2)
     radius = float(cv2.pointPolygonTest(hull, (0., 0.), True)) - residual - uncertainty
     if radius <= 0:
@@ -75,7 +90,7 @@ class XYMappingController(StationaryCalibrationController):
         self.attempt_dir = Path(self.output_root) / self.attempt_id
         self.attempt_dir.mkdir(parents=True)
         self._diagnostics = dict(attempt_id=self.attempt_id, step_mm=self.step_mm,
-                                 approach_mm=[-APPROACH_MM, -APPROACH_MM], offsets=OFFSETS.tolist(),
+                                 approach_mm=APPROACH_OFFSET_MM.tolist(), offsets=OFFSETS.tolist(),
                                  max_error_px=MAX_ERROR_PX, operator=self.operator,
                                  started=datetime.now(timezone.utc).isoformat(), samples=self._samples)
         self._write_samples()
@@ -112,7 +127,7 @@ class XYMappingController(StationaryCalibrationController):
         targets = np.round(start + np.column_stack((OFFSETS * self.step_mm, np.zeros(len(OFFSETS)))), 3)
         targets[:, 2] = start[2]
         approaches = targets.copy()
-        approaches[:, :2] -= APPROACH_MM
+        approaches[:, :2] += APPROACH_OFFSET_MM
         # The verified machine rectangle is convex. Check every endpoint (and every approach
         # point) before moving, then check actual positions again at each move.
         for target in np.vstack((targets, approaches)):
@@ -126,7 +141,7 @@ class XYMappingController(StationaryCalibrationController):
             current = self._position()
             if abs(current[2] - start[2]) > tolerance:
                 raise RuntimeError("Z changed during fixed-Z XY calibration")
-            # always arrive moving +X +Y, also at the start and on every return
+            # always arrive moving +X (both belts forward), also at the start and on every return
             self.stage.move_xy_absolute(*approach[:2], speed_mm_s=1.)
             self._check_abort()
             self.stage.move_xy_absolute(*target[:2], speed_mm_s=1.)
@@ -209,7 +224,7 @@ class XYMappingController(StationaryCalibrationController):
             self._write_samples(outcome=outcome, message=message,
                                 finished=datetime.now(timezone.utc).isoformat())
             if self.attempt_dir is not None and outcome != "COMPLETED":
-                message += f". Measured positions and photos: {self.attempt_dir}"
+                message = f"{message.rstrip('.')}. Measured positions and photos: {self.attempt_dir}"
         if outcome == "COMPLETED":
             try:
                 self._check_abort()
