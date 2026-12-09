@@ -1,5 +1,4 @@
-"""One acquisition record per photo: which force, timing and Z belong to an image, and whether
-that association is good enough to use the image as a labelled sample. Pure (no Qt), used by the
+"""One acquisition record per photo: which force, timing and Z belong to an image. Pure (no Qt), used by the
 Measure procedure (procedure.json, key "acquisition" of every photo) and by the point executor
 (images.json, same key).
 
@@ -31,15 +30,14 @@ samples between the two (None when the source keeps no such samples). The printe
 load cell metrics, so every sample time is the time the host received it; the force it shows
 was measured somewhat earlier (unknown latency, see V03 in docs/project-assessment.md).
 
-Validity (`valid`, and `invalid_reason` when not): the force before and after must both be
-known, each within Limits.max_force_gap_s of the capture, the capture (requested -> completed)
-must take at most Limits.max_capture_s, and |after - before| must be at most
-Limits.force_tolerance_g. Otherwise the record is invalid with every reason listed; nothing is
-filled in or guessed. `label_force_g` = mean of before and after, only for a valid record.
+No verdict (since 2026-12-09, schema 2): the record states what was measured (force before and
+after with their gaps, the change, the capture time) and never marks a photo or its force label
+valid or invalid; the research group that processes the data decides. The full load cell trace
+of every measured part is in procedure.json (`points[].force_trace`).
 
 Force mode is stop-at-target: the press stops (M410) when the target force is reached and the
 bed then stands still; the force is NOT regulated during the exposure (no constant-force control),
-so it may relax. That is why the before/after difference is checked.
+so it may relax. That is why the before/after difference is recorded.
 """
 from __future__ import annotations
 
@@ -49,7 +47,7 @@ from dataclasses import dataclass
 from datetime import datetime
 
 SCHEMA = "prusa-direct-drive/acquisition"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2              # 2: no valid / invalid_reason / label_force_g / limits
 
 FORCE_MODE_NOTE = ("stop-at-target: the press stops (M410) when the target is reached and the bed "
                    "stands still during the exposure; the force is not regulated (no constant-force "
@@ -63,26 +61,6 @@ PLAUSIBLE_SAMPLE_LAG_S = 5.0
 def now():
     """The acquisition clock (see the module docstring): high resolution, monotonic, system-wide."""
     return time.perf_counter()
-
-@dataclass(frozen=True)
-class Limits:
-    """When a label counts as valid. Defaults = [forces] label_* in machine_settings.toml."""
-    max_force_gap_s: float = 0.5        # force sample at most this long before / after the capture
-    max_capture_s: float = 3.0          # requested -> completed at most this long
-    force_tolerance_g: float = 5.0      # |after - before| at most this
-
-    @classmethod
-    def from_forces(cls, forces):
-        """Limits from machine_settings' Forces (falls back to the defaults for missing keys)."""
-        d = cls()
-        return cls(max_force_gap_s=float(getattr(forces, "label_max_force_gap_s", d.max_force_gap_s)),
-                   max_capture_s=float(getattr(forces, "label_max_capture_s", d.max_capture_s)),
-                   force_tolerance_g=float(getattr(forces, "label_force_tolerance_g", d.force_tolerance_g)))
-
-    def to_dict(self):
-        return {"max_force_gap_s": self.max_force_gap_s, "max_capture_s": self.max_capture_s,
-                "force_tolerance_g": self.force_tolerance_g}
-
 
 @dataclass(frozen=True)
 class Sample:
@@ -151,48 +129,15 @@ def _num(x, nd=4):
     return round(x, nd) if math.isfinite(x) else None
 
 
-def evaluate(requested_s, completed_s, before_s, after_s, limits):
-    """List of reasons why the force label of this capture is not valid ([] = valid)."""
-    reasons = []
-    if completed_s is None:
-        reasons.append("capture completion time unknown")
-    elif completed_s - requested_s > limits.max_capture_s:
-        reasons.append(f"capture took {completed_s - requested_s:.3f} s (limit {limits.max_capture_s:g} s)")
-    elif completed_s < requested_s:
-        reasons.append("capture completed before it was requested (clock problem)")
-    if before_s is None or not math.isfinite(before_s.g):
-        reasons.append("no force sample before the capture")
-    elif requested_s - before_s.t > limits.max_force_gap_s:
-        reasons.append(f"force before the capture is {requested_s - before_s.t:.3f} s old "
-                       f"(limit {limits.max_force_gap_s:g} s)")
-    elif before_s.t > requested_s:
-        reasons.append("the force 'before' was sampled after the request")
-    if after_s is None or not math.isfinite(after_s.g):
-        reasons.append("no force sample after the capture")
-    elif completed_s is not None and after_s.t < completed_s:
-        reasons.append("the force 'after' was sampled before the capture completed")
-    elif completed_s is not None and after_s.t - completed_s > limits.max_force_gap_s:
-        reasons.append(f"force after the capture came {after_s.t - completed_s:.3f} s later "
-                       f"(limit {limits.max_force_gap_s:g} s)")
-    if before_s is not None and after_s is not None and math.isfinite(before_s.g) and math.isfinite(after_s.g):
-        drift = abs(after_s.g - before_s.g)
-        if drift > limits.force_tolerance_g:
-            reasons.append(f"force changed {drift:.2f} g during the capture "
-                           f"(limit {limits.force_tolerance_g:g} g)")
-    return reasons
-
-
-def record(*, source, requested, completed, completed_event, limits, force_before, force_after,
+def record(*, source, requested, completed, completed_event, force_before, force_after,
            force_basis, force_window=None, move_ended=None, move_ended_basis=None,
            settle_configured_s=None, start_after_request=False, camera=None,
            z_commanded=None, z_reported=None, z_reported_source=None, contact_z=None,
-           contact_z_source=None, extra_reasons=()):
+           contact_z_source=None, notes=()):
     """The acquisition record (a JSON-ready dict). requested / completed / move_ended: host
     monotonic seconds (completed / move_ended may be None). force_before / force_after: Sample or
     None. camera: dict of what the camera wrapper reported (exposure, device timestamp), or None.
-    extra_reasons: further reasons why the label is invalid (e.g. a stale live force)."""
-    reasons = evaluate(requested, completed, force_before, force_after, limits) + list(extra_reasons)
-    valid = not reasons
+    notes: facts worth knowing about this capture (e.g. the live force was stale at the request)."""
     cam = dict(camera or {})
 
     def force(s, gap):
@@ -234,8 +179,5 @@ def record(*, source, requested, completed, completed_event, limits, force_befor
         "z": {"commanded": _num(z_commanded), "reported": _num(z_reported),
               "reported_source": z_reported_source if z_reported is not None else None,
               "contact_z": _num(contact_z), "contact_z_source": contact_z_source if contact_z is not None else None},
-        "limits": limits.to_dict(),
-        "valid": valid,
-        "invalid_reason": None if valid else "; ".join(reasons),
-        "label_force_g": _num((force_before.g + force_after.g) / 2, 3) if valid else None,
+        "notes": list(notes),
     }

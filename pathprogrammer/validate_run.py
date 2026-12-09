@@ -14,9 +14,10 @@ JSON, missing keys, a referenced image that is missing, empty or not a TIFF/FITS
 names, a manifest hash that does not match, non-finite numbers, a force without a unit or reason,
 counts or CSV rows that disagree with the JSON, a run that never finished, a run id that differs
 from the folder name of a run that reserved its folder (run_folder.py). Warnings are things to
-know before using the data: a run that ended early (partial/aborted/failed), invalid images or
-labels that are correctly marked as such, files from before this check existed, images in the
-folder that no record mentions."""
+know before using the data: a run that ended early (partial/aborted/failed), invalid images
+that are correctly marked as such, files from before this check existed, images in the folder that
+no record mentions. Force labels are not judged (the research group does that from the photos'
+acquisition records and the parts' force traces); a force trace is checked for its shape only."""
 import argparse
 import csv
 import hashlib
@@ -326,15 +327,15 @@ def _check_csv(folder, photos, report, new_format):
         if run_status.finite(depth) and (d is None or abs(d - depth) > DEPTH_TOLERANCE_MM):
             report.error(path.name, f"{r['file']}: indentation {r.get('indentation_mm')!r} differs from "
                                     f"{PROCEDURE} ({depth})")
-        label_ok = run_status.label_validity(p)[0]
+        # older runs left the force cell empty when the software judged the label invalid
         f_csv = _float(r.get("force_g"))
-        if label_ok and (f_csv is None or abs(f_csv - p["force_g"]) > FORCE_TOLERANCE_G):
+        judged = "label_valid" in r
+        if run_status.finite(p.get("force_g")) and (f_csv is None and not judged or f_csv is not None
+                                                    and abs(f_csv - p["force_g"]) > FORCE_TOLERANCE_G):
             report.error(path.name, f"{r['file']}: force {r.get('force_g')!r} differs from {PROCEDURE} "
                                     f"({p['force_g']})")
-        if not label_ok and f_csv is not None:
-            report.error(path.name, f"{r['file']}: has a force although its label is not valid in {PROCEDURE}")
-        if "label_valid" in r and r["label_valid"] != ("1" if label_ok else "0"):
-            report.error(path.name, f"{r['file']}: label_valid {r['label_valid']} disagrees with {PROCEDURE}")
+        if not run_status.finite(p.get("force_g")) and f_csv is not None:
+            report.error(path.name, f"{r['file']}: has a force although {PROCEDURE} has none")
         if "valid" in r and r["valid"] != ("1" if p.get("valid", True) else "0"):
             report.error(path.name, f"{r['file']}: valid {r['valid']} disagrees with {PROCEDURE}")
 
@@ -370,13 +371,8 @@ def check_procedure(folder, report):
         for k in PROCEDURE_PHOTO_KEYS:
             if k not in p:
                 report.error(PROCEDURE, f"{name}: missing '{k}'")
-        label_ok, why = run_status.label_validity(p)
         if p.get("force_g") is None and not p.get("force_stale"):
             report.error(PROCEDURE, f"{name}: force_g is null without force_stale and a force_note")
-        if "label_valid" in p and p["label_valid"] != label_ok:
-            report.error(PROCEDURE, f"{name}: label_valid is {p['label_valid']} but the force and acquisition say {label_ok}")
-        if not label_ok and p.get("label_valid", False) is False and not (p.get("label_invalid_reason") or why):
-            report.error(PROCEDURE, f"{name}: invalid force label without a reason")
         for k in ("indentation_mm", "head_x", "head_y", "head_z", "contact_z", "bed_x", "bed_y"):
             if p.get(k) is not None and not run_status.finite(p[k]):
                 report.error(PROCEDURE, f"{name}: {k} = {p[k]!r} is not a number")
@@ -404,8 +400,7 @@ def check_procedure(folder, report):
         report.error(PROCEDURE, f"a log write failed during the run: {data['log_error']}")
     if c["photos_invalid"]:
         report.warn(PROCEDURE, f"{c['photos_invalid']} photo(s) were not saved (listed under failed_photos)")
-    if c["labels_invalid"]:
-        report.warn(PROCEDURE, f"{c['labels_invalid']} photo(s) have no valid force label (label_valid false)")
+    _check_force_traces(points, report)
     _check_csv(folder, photos, report, new_format)
     referenced = {str(p.get("file")) for p in photos + failed if isinstance(p, dict)}
     extra = sorted(f.name for f in folder.iterdir()
@@ -414,6 +409,29 @@ def check_procedure(folder, report):
         report.warn(PROCEDURE, f"{len(extra)} image file(s) in the folder are in no record: {', '.join(extra[:5])}"
                                + (" ..." if len(extra) > 5 else ""))
     report.summary.update(status=status, result=data.get("result"), points=len(points), **c)
+
+
+def _check_force_traces(points, report):
+    """points[].force_trace (MainWindow._procedure_trace): columns, finite rows, times in order."""
+    for r in points:
+        tr = r.get("force_trace") if isinstance(r, dict) else None
+        if tr is None:
+            continue
+        where = f"point {r.get('point')} force_trace"
+        if not isinstance(tr, dict) or not isinstance(tr.get("samples"), list) or not isinstance(tr.get("columns"), list):
+            report.error(PROCEDURE, f"{where}: needs 'columns' and 'samples' lists")
+            continue
+        n, last = len(tr["columns"]), None
+        for row in tr["samples"]:
+            if not (isinstance(row, list) and len(row) == n and all(run_status.finite(v) for v in row)):
+                report.error(PROCEDURE, f"{where}: a sample is not {n} finite numbers: {row!r}")
+                break
+            if last is not None and row[0] < last:
+                report.error(PROCEDURE, f"{where}: sample times go backwards")
+                break
+            last = row[0]
+        if tr.get("n") is not None and tr["n"] != len(tr["samples"]):
+            report.error(PROCEDURE, f"{where}: n is {tr['n']} but there are {len(tr['samples'])} samples")
 
 
 # ---------------- point executor ----------------

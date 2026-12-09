@@ -56,6 +56,28 @@ from .repeatability_panel import RepeatabilityPanel
 PREVIEW_HEIGHT = 130       # px: the model preview under the camera image stays small
 
 
+def _dumps_with_compact_traces(data):
+    """procedure.json text: indented, but each force trace's samples on one line (thousands of rows,
+    indented they would make the file many times larger). Strict JSON (no NaN)."""
+    traces = []
+
+    def strip(value):
+        if isinstance(value, dict):
+            out = {k: strip(v) for k, v in value.items()}
+            if isinstance(value.get("samples"), list) and "columns" in value:
+                out["samples"] = f"@@TRACE_{len(traces)}@@"
+                traces.append(value["samples"])
+            return out
+        if isinstance(value, list):
+            return [strip(v) for v in value]
+        return value
+
+    text = json.dumps(strip(data), indent=2, allow_nan=False)
+    for i, rows in enumerate(traces):
+        text = text.replace(f'"@@TRACE_{i}@@"', json.dumps(rows, separators=(",", ":"), allow_nan=False), 1)
+    return text
+
+
 class MainWindow(QMainWindow):
     calibratorMessage = Signal(dict)      # crosses from the IPC thread to the UI thread
 
@@ -86,6 +108,10 @@ class MainWindow(QMainWindow):
         self.graph = ForceGraph()
         self._live_force = deque(maxlen=300)   # calibrator's force stream: 30 s at 10/s
         self._force_samples = deque(maxlen=300)    # the same with host times (acquisition.Sample)
+        # every load cell sample the calibrator sent (t perf_counter, tared g, raw): the parts' force
+        # traces in procedure.json; a few minutes even at a fast metrics rate
+        self._force_trace = deque(maxlen=self.TRACE_KEEP)
+        self._force_tares = deque(maxlen=1000)     # (t, raw zero) each time the calibrator's tare changed
         self._move_ended_at = None        # acquisition.now() when the last touch_done / goto_done came
         self._last_touch_z = None         # z of the last touch_done (the calibrator's M114 after the stop)
         self.graph.set_source(self._live_source)
@@ -1479,7 +1505,7 @@ class MainWindow(QMainWindow):
                       "folder": folder,
                       "stop_g": stop_g, "step_mm": self.measure.step_mm.value(),
                       "settle_ms": snapshot["approach"]["photo_settle_ms"],
-                      "label_limits": acquisition.Limits.from_forces(settings.forces),
+                      "trace": None, "traces_due": [],
                       "raw_photos": self.photo.raw_photos.isChecked(),
                       "steps": self.measure.n_steps.value(), "queue": points, "n_points": len(points),
                       "slide_mm": self.printer.slide_setting(), "slides": [], "slide": None,
@@ -1623,6 +1649,7 @@ class MainWindow(QMainWindow):
         rec.update(result=result, steps_done=p["done"])
         if p["benchmark"] is not None:
             rec.setdefault("status", "force_limited" if p["at_limit"] else "completed")
+        self._procedure_trace_end(p)
         if not self._write_procedure_log(p, "running"):
             self._procedure_log_failed()
             return
@@ -1654,6 +1681,7 @@ class MainWindow(QMainWindow):
             self._procedure_next_point()
         elif stage == "hover":
             p["points"][-1]["object"] = self._hover_target.part_id
+            p["trace"] = (p["points"][-1], acquisition.now())      # the force trace starts with the approach
             p["stage"] = "touch"
             self.creep_to_object()
             if self._measuring is None:
@@ -1861,13 +1889,14 @@ class MainWindow(QMainWindow):
         self._procedure_capture_record(p)
 
     FORCE_AFTER_POLL_MS = 20     # how often the photo's record looks for the force value after the capture
+    FORCE_AFTER_WAIT_S = 0.55    # and how long at most (the stream comes 10x/s)
 
     def _procedure_capture_record(self, p, final=False):
         """Build the photo's acquisition record. The force streams at 10 Hz but the photo is saved
         ~20 ms after its frame, so the first value AFTER the capture is usually not in yet: built that
-        early, 19 of 22 photos (2026-12-08) had no valid force label ('no force sample after the
-        capture'). So it waits for that value (False = not yet), at most until final (the gap limit
-        has passed: then the record says why it is invalid). True = built (or nothing to build)."""
+        early, 19 of 22 photos (2026-12-08) had no force sample after the capture. So it waits for
+        that value (False = not yet), at most until final (FORCE_AFTER_WAIT_S has passed: then
+        'after' is null). No verdict: the facts only. True = built (or nothing to build)."""
         r = p.get("acq_ready")
         if r is None:
             return True
@@ -1876,10 +1905,10 @@ class MainWindow(QMainWindow):
             return False
         p.pop("acq_ready")
         a, saved, info, completed, event = r["a"], r["saved"], r["info"], r["completed"], r["event"]
-        extra = [f"live force stale at the request: {a['force_stale']}"] if a["force_stale"] else []
+        notes = [f"live force stale at the request: {a['force_stale']}"] if a["force_stale"] else []
         rec = acquisition.record(
             source="measure_procedure", requested=a["requested"], completed=completed, completed_event=event,
-            limits=p["label_limits"], force_before=acquisition.before(samples, a["requested"]),
+            force_before=acquisition.before(samples, a["requested"]),
             force_after=acquisition.after(samples, completed), force_basis=self.FORCE_STREAM_BASIS,
             force_window=acquisition.window(samples, a["requested"], completed,
                                             "calibrator stream values between request and completion"),
@@ -1890,10 +1919,9 @@ class MainWindow(QMainWindow):
             z_commanded=a["z_commanded"], z_reported=a["z_reported"],
             z_reported_source="calibrator touch_done z (printer M114 after the stop)",
             contact_z=a["contact_z"], contact_z_source="first touch of this part (creep, touch_done z)",
-            extra_reasons=extra)
+            notes=notes)
         rec["file_saved"] = acquisition.stamp(saved)
         p["pending"]["acquisition"] = rec
-        p["pending"]["label_valid"] = rec["valid"]
         return True
 
     def _on_procedure_photo(self, path, error):
@@ -1910,7 +1938,7 @@ class MainWindow(QMainWindow):
                 error = f"{p['photo_name']} is not on disk after saving ({e})"
         if not error and "acq_ready" in p:
             # wait (the bed stands still) for the force value after the capture, at most the gap limit
-            late = acquisition.now() - p["acq_ready"]["completed"] > p["label_limits"].max_force_gap_s + 0.05
+            late = acquisition.now() - p["acq_ready"]["completed"] > self.FORCE_AFTER_WAIT_S
             if not self._procedure_capture_record(p, final=late):
                 QTimer.singleShot(self.FORCE_AFTER_POLL_MS, self, lambda: self._on_procedure_photo(path, error))
                 return
@@ -1938,6 +1966,51 @@ class MainWindow(QMainWindow):
             if self._start_step(p["step_mm"], p["stop_g"]):
                 self.measure.set_status(f"{self._procedure_where()}: step {p['done'] + 1} of {p['steps']} "
                                         f"({len(p['photos'])} photos so far)...", "busy")
+
+    TRACE_MARGIN_S = 1.0         # the force trace of a part: from this long before its approach ...
+    TRACE_AFTER_MS = 1300        # ... to this long after its last touch (+ time for the last samples)
+    TRACE_KEEP = 300_000         # samples kept in memory (minutes even at a fast metrics rate)
+    TRACE_COLUMNS = ["t_mono_s", "force_g", "raw"]
+
+    def _procedure_trace_end(self, p):
+        """The part's last touch (and slides) are over: its trace is stored TRACE_MARGIN_S later."""
+        if p.get("trace") is None:
+            return
+        rec, t0 = p["trace"]
+        p["trace"] = None
+        p["traces_due"].append((rec, t0 - self.TRACE_MARGIN_S, acquisition.now() + self.TRACE_MARGIN_S))
+        QTimer.singleShot(self.TRACE_AFTER_MS, self, lambda: self._procedure_store_traces(p))
+
+    def _procedure_store_traces(self, p, final=False):
+        """Copy every load cell sample in each due part's window into its record (force_trace) and
+        rewrite procedure.json. final: the run ends, store what has arrived."""
+        now = acquisition.now()
+        due = [d for d in p["traces_due"] if final or now >= d[2]]
+        if not due:
+            return
+        samples, tares = list(self._force_trace), list(self._force_tares)
+        for d in due:
+            rec, t0, t1 = d
+            p["traces_due"].remove(d)
+            rows = [[round(t, 6), round(g, 3), r] for t, g, r in samples if t0 <= t <= t1]
+            zero = [[round(t, 6), z] for t, z in tares if t <= t0][-1:] + \
+                   [[round(t, 6), z] for t, z in tares if t0 < t <= t1]
+            rec["force_trace"] = {
+                "columns": self.TRACE_COLUMNS, "n": len(rows),
+                "from_mono_s": round(t0, 6), "to_mono_s": round(min(t1, now), 6),
+                "window": (f"{self.TRACE_MARGIN_S:g} s before the approach to this part started until "
+                           f"{self.TRACE_MARGIN_S:g} s after its last touch / slide ended"
+                           + ("" if now >= t1 else "; the run ended before the end of the window")),
+                "clock": "host time.perf_counter() s when the sample reached the calibrator; the same clock "
+                         "as the photos' acquisition records (mono_s)",
+                "force_g": "tared load cell force in grams, pressing = positive (with the calibrator's tare "
+                           "when it was sent; the calibrator tares again before every first touch)",
+                "raw": "the untared value from the printer's metrics (firmware raw x scale)",
+                "scale_g_per_unit": self._force_scale,
+                "tare_raw": zero, "tare_note": "[t_mono_s, raw zero]: the tare in force at the start and every change",
+                "samples": rows}
+        if not final and self._proc is p and not self._write_procedure_log(p, "running"):
+            self._procedure_log_failed()
 
     def _procedure_finish(self, result, level, retract=True):
         """End of the procedure: write procedure.json, then (normally) lift the sensor back to just
@@ -1969,6 +2042,8 @@ class MainWindow(QMainWindow):
                 if sheet is not None:
                     p["benchmark"]["grid_contact_sheet"] = sheet.name
         self.photo.log_owned.discard(p["folder"])
+        self._procedure_trace_end(p)
+        self._procedure_store_traces(p, final=True)
         if p.get("log_error") and p["status"] != "aborted":
             p["status"] = "failed"
         if not self._write_procedure_log(p, result):
@@ -1982,8 +2057,6 @@ class MainWindow(QMainWindow):
         c = run_status.counts(p["photos"], p.get("failed_photos", ()))
         if c["photos_invalid"]:
             extra += f", {c['photos_invalid']} photo(s) NOT saved"
-        if c["labels_invalid"]:
-            extra += f", {c['labels_invalid']} photo(s) without a valid force"
         summary = f"{result} [{p['status']}] {c['photos_valid']} photos{extra} in {p['folder']}"
         self.measure.set_status(f"Procedure: {summary}", level)
         if self._seq is not None and self._seq["stage"] == "measure":
@@ -2005,6 +2078,22 @@ class MainWindow(QMainWindow):
         else:
             self.notifier.send(f"{plate}: {result} {c['photos_valid']} photos{extra}", "Measuring stopped",
                                priority=5, tags=("warning",))
+
+    _force_scale = None
+
+    def _keep_force_samples(self, msg):
+        """Every load cell sample of a calibrator force message (see ipc: samples [t, g, raw])."""
+        try:
+            for t, g, raw in msg.get("samples") or ():
+                self._force_trace.append((float(t), float(g), float(raw)))
+            if msg.get("scale") is not None:
+                self._force_scale = float(msg["scale"])
+            if msg.get("tare") is not None:
+                tare = float(msg["tare"])
+                if not self._force_tares or self._force_tares[-1][1] != tare:
+                    self._force_tares.append((acquisition.now(), tare))
+        except (TypeError, ValueError):
+            pass
 
     def _write_procedure_log(self, p, result):
         """Rewrite procedure.json and measurements.csv (both from the same photo records, each via a
@@ -2031,7 +2120,7 @@ class MainWindow(QMainWindow):
                 data["tactile_mnist"] = p["benchmark"]
             if p.get("log_error"):
                 data["log_error"] = p["log_error"]          # an earlier write failed
-            text = json.dumps(data, indent=2, allow_nan=False)
+            text = _dumps_with_compact_traces(data)
             pending = p["folder"] / (run_status.CSV_NAME + ".tmp")
             pending.write_text(run_status.csv_text(p["photos"]), encoding="utf-8")
             pending.replace(p["folder"] / run_status.CSV_NAME)
@@ -2343,6 +2432,7 @@ class MainWindow(QMainWindow):
                 self._force_samples.append(acquisition.Sample(g, t))
             except (KeyError, TypeError, ValueError):
                 pass
+            self._keep_force_samples(msg)
             return
         if kind == "activity":
             self.activity.set_printer_activity(msg.get("label", ""), msg.get("command", ""))

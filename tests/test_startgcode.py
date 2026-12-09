@@ -57,7 +57,7 @@ def test_ini_is_written_only_when_something_changes(start, tmp_path):
 def test_probe_point_out_of_reach_is_refused(tmp_path, monkeypatch):
     text = machine_settings.DEFAULT_PATH.read_text(encoding="utf-8")
     bad = tmp_path / "s.toml"
-    bad.write_text(text.replace("[100, 111]]", "[100, 230]]"), encoding="utf-8")
+    bad.write_text(text.replace("[100, 96]]", "[100, 230]]"), encoding="utf-8")
     with pytest.raises(machine_settings.SettingsError, match="bed probe point"):
         machine_settings.load(bad)
 
@@ -111,7 +111,7 @@ def test_default_settings_move_the_purge(start):
     ("purge_y = 184.0", "purge_y = 181.0"),        # too close behind the usable area
     ("purge_y = 184.0", "purge_y = 216.0"),        # off the back of the bed
     ("purge_y = 184.0", "purge_y = 100.0"),        # through the parts
-    ("purge_y = 184.0", "purge_y = 41.0"),         # too close in front of the usable area
+    ("purge_y = 184.0", "purge_y = 11.0"),         # too close in front of the usable area
     ("purge_y = 184.0", "purge_y = -25.0"),        # outside the nozzle's reach (Y -19)
     ("purge_start_x = 199.0", "purge_start_x = 230.0"),
     ("purge_start_x = 199.0", "purge_start_x = 40.0"),   # line would start left of X -2

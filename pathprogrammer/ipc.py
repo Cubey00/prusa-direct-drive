@@ -15,7 +15,13 @@ Message contract (dicts, all with "v": 1):
     {"v": 1, "type": "force", "g": float, ["t": float, "n": int]}  tared load cell force, 10x/s (graph,
                                                                   photo labels); t = time.monotonic() when
                                                                   its newest sample arrived in the calibrator,
-                                                                  n = samples averaged
+                                                                  n = samples averaged;
+                                                                  ["samples": [[t, g, raw], ...]] every
+                                                                  load cell sample since the previous
+                                                                  message (t perf_counter at arrival, g
+                                                                  tared grams pressing = positive, raw =
+                                                                  the untared firmware value), "scale"
+                                                                  (g per tared unit), "tare" (raw zero)
     {"v": 1, "type": "activity", "label": str, "command": str}  what the serial link is doing now
                                                                   ("" = idle); sent at every start / end
     {"v": 1, "type": "bye"}                                     calibrator closing
@@ -372,12 +378,18 @@ class CalibratorClient:
                            "message": str(message), "z": None if z is None else float(z),
                            "force_g": None if force_g is None else float(force_g)})
 
-    def send_force(self, g, t=None, n=None):
+    def send_force(self, g, t=None, n=None, samples=None, scale=None, tare=None):
         msg = {"v": VERSION, "type": "force", "g": float(g)}
         if t is not None:
             msg["t"] = float(t)
         if n is not None:
             msg["n"] = int(n)
+        if samples is not None:
+            msg["samples"] = [[float(a), float(b), float(c)] for a, b, c in samples]
+        if scale is not None:
+            msg["scale"] = float(scale)
+        if tare is not None:
+            msg["tare"] = float(tare)
         return self._send(msg)
 
     def send_activity(self, label, command=""):

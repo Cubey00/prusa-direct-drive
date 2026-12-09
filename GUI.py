@@ -20,6 +20,7 @@ from gantry_controls import (MotionController, force_guard, home, motionstop, _s
 import dock
 import machine_settings
 from machine_settings import SETTINGS
+import strain_gauge
 from strain_gauge import StrainGauge
 
 script_folder = Path(__file__).resolve().parent
@@ -915,7 +916,21 @@ class App:
         self._last_force_sent = now
         g = self.gauge.force_g(GUARD_WINDOW)
         if g is not None:       # t: when its newest sample arrived, in the acquisition clock (perf_counter)
-            self.link.send_force(-g, t=getattr(self.gauge, "last_sample_pc", None), n=GUARD_WINDOW)
+            self.link.send_force(-g, t=getattr(self.gauge, "last_sample_pc", None), n=GUARD_WINDOW,
+                                 samples=self._new_force_samples(), scale=strain_gauge.SCALE,
+                                 tare=self.gauge.offset)
+
+    def _new_force_samples(self):
+        """Every load cell sample since the previous force message, [t, g, raw]: the Measure
+        procedure keeps them as each part's force trace (procedure.json points[].force_trace)."""
+        since = getattr(self.gauge, "since", None)
+        if since is None:
+            return None
+        new = since(getattr(self, "_force_sample_no", 0))
+        if new:
+            self._force_sample_no = new[-1][0]
+        off = self.gauge.offset
+        return [(t, -strain_gauge.SCALE * (v - off), v) for _n, t, v in new]
 
     # --- Load cell calibration ---
 

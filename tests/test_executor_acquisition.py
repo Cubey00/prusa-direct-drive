@@ -1,4 +1,4 @@
-"""S07 in the point executor: images.json carries each image's acquisition record and label_valid, and
+"""S07 in the point executor: images.json carries each image's acquisition record (facts, no verdict), and
 the capture hands the camera's timing to the touch."""
 import json
 
@@ -24,7 +24,7 @@ class CameraInfoSim(SimHardware):
                 f1 = f0 - (30.0 if k == point.n_images() else 1.0)
                 rec = acquisition.record(
                     source="point_executor", requested=10.0 * k, completed=10.0 * k + 0.2,
-                    completed_event="frame_received", limits=acquisition.Limits(),
+                    completed_event="frame_received",
                     force_before=acquisition.Sample(f0, 10.0 * k - 0.1),
                     force_after=acquisition.Sample(f1, 10.0 * k + 0.3), force_basis="sim",
                     start_after_request=info["start_after_request"],
@@ -35,16 +35,16 @@ class CameraInfoSim(SimHardware):
         return res
 
 
-def test_images_json_carries_the_acquisition_record_and_validity(tmp_path):
+def test_images_json_carries_the_acquisition_record_without_a_verdict(tmp_path):
     p = prog(2)
     p.points[1].image_step = 25.0            # 100 g force point -> 4 images
     s = run_program(p, T, CameraInfoSim(time_scale=0), run_dir=tmp_path / "r")
     assert s.outcome == "completed"
     data = json.loads((tmp_path / "r" / "images.json").read_text())
-    assert data["acquisition_schema"] == acquisition.SCHEMA_VERSION and "label_valid" in data["force_g"]
+    assert data["acquisition_schema"] == acquisition.SCHEMA_VERSION and "does not judge" in data["force_g"]
     idx = data["images"]
-    assert [i["label_valid"] for i in idx] == [True, True, True, False]
-    assert "force changed 30.00 g" in idx[-1]["acquisition"]["invalid_reason"]
+    assert all("label_valid" not in i and "valid" not in i["acquisition"] for i in idx)
+    assert idx[-1]["acquisition"]["force"]["change_g"] == -30.0          # the relaxation is recorded
     assert idx[0]["acquisition"]["exposure"]["camera"] == {"device_frame_id": 7}
     assert idx[0]["acquisition"]["exposure"]["exposure_us"] == 15000.0
     assert idx[0]["force_g"] == 24.5                         # the old key is kept as it was

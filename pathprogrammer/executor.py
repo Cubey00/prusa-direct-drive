@@ -75,8 +75,8 @@ class ImageIndex(_JsonFile):
             "coordinates": "x, y = gantry position in print (face) coordinates, mm: origin back-left "
                            "corner of the touched face, x right, y toward the front. machine = printer X, Y.",
             "naming": "images/point_<point>_<increment>.tiff; increment k = k-th image target of the point",
-            "force_g": "mean of force_before_g and force_after_g (|force|, g), whether or not it is a valid "
-                       "label: use label_valid / acquisition (pathprogrammer/acquisition.py)",
+            "force_g": "mean of force_before_g and force_after_g (|force|, g); the facts behind it are in "
+                       "acquisition (pathprogrammer/acquisition.py). The software does not judge labels.",
             "acquisition_schema": acquisition.SCHEMA_VERSION,
             "images": []})
 
@@ -195,8 +195,7 @@ def run_program(program, transform, hw, on_event=lambda *a: None, should_abort=l
                         "x": round(fx, 3), "y": round(fy, 3),
                         "machine": [round(pos[0], 3), round(pos[1], 3)],
                         "z_machine": im["z"], "time": im["t"],
-                        **({"acquisition": im["acquisition"], "label_valid": im["acquisition"]["valid"]}
-                           if "acquisition" in im else {})}
+                        **({"acquisition": im["acquisition"]} if "acquisition" in im else {})}
                        for im in res.images if im["increment"] in files]
             for r in records:       # a failed save is an invalid entry, never a valid record
                 problem = _image_problem(run_dir / r["file"], save_errors.get(Path(r["file"]).name))

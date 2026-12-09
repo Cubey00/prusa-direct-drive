@@ -276,9 +276,9 @@ def _window_stats(gauge, n0):
 
 
 def _image_stop(gauge, res, k, target, z, max_force_g, cancel, trace, capture, *, moved_at=None,
-                z_commanded=None, limits=None):
+                z_commanded=None):
     """Bed stands still (M410 done): settle, expose, settle again. force_g = mean of before/after (as
-    before S07); the acquisition record says whether that label is valid (acquisition.py).
+    before S07); the acquisition record holds the facts behind it (acquisition.py), no verdict.
     capture(k, target) blocks until the frame is back; it may return a dict with what the camera said
     (start_after_request, exposure_us, camera: device timestamp...)."""
     trace.phase = "image"
@@ -295,7 +295,6 @@ def _image_stop(gauge, res, k, target, z, max_force_g, cancel, trace, capture, *
     camera = {"exposure_us": info.get("exposure_us"), **(info.get("camera") or {})} if info else None
     rec = acquisition.record(
         source="point_executor", requested=requested, completed=completed, completed_event="frame_received",
-        limits=limits or acquisition.Limits.from_forces(SETTINGS.forces),
         force_before=acquisition.Sample(before, t_before),
         force_after=acquisition.Sample(after, t_after), force_basis=FORCE_BASIS,
         force_window=window, move_ended=moved_at, move_ended_basis="M410 / M400 done and M114 answered",
@@ -308,7 +307,7 @@ def _image_stop(gauge, res, k, target, z, max_force_g, cancel, trace, capture, *
 
 
 def _press_images(gauge, res, mode, value, step, speed, limit_z, max_force_g, cancel, trace, capture,
-                  on_status, limits=None):
+                  on_status):
     """Press as a series of continuous moves, each stopped with M410 at the next image target
     (not chunked into small steps: one G1 per image). Returns the final Z."""
     n = int(value / step + 1e-9)
@@ -330,7 +329,7 @@ def _press_images(gauge, res, mode, value, step, speed, limit_z, max_force_g, ca
             raise _Abort
         z = _stopped_z(gauge, trace) if r == "hit" else _z()
         _image_stop(gauge, res, k, target, z, max_force_g, cancel, trace, capture, moved_at=time.monotonic(),
-                    z_commanded=None if mode == "force" else to_z, limits=limits)
+                    z_commanded=None if mode == "force" else to_z)
     # the remainder up to `value` (value not a multiple of step)
     if mode == "force":
         if abs(_force(gauge)) < value:
@@ -544,13 +543,13 @@ def press_step(gauge, step_mm=0.1, stop_g=300.0, max_force_g=450.0, speed=CREEP_
 
 def touch(gauge, mode, value, touch_speed, approach_speed=2.0, contact_g=5.0, max_force_g=450.0,
           max_travel=15.0, hold=0.1, expect_z=None, search_speed=SEARCH_SPEED, cancel=None,
-          on_status=print, image_step=0.0, capture=None, label_limits=None):
+          on_status=print, image_step=0.0, capture=None):
     """mode: "force" (value in g) or "depth" (value in mm past contact). Speeds in mm/s.
     expect_z: expected contact height (e.g. the previous point's), searched slowly; None = unknown.
     cancel: optional threading.Event that aborts the touch (M410, then the return).
     image_step (g or mm like value) with capture(k, target): the press stops every image_step for an
-    exposure, the bed standing still (res.images lists them, each with its acquisition record; label_limits:
-    acquisition.Limits, default [forces] label_*). 0 or no capture = a plain press.
+    exposure, the bed standing still (res.images lists them, each with its acquisition record).
+    0 or no capture = a plain press.
     Starts from the current Z and returns there, also when cancelled; not during a motionstop."""
     mode = getattr(mode, "value", mode)
     search_speed = min(search_speed, touch_speed)
@@ -575,7 +574,7 @@ def touch(gauge, mode, value, touch_speed, approach_speed=2.0, contact_g=5.0, ma
 
             if image_step > 0 and capture is not None:
                 res.end_z = _press_images(gauge, res, mode, value, image_step, touch_speed, limit_z,
-                                          max_force_g, cancel, trace, capture, on_status, label_limits)
+                                          max_force_g, cancel, trace, capture, on_status)
             elif mode == "force":
                 res.end_z = _press_force(gauge, res, value, touch_speed, limit_z, max_force_g,
                                          cancel, trace)

@@ -1,6 +1,6 @@
 """S06/S07 in the whole measuring procedure: the photo settle time is a setting (remembered, recorded)
-and every photo in procedure.json carries an acquisition record whose force label is valid only when
-the calibrator's force stream gives a fresh, steady force before and after the capture."""
+and every photo in procedure.json carries an acquisition record with the force before and after the
+capture, its timing and Z: facts only, no verdict (the research group judges the labels)."""
 import json
 import time
 
@@ -42,12 +42,11 @@ def first_photo(w, qtbot, **kw):
     return data, data["photos"][0]
 
 
-def test_steady_force_before_and_after_gives_a_valid_label(run, qtbot):
+def test_steady_force_before_and_after_is_recorded(run, qtbot):
     data, photo = first_photo(run, qtbot, force_after=8.5)
     rec = photo["acquisition"]
-    assert rec["valid"] is True and photo["label_valid"] is True and rec["invalid_reason"] is None
+    assert "valid" not in rec and "label_valid" not in photo and "label_force_g" not in rec
     assert rec["force"]["before"]["g"] == pytest.approx(8.3) and rec["force"]["after"]["g"] == pytest.approx(8.5)
-    assert rec["label_force_g"] == pytest.approx(8.4)
     assert photo["force_g"] == pytest.approx(8.3)          # kept: the live force at the request
     assert rec["completed"]["event"] == "frame_received" and rec["exposure"]["start_after_request"] is True
     assert rec["exposure"]["camera"] == {"device_timestamp": 42} and rec["exposure"]["bounds_verified"] is False
@@ -57,16 +56,16 @@ def test_steady_force_before_and_after_gives_a_valid_label(run, qtbot):
     assert data["photo_settle_ms"] == 0 and data["acquisition_schema"] == rec["schema_version"]
 
 
-def test_force_that_relaxes_during_the_capture_is_an_invalid_label(run, qtbot):
-    _, photo = first_photo(run, qtbot, force_after=-20.0)   # 8.3 g -> -20 g: far beyond the tolerance
+def test_force_that_relaxes_during_the_capture_is_recorded_not_judged(run, qtbot):
+    _, photo = first_photo(run, qtbot, force_after=-20.0)   # 8.3 g -> -20 g
     rec = photo["acquisition"]
-    assert rec["valid"] is False and photo["label_valid"] is False and rec["label_force_g"] is None
-    assert "force changed 28.30 g" in rec["invalid_reason"]
+    assert rec["force"]["change_g"] == pytest.approx(-28.3) and "valid" not in rec
+    assert photo["force_g"] == pytest.approx(8.3)
 
 
 def test_a_force_value_that_arrives_just_after_the_save_still_counts(run, qtbot):
-    """2026-12-08: 19 of 22 labels invalid. The force streams at 10 Hz and the photo was filed ~20 ms
-    after its frame, before the next force value was in; now the record waits for it."""
+    """2026-12-08: 19 of 22 photos had no force after the capture. The force streams at 10 Hz and the
+    photo was filed ~20 ms after its frame, before the next force value was in; now the record waits for it."""
     w = run
     start(w, steps=1)
     reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1, force=8.0)
@@ -76,20 +75,20 @@ def test_a_force_value_that_arrives_just_after_the_save_still_counts(run, qtbot)
     msg(w, "force", g=8.5, t=acquisition.now())            # the next 10 Hz value
     wait(qtbot, lambda: w._proc["photos"])
     rec = json.loads((path.parent / "procedure.json").read_text())["photos"][0]["acquisition"]
-    assert rec["valid"] is True and rec["force"]["after"]["g"] == pytest.approx(8.5)
+    assert rec["force"]["after"]["g"] == pytest.approx(8.5)
     w._procedure_finish("Test complete", "ok", retract=False)
 
 
-def test_no_force_after_the_capture_is_an_invalid_label(run, qtbot):
+def test_no_force_after_the_capture_leaves_after_null(run, qtbot):
     _, photo = first_photo(run, qtbot, force_after=None)
     rec = photo["acquisition"]
-    assert rec["valid"] is False and "no force sample after the capture" in rec["invalid_reason"]
+    assert rec["force"]["after"] is None and rec["force"]["before"] is not None
 
 
-def test_a_capture_that_took_too_long_is_an_invalid_label(run, qtbot):
+def test_a_slow_capture_is_recorded_with_its_time(run, qtbot):
     _, photo = first_photo(run, qtbot, force_after=8.4, frame_delay_s=4.0, shift_request_s=4.0)
     rec = photo["acquisition"]
-    assert rec["valid"] is False and "capture took 4.000 s" in rec["invalid_reason"]
+    assert rec["capture_s"] == pytest.approx(4.0, abs=0.05) and "valid" not in rec
 
 
 def test_without_camera_timing_the_file_save_bounds_the_capture(run, qtbot):
@@ -119,7 +118,7 @@ def test_a_step_photo_records_commanded_and_reported_z(run, qtbot):
     folder = capture_and_save(w, qtbot, 2, force_after=40.4).parent
     rec = json.loads((folder / "procedure.json").read_text())["photos"][1]["acquisition"]
     assert rec["z"]["commanded"] == pytest.approx(93.1) and rec["z"]["reported"] == pytest.approx(93.1)
-    assert rec["z"]["contact_z"] == pytest.approx(93.2) and rec["valid"] is True
+    assert rec["z"]["contact_z"] == pytest.approx(93.2)
     w._procedure_finish("Test complete", "ok", retract=False)
 
 

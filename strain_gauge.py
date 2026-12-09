@@ -31,6 +31,7 @@ class StrainGauge:
         self.pos_time = {"x": None, "y": None, "z": None}    # time.monotonic() of the last update
         self.port, self.debug = port, debug
         self.samples = deque(maxlen=history)   # absolute values, appended by the UDP thread
+        self.timed = deque(maxlen=history)     # (sample number, perf_counter at arrival, absolute value)
         self.offset = 0.0                      # tare
         self._count = 0                        # samples received in total
         self._seen = 0                         # _count at the last drain()
@@ -99,6 +100,16 @@ class StrainGauge:
         for _ in range(5):
             try:
                 return list(self.samples)[-n:]
+            except RuntimeError:        # deque mutated during iteration
+                continue
+        return []
+
+    def since(self, number):
+        """(number, perf_counter time, absolute value) of every kept sample after sample `number`
+        (0 = all kept ones); thread-safe copy like recent()."""
+        for _ in range(5):
+            try:
+                return [s for s in list(self.timed) if s[0] > number]
             except RuntimeError:        # deque mutated during iteration
                 continue
         return []
@@ -190,6 +201,7 @@ class StrainGauge:
             self._count += 1
             self.last_sample_at = time.monotonic()
             self.last_sample_pc = time.perf_counter()   # same moment, acquisition clock (photo labels)
+            self.timed.append((self._count, self.last_sample_pc, value))
         elif pm := _POS_RE.search(line):
             self.pos[pm.group(1)] = float(pm.group(2))
             self.pos_time[pm.group(1)] = time.monotonic()

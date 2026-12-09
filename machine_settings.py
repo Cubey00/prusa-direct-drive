@@ -179,10 +179,6 @@ class Forces:
     contact_hold_s: float
     contact_verify_s: float
     telemetry_max_age_s: float   # halt force-watched moves when the newest load cell sample is older
-    # photo force labels (pathprogrammer/acquisition.py): optional in the TOML, NOT MEASURED defaults
-    label_force_tolerance_g: float = 5.0   # |force after - before| of a capture at most this
-    label_max_force_gap_s: float = 0.5     # force samples at most this long before / after it
-    label_max_capture_s: float = 3.0       # request -> image back on the host at most this long
     guard_homing_trip_g: float = 2000.0    # force_guard during G28 (the firmware probes with the
                                            # load cell itself, so the normal trip level is too low)
 
@@ -398,8 +394,8 @@ def cone_values(cones, fids):
     return out
 
 
-LABEL_KEYS = ("label_force_tolerance_g", "label_max_force_gap_s", "label_max_capture_s",
-              "guard_homing_trip_g")   # optional [forces] keys
+OPTIONAL_FORCE_KEYS = ("guard_homing_trip_g",)   # optional [forces] keys (the old label_* limits are
+                                                 # ignored: the software no longer judges labels)
 
 
 def _build(cls, data, section, where, **kinds):
@@ -512,12 +508,6 @@ def _check(s, where):
         fail("[forces] needs 0 <= contact_verify_s <= 5")
     if not 0.02 <= fo.telemetry_max_age_s <= 2:
         fail("[forces] needs 0.02 <= telemetry_max_age_s <= 2 (s)")
-    if not 0 < fo.label_force_tolerance_g <= 100:
-        fail("[forces] needs 0 < label_force_tolerance_g <= 100 (g)")
-    if not 0.01 <= fo.label_max_force_gap_s <= 5:
-        fail("[forces] needs 0.01 <= label_max_force_gap_s <= 5 (s)")
-    if not 0.05 <= fo.label_max_capture_s <= 30:
-        fail("[forces] needs 0.05 <= label_max_capture_s <= 30 (s)")
     if s.camera.mm_per_px < 0:
         fail("[camera] mm_per_px cannot be negative")
     if s.camera.measured and s.camera.mm_per_px == 0:
@@ -604,7 +594,7 @@ def parse(data, where="settings"):
                       guard_trip_g=float, guard_release_g=float, jog_stop_g=float,
                       guard_drop_mm=float, contact_rise_g=float, contact_rise_s=float,
                       contact_hold_s=float, contact_verify_s=float, telemetry_max_age_s=float,
-                      **{k: float for k in LABEL_KEYS if k in data.get("forces", {})}),
+                      **{k: float for k in OPTIONAL_FORCE_KEYS if k in data.get("forces", {})}),
         calibration=_build(Calibration, data, "calibration", where, min_distance=float, scale_tol=float,
                            residual_tol=float, cone_F1="xyz_or_empty", cone_F2="xyz_or_empty",
                            cone_F3="xyz_or_empty",

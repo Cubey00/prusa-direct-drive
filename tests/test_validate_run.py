@@ -59,7 +59,7 @@ def test_a_consistent_run_passes(tmp_path, capsys):
     d = make_run(tmp_path / "run")
     report = validate_run.validate(d)
     assert report.ok and not report.warnings, report.text()
-    assert report.kind == "measure_procedure" and report.summary["samples_valid"] == 2
+    assert report.kind == "measure_procedure" and report.summary["photos_valid"] == 2
     assert validate_run.main([str(d)]) == 0
     assert "RESULT: OK" in capsys.readouterr().out
     assert validate_run.main([str(d), "--json"]) == 0
@@ -158,9 +158,9 @@ def test_a_failed_photo_must_have_a_reason_and_must_not_be_valid(tmp_path):
 
 def test_wrong_counts(tmp_path):
     d = make_run(tmp_path / "run")
-    edit(d, lambda data: data.update(photos_valid=5, samples_valid=5))
+    edit(d, lambda data: data.update(photos_valid=5, photos_invalid=1))
     e = errors(d)
-    assert "photos_valid is 5 but the records give 2" in e and "samples_valid is 5" in e
+    assert "photos_valid is 5 but the records give 2" in e and "photos_invalid is 1" in e
 
 
 def test_point_photo_count_must_match(tmp_path):
@@ -168,32 +168,54 @@ def test_point_photo_count_must_match(tmp_path):
     assert "point 1 says 3 photos, 2 photo records" in errors(d)
 
 
-def test_stale_force_label(tmp_path):
+def test_a_stale_force_is_recorded_not_judged(tmp_path):
     stale = _photo("b.tif", step=1, force=None, force_stale=True, force_note="last value 5.0 s old")
-    assert stale["valid"] is True and stale["label_valid"] is False
-    d = make_run(tmp_path / "run", photos=[_photo("a.tif"), stale], status="partial")
+    assert stale["valid"] is True and "label_valid" not in stale
+    d = make_run(tmp_path / "run", photos=[_photo("a.tif"), stale])
     report = validate_run.validate(d)
-    assert report.ok and report.summary["labels_invalid"] == 1 and report.summary["samples_valid"] == 1
-    # a label that claims to be valid without a force is an error
-    edit(d, lambda data: data["photos"][1].update(label_valid=True))
-    assert "label_valid is True but the force and acquisition say False" in errors(d)
+    assert report.ok and not report.warnings, report.text()
+    # the CSV has no force for it; a force there is an error
+    csv_path = d / "measurements.csv"
+    lines = csv_path.read_text().splitlines()
+    cells = lines[2].split(";")
+    assert cells[0] == "b.tif" and cells[4] == ""
+    cells[4] = "7.0"
+    lines[2] = ";".join(cells)
+    csv_path.write_text("\n".join(lines) + "\n")
+    assert "b.tif: has a force although procedure.json has none" in errors(d)
 
 
-def test_an_invalid_acquisition_record_makes_the_label_invalid(tmp_path):
-    """S07 + S08: a photo whose force changed too much during the exposure keeps its numeric
-    force_g, but it must not count as a valid sample."""
-    bad = {"valid": False, "invalid_reason": "force changed 8.0 g during the capture (limit 5 g)"}
-    moved = _photo("b.tif", step=1, depth=0.1, force=40.0, acquisition=bad)
-    assert moved["valid"] is True and moved["label_valid"] is False
-    assert "8.0 g" in moved["label_invalid_reason"]
-    ok = _photo("a.tif", acquisition={"valid": True, "invalid_reason": None})
-    assert ok["label_valid"] is True
-    d = make_run(tmp_path / "run", photos=[ok, moved], status="partial")
+def test_a_doubtful_acquisition_record_is_not_a_problem(tmp_path):
+    """The research group judges the labels: a force that changed during the exposure is data."""
+    moved = _photo("b.tif", step=1, depth=0.1, force=40.0, acquisition={"force": {"change_g": 8.0}})
+    d = make_run(tmp_path / "run", photos=[_photo("a.tif"), moved])
     report = validate_run.validate(d)
-    assert report.ok, report.text()
-    assert report.summary["labels_invalid"] == 1 and report.summary["samples_valid"] == 1
-    edit(d, lambda data: data["photos"][1].update(label_valid=True))   # claiming otherwise is an error
-    assert "label_valid is True" in errors(d)
+    assert report.ok and not report.warnings, report.text()
+
+
+def test_an_old_run_with_judged_labels_still_passes(tmp_path):
+    """Runs from before 2026-12-09 have label_valid columns and an empty CSV force for a judged label."""
+    d = make_run(tmp_path / "run")
+    csv_path = d / "measurements.csv"
+    lines = csv_path.read_text().splitlines()
+    lines[0] += ";label_valid;label_invalid_reason"
+    lines[1] = lines[1].replace(";10.0;", ";;") + ";0;force changed"
+    lines[2] += ";1;"
+    csv_path.write_text("\n".join(lines) + "\n")
+    assert validate_run.validate(d).ok, errors(d)
+
+
+def test_force_trace_shape(tmp_path):
+    trace = {"columns": ["t_mono_s", "force_g", "raw"], "n": 2, "samples": [[1.0, 0.5, 100.0], [1.01, 0.7, 101.0]]}
+    points = [{"point": 1, "object": "square_5mm", "result": "all 1 steps done", "steps_done": 1, "photos": 2,
+               "force_trace": trace}]
+    d = make_run(tmp_path / "run", points=points)
+    assert validate_run.validate(d).ok, errors(d)
+    edit(d, lambda data: data["points"][0]["force_trace"]["samples"].append([0.5, 1.0, 1.0]))
+    e = errors(d)
+    assert "sample times go backwards" in e and "n is 2 but there are 3 samples" in e
+    edit(d, lambda data: data["points"][0]["force_trace"].update(samples=[[1.0, 0.5, 100.0], [2.0, 1.0]]))
+    assert "is not 3 finite numbers" in errors(d)
 
 
 def test_null_force_without_a_reason(tmp_path):
@@ -240,10 +262,10 @@ def test_old_folder_without_status_only_warns(tmp_path):
     d = make_run(tmp_path / "run", manifest=False)
 
     def legacy(data):
-        for k in ("status", "photos_valid", "photos_invalid", "labels_invalid", "samples_valid", "failed_photos"):
+        for k in ("status", "photos_valid", "photos_invalid", "failed_photos"):
             data.pop(k)
         for p in data["photos"]:
-            for k in ("valid", "invalid_reason", "label_valid", "label_invalid_reason"):
+            for k in ("valid", "invalid_reason"):
                 p.pop(k)
     edit(d, legacy)
     report = validate_run.validate(d)

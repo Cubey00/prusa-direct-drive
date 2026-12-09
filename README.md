@@ -147,9 +147,9 @@ Measure, Calibrate and in the Printer box are gone; their messages all land here
    `plates/<folder name>/`, one file to `plates/<file name>/`, several files to
    `plates/<their folder>_selection/` (a new selection from that folder replaces the previous one).
 3. The program checks every part and lays them out on plates:
-   - a fixed raster of **8 × 6 = 48 cells** of 20 mm per plate, filled row by row from the front left
-     (the usable area is bed X 0–200, Y 43–179: the first 4 cm at the door stay free, because
-     printing there the head knocks the sensor out of its holder; the back is limited by how far
+   - a fixed raster of **8 × 8 = 64 cells** of 20 mm per plate, filled row by row from the front left
+     (the usable area is bed X 0–200, Y 13–179: the first centimetre at the door stays free,
+     because printing at the very front the head knocks the sensor out of its holder; the back is limited by how far
      back the sensor reaches, the right by the X spacer block);
    - three **cones F1 (front left), F2 (front right), F3 (back left)** on every plate, used to find
      the plate again;
@@ -527,9 +527,11 @@ existing folder. The folder name is the run id (`run.id` in `run_manifest.json`)
   in `_raw.fits` when raw capture is selected; `F-unknown` when the force was not current, see 5.5);
 - `measurements.csv`: one row per photo on disk, made from the same records as `procedure.json`
   (rewritten with it, so the two always agree): `file`, `time`, `object`, `indentation_mm`,
-  `force_g` (empty when the force is not known), then `point`, `step`, `valid`, `invalid_reason`,
-  `label_valid`, `label_invalid_reason` (1 = yes, 0 = no). Use a row for training only when both
-  `valid` and `label_valid` are 1;
+  `force_g` (empty when the force is not known), then `point`, `step`, `valid`, `invalid_reason`
+  (1 = the image file is on disk), `slide`. The software does **not** judge whether a force label
+  is good enough: that is left to the research group that processes the data, with the facts in
+  `procedure.json` (each photo's `acquisition` record and each part's whole `force_trace`). Runs
+  from before 2026-12-09 also have `label_valid` / `label_invalid_reason` columns;
 - `run_manifest.json`: a snapshot of everything needed to interpret the run later, written once
   **before the head moves** (if it can't be written, the procedure does not start). Top level:
   `schema_version` (now 1), `kind`, `run` (id = folder name, `folder_reserved: true` = the run
@@ -555,8 +557,15 @@ existing folder. The folder name is the run id (`run.id` in `run_manifest.json`)
   latest streamed force when the photo was asked for (`null` with `force_stale` and `force_note`
   when that stream had stopped, or when nothing was streamed and the touch force is older than 1 s
   or was not reported); `force_settled_g` is the force the last touch / step reported (`null` when
-  it reported none, never 0) and the point's `contact_force_g` likewise; whether it may be used as a label says `label_valid` and the
-  photo's `acquisition` record (see **Force labels** below);
+  it reported none, never 0) and the point's `contact_force_g` likewise; the photo's
+  `acquisition` record holds the force just before and after it (see **Force labels** below);
+  every measured part has its **whole load cell trace** in `points[].force_trace`: every sample
+  from 1 s before the approach to that part started until 1 s after its last touch or slide ended
+  (`columns` `t_mono_s` / `force_g` / `raw`: the time in the same clock as the photos'
+  `acquisition` records, the tared force in grams with pressing positive, and the untared value
+  from the printer; `scale_g_per_unit`, `tare_raw` = the tare in force and every change, the
+  calibrator tares again before each first touch; `n`, `from_mono_s` / `to_mono_s`). With this the
+  force during and around every photo can be judged afterwards;
   `camera_orientation` says how the photos lie on the bed, from the last automatic calibration:
   `rotation_deg` (counter-clockwise on screen; 0 = bed +X to the right and +Y up, seen from
   above), `mirrored`, the directions of bed +X and +Y in the image, mm per pixel (overall and per
@@ -565,13 +574,10 @@ existing folder. The folder name is the run id (`run.id` in `run_manifest.json`)
   `run_manifest.json` and its `schema_version`.
   **Is the data complete?** `status` says how the run ended: `running` (still going, or the app
   stopped without finishing: an interrupted run), `complete` (every part measured, every photo
-  saved with a valid force), `partial` (ended normally but a part was skipped or a photo has no
-  valid force), `aborted` (STOP) or `failed` (an error: printer, a photo that was not saved, or
-  `procedure.json` that could not be written). Next to it: `photos_valid`, `photos_invalid`,
-  `labels_invalid` and `samples_valid` (photos with a saved image AND a valid force). Every photo
-  in `photos` has `valid` (the file is on disk and not empty) and `label_valid` (its `force_g` is
-  a fresh, real number; a stale force is `null` with `force_stale`, and `label_invalid_reason`
-  says why). A photo that was asked for but not saved (camera error, full disk, time-out) is never
+  saved), `partial` (ended normally but a part was skipped), `aborted` (STOP) or `failed` (an
+  error: printer, a photo that was not saved, or `procedure.json` that could not be written).
+  Next to it: `photos_valid` and `photos_invalid`. Every photo in `photos` has `valid` (the file
+  is on disk and not empty; a stale force is `null` with `force_stale` and `force_note`). A photo that was asked for but not saved (camera error, full disk, time-out) is never
   in `photos`: it is in `failed_photos` with `valid: false` and its `invalid_reason`, and the run
   ends as `failed`. `procedure.json` is written once **before the head moves** (if it can't be,
   the procedure does not start) and after every photo; if a later write fails the run stops
@@ -591,15 +597,16 @@ needed), that `run_manifest.json`'s plate hashes still match the copied plate ma
 plate model if it is on this computer), that numbers are finite and forces have a unit or a
 reason, that counts and `measurements.csv` agree with `procedure.json`, and it reports the final
 status (an unfinished `running` run is an error; `partial` / `aborted` / `failed` and correctly
-marked invalid photos are warnings). The run id must be the folder name: for runs that created
+marked unsaved photos are warnings) and that each part's `force_trace` is well formed (finite rows,
+times in order). It does not judge force labels. The run id must be the folder name: for runs that created
 their own folder (`run.folder_reserved` in `run_manifest.json`, `run_id` in `run_log.json` /
 `images.json`) a different name is an error (the folder was renamed: rename it back); for older
 folders only a warning. Exit code 0 = no errors, 1 = errors, 2 = not a run folder.
 
 **Force labels (`acquisition`)**: every procedure photo (and every image of a touch program, in
-`images.json`) has an `acquisition` record (`pathprogrammer/acquisition.py`, `schema_version` 1):
+`images.json`) has an `acquisition` record (`pathprogrammer/acquisition.py`, `schema_version` 2):
 
-- `requested` / `completed`: host times (`mono_s` = `time.monotonic()`, `wall` = local time) when
+- `requested` / `completed`: host times (`mono_s` = `time.perf_counter()`, `wall` = local time) when
   the photo was asked for and when the frame was back on the computer (`event`
   `frame_received`; `file_saved` when the camera did not say). These are **bounds**, not the
   measured exposure: the exposure ended before `completed`, and started after `requested` only
@@ -616,12 +623,11 @@ folders only a warning. Exit code 0 = no errors, 1 = errors, 2 = not a run folde
   delay is not included;
 - `z`: `commanded` (the Z a press step was sent to; null for a contact search or a force stop),
   `reported` (the printer's M114 after the stop) and `contact_z`, each with its source;
-- `valid` / `invalid_reason` / `label_force_g`: the label is valid only if there was a force sample
-  at most `[forces] label_max_force_gap_s` (0.5 s) before and after the capture, the capture took at
-  most `label_max_capture_s` (3 s) and the force changed at most `label_force_tolerance_g` (5 g).
-  Otherwise the photo is kept but `valid` is false with every reason; `label_force_g` (mean of
-  before and after) is only filled in for a valid label. These limits are first, strict guesses
-  (not measured yet).
+- `notes`: facts worth knowing (e.g. the live force was stale at the request).
+
+No verdict: since 2026-12-09 the record has no `valid` / `invalid_reason` / `label_force_g` any more
+(schema 1 had them, from the `[forces] label_*` limits, which are now ignored). Whoever processes
+the data decides which photos to use, from these facts and the part's `force_trace`.
 
 **How the touch is detected**: the load cell drifts, so contact is a quick **rise** of the force
 (10 g above its level of 1–2 s earlier) that **lasts 0.2 s**; after stopping, the force is checked
@@ -739,7 +745,7 @@ and its `invalid_reason` (the others get `valid: true`), the point lists it unde
 
 Each image in `images.json` has `force_before_g` / `force_after_g` (read with the bed standing still
 before and after the exposure), `force_g` (their mean, as before) and, from this version on,
-`label_valid` and the `acquisition` record described in 5.4 (Force labels).
+the `acquisition` record described in 5.4 (Force labels); older runs also have `label_valid`.
 
 ---
 
@@ -805,7 +811,7 @@ starts; a wrong value gives a clear error with section and key. Change values he
 | `[raster]`, `[fiducials]` | Cell pitch and margins; cone size and positions (the tip is rounded, radius 1.5 mm in `slicing/config.py`, because a sharp tip prints badly). |
 | `[dock]` | Sensor holder: pickup position, line-up row, approach speeds, keep-out X range in front of the holder, park X (the head only moves along the door to it). |
 | `[sensor]` | Nozzle → sensor offset (measured by the calibration), hover clearance, size. |
-| `[forces]` | Contact detection, force limits (a touch aborts above 1100 g), force guard (trip 1200 g, 2000 g while the printer homes or picks up the sensor (`guard_homing_trip_g`), drop ≤ 30 mm), `telemetry_max_age_s` (moves stop when the newest load cell sample is older; 0.25 s, not yet measured), `label_force_tolerance_g` / `label_max_force_gap_s` / `label_max_capture_s` (when a photo's force label counts as valid, see 5.4; 5 g, 0.5 s, 3 s, not yet measured). |
+| `[forces]` | Contact detection, force limits (a touch aborts above 1100 g), force guard (trip 1200 g, 2000 g while the printer homes or picks up the sensor (`guard_homing_trip_g`), drop ≤ 30 mm), `telemetry_max_age_s` (moves stop when the newest load cell sample is older; 0.25 s, not yet measured). |
 | `[calibration]` | Tolerances and the saved cone positions (`cone_F1..F3`) with where each cone lay on its plate (`cone_bed_F1..F3`): a plate with another layout shifts the saved positions by the same amount. |
 | `[camera]`, `[focusfield]` | Camera scale and orientation (written by the automatic calibration) and Focus-Field defaults. |
 | `[lighting]` | How **Balance LED ring** fills the camera (set with **Balance settings...**, see 5.5): `target_level` 0.85, `band` [0.75, 0.92], `high_percentile` 99.5, `clip_pct` 0.5 %, `exposure_min_ms` / `exposure_max_ms` 0.05 / 2000. Optional section, first choices, not measured. |
@@ -907,7 +913,7 @@ the press, so the real force stays near each target even when the current scale 
 | *Could not save where the sensor is …* | `dock_state.json` (or its folder) is read-only or the disk is full. Fix that; until then homing stays refused. |
 | *Photo not saved: …* / *… photo(s) NOT saved* / status `failed` | The camera could not write a photo (full disk, folder removed, camera error). The run stops; the photos saved before are valid, the missing one is in `failed_photos` (or `valid: false` in `images.json`). Free space and start a new run. |
 | *procedure.json could NOT be written* / *Cannot update procedure.json* | The run folder became read-only or the disk is full. The run stopped and the folder may still say `running`: run `python -m pathprogrammer.validate_run <folder>` to see what is there before using the data. |
-| Is this run folder usable? | `python -m pathprogrammer.validate_run <folder>` (see 5.4): errors mean missing/broken files or disagreeing records; use only photos with `valid` and `label_valid`. |
+| Is this run folder usable? | `python -m pathprogrammer.validate_run <folder>` (see 5.4): errors mean missing/broken files or disagreeing records; use only photos with `valid`; judge the forces from `acquisition` and `force_trace`. |
 | Anything hangs and you want to know why | Open `%TEMP%\prusa-direct-drive-serial.log`: every command to and reply from the printer, with time and what the program was doing. |
 | The printer restarts by itself (X/Y/Z suddenly unhomed, Z reads 0) | Open the same serial log (on macOS `$TMPDIR/prusa-direct-drive-serial.log`) and look for lines with `*`: `USB printer DISCONNECTED` / `CONNECTED` (checked every second while the app is open) and `PrusaLink NOT reachable` / `answers again`. USB and PrusaLink gone at the same time = the printer restarted or lost power; only USB = the USB cable or the laptop; only PrusaLink = the network cable. Note the time and whether anyone was at the printer. On macOS a restart can start at the moment the USB port is opened (the open takes 4–6 s instead of milliseconds); the Focus-Field tab therefore keeps the port open between steps. |
 

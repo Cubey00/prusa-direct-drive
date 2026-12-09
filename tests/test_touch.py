@@ -531,11 +531,10 @@ def image_run(rig, gauge, capture_s, relax_rate=None):
     return im, im["acquisition"], seen
 
 
-def test_steady_force_and_quick_capture_give_a_valid_label(rig):
+def test_steady_force_and_quick_capture_are_recorded_without_a_verdict(rig):
     axis, gauge = rig
     im, rec, seen = image_run(rig, gauge, capture_s=0.3)
-    assert rec["valid"] is True and rec["invalid_reason"] is None
-    assert rec["label_force_g"] == pytest.approx(im["force_g"], abs=0.01)
+    assert "valid" not in rec and "label_force_g" not in rec
     assert rec["force"]["before"]["g"] == pytest.approx(im["force_before_g"], abs=0.01)
     assert rec["force"]["after"]["g"] == pytest.approx(im["force_after_g"], abs=0.01)
     assert rec["capture_s"] == pytest.approx(0.3)
@@ -550,21 +549,21 @@ def test_steady_force_and_quick_capture_give_a_valid_label(rig):
     assert rec["exposure"]["camera"] == {"device_timestamp": 123} and rec["exposure"]["bounds_verified"] is False
 
 
-def test_force_that_relaxes_during_a_delayed_capture_is_an_invalid_label(rig):
+def test_force_that_relaxes_during_a_delayed_capture_is_recorded(rig):
     axis, _ = rig
     gauge = RelaxingGauge(axis, rate=20.0)
     im, rec, seen = image_run(rig, gauge, capture_s=1.0, relax_rate=20.0)
     # the samples are the forces at their own times: before (no relaxation yet) > after
     assert rec["force"]["before"]["g"] == pytest.approx(seen[0][1], abs=0.5)
     assert rec["force"]["change_g"] < -15.0
-    assert rec["valid"] is False and "force changed" in rec["invalid_reason"] and rec["label_force_g"] is None
+    assert "valid" not in rec                     # the research group judges it
     assert im["force_g"] == pytest.approx((im["force_before_g"] + im["force_after_g"]) / 2, abs=0.01)  # kept
 
 
-def test_capture_that_takes_too_long_is_an_invalid_label(rig):
+def test_a_slow_capture_is_recorded_with_its_time(rig):
     axis, gauge = rig
     im, rec, _ = image_run(rig, gauge, capture_s=4.0)
-    assert rec["valid"] is False and "capture took 4.000 s" in rec["invalid_reason"]
+    assert rec["capture_s"] == pytest.approx(4.0) and "valid" not in rec
 
 
 def test_force_mode_images_say_stop_at_target_and_have_no_commanded_z(rig):

@@ -38,7 +38,7 @@ def test_fresh_live_force_is_the_label(run, qtbot):
     msg(w, "force", g=8.3)
     folder, data, photo, row = _first_photo_record(w, qtbot, steady=True)
     assert photo["force_g"] == pytest.approx(8.3) and "force_stale" not in photo
-    assert photo["force_settled_g"] == pytest.approx(8.0) and photo["label_valid"] is True
+    assert photo["force_settled_g"] == pytest.approx(8.0) and "label_valid" not in photo
     assert "_F8.3g_" in photo["file"] and row[4] == "8.3"
     assert validate_run.validate(folder).ok
 
@@ -66,7 +66,6 @@ def test_no_live_force_and_an_old_contact_force_is_null(run, qtbot):
     assert "touch force is 120.0 s old" in photo["force_note"]
     assert photo["force_settled_g"] == pytest.approx(8.0)          # still the touch's own record
     assert "_F-unknown_" in photo["file"] and row[4] == ""
-    assert photo["label_valid"] is False and "120.0 s old" in photo["label_invalid_reason"]
     assert "NaN" not in (folder / "procedure.json").read_text()
     report = validate_run.validate(folder)
     assert report.ok, report.text()
@@ -79,8 +78,9 @@ def test_no_live_force_and_a_fresh_contact_force_is_used(run, qtbot):
     folder, data, photo, row = _first_photo_record(w, qtbot)
     assert photo["force_g"] == pytest.approx(8.0) and "force_stale" not in photo
     assert "_F8.0g_" in photo["file"]
-    # no force sample around the capture: the S07 acquisition record still refuses the label
-    assert photo["label_valid"] is False and row[4] == ""
+    # no force sample around the capture: recorded as it is, the value is not withheld (2026-12-09)
+    assert "label_valid" not in photo and row[4] == "8.0"
+    assert photo["acquisition"]["force"]["after"] is None
     report = validate_run.validate(folder)
     assert report.ok, report.text()
 
