@@ -58,6 +58,23 @@ def _no_focusfield_pre_move_pause(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _message_boxes_fail_instead_of_blocking(monkeypatch):
+    """A QMessageBox a test did not expect fails that test with its text instead of waiting
+    forever for a click nobody can give (offscreen): 2026-12-09 a sensor profile warning hung the
+    UI tests locally and a CI job sat 10 minutes until its time limit. Tests that expect a box
+    patch it again themselves."""
+    from PySide6.QtWidgets import QMessageBox
+
+    def unexpected(kind):
+        def box(parent, title, text, *args, **kwargs):
+            raise AssertionError(f"Unexpected QMessageBox.{kind}({title!r}): {text}")
+        return box
+
+    for kind in ("warning", "critical", "information", "question"):
+        monkeypatch.setattr(QMessageBox, kind, unexpected(kind))
+
+
+@pytest.fixture(autouse=True)
 def _no_standard_lens(monkeypatch):
     """The Focus-Field panel loads [focusfield] lens_calibration_record in real mode; tests must
     not depend on which lens this laptop's settings name. Tests of it set it again."""
