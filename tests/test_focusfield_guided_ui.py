@@ -340,3 +340,19 @@ def test_target_and_checkerboard_previews_never_move_the_printer(
     assert panel.measure_xy_btn.isVisibleTo(panel)
     assert not panel.calibrate_btn.isVisibleTo(panel)
     assert not panel.start_btn.isVisibleTo(panel)
+
+
+def test_guided_lens_calibration_on_quick_check_is_refused(window, monkeypatch):
+    from focusfield.flat_calibration import LENS_NEEDS_RAW
+
+    def forbidden(*args, **kwargs):
+        pytest.fail("A Quick check lens calibration started")
+
+    monkeypatch.setattr(focusfield_panel, "FlatCalibrationController", forbidden)
+    monkeypatch.setattr(focusfield_panel, "CameraAdapter", forbidden)
+    panel = window.guided_focusfield
+    assert not panel.simulate.isChecked()
+    panel.preset.setCurrentText("Quick check")
+    panel.start_flat_calibration()
+    assert panel.notice.text() == LENS_NEEDS_RAW
+    assert panel.thread is None

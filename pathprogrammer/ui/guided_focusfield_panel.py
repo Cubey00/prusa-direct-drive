@@ -12,6 +12,7 @@ from focusfield.calibration import validate_reference
 from focusfield.config import simulation_fixture
 from focusfield.controller import OperatorChecks, RunResult
 from machine_settings import load as load_settings
+from focusfield.flat_calibration import LENS_NEEDS_RAW
 from ..guided_focusfield import DryRun, motion_identity, reference_identity, scan_z_bounds
 from .focusfield_panel import FocusFieldPanel
 from .optical_setup_dialogs import scout_recipe_dialog
@@ -575,6 +576,9 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
             super().start_xy_calibration()
 
     def start_flat_calibration(self):
+        if not self.simulate.isChecked() and self.capture_format(self.fixture_profile) == "RGB8":
+            self.notice.setText(LENS_NEEDS_RAW)
+            return
         if self._prepare_imaging_motion(Step.LENS, checkerboard=True):
             if not self._mapping_matches_checkerboard():
                 self.notice.setText("Measure or load an XY mapping for this checkerboard position and frame size.")

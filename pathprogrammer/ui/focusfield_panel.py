@@ -22,7 +22,7 @@ from focusfield.config import (DEFAULT_RECIPE, centered_scan_bounds, load_recipe
 from focusfield.data import storage_required
 from focusfield.calibration import XYCalibration, reference_settings, save_reference, validate_reference
 from focusfield.lens import LensCalibration, nominal_field_of_view_mm
-from focusfield.flat_calibration import FlatCalibrationController, checkerboard_corners
+from focusfield.flat_calibration import LENS_NEEDS_RAW, FlatCalibrationController, checkerboard_corners
 from focusfield.controller import OperatorChecks, RunResult, ScanController
 from focusfield.hardware import SimCamera, SimStage, ZStage
 from focusfield.optical_distance import verify_working_distance
@@ -1284,6 +1284,8 @@ class FocusFieldPanel(QWidget):
                 raise ValueError("Select the combined layout, load an XY mapping and record the checkerboard position")
             self.xy_calibration.validate(fixture)
             recipe = replace(self.current_recipe(fixture=fixture), lens_calibration=None)
+            if recipe.pixel_format == "RGB8":
+                raise ValueError(LENS_NEEDS_RAW)
             recipe.validate_fixture(fixture, settings.printer.z_max)
             checks = OperatorChecks(**{key: widget.isChecked() for key, widget in self.checks.items()})
             checks.validate()
