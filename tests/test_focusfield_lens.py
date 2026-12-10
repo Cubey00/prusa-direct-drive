@@ -99,6 +99,40 @@ def test_rectification_fallback_still_requires_all_four_tags(distorted_chart, mo
         register_capture(frame, chart, recipe)
 
 
+def test_threshold_retry_on_the_raw_image_also_runs_with_a_lens(distorted_chart, monkeypatch):
+    # 2026-12-10: a corner tag decoded only on the raw image with the looser threshold;
+    # with a lens loaded that retry ran on the rectified image only and the frame was refused.
+    recipe, chart, mapping = distorted_chart
+    frame = SimCamera(SimStage(simulation_fixture()), recipe, chart).capture()
+    frame.pixels = cv2.remap(frame.pixels, mapping, None, cv2.INTER_LINEAR)
+    original = cv2.aruco.ArucoDetector
+    default_threshold = cv2.aruco.DetectorParameters().adaptiveThreshConstant
+    seen = []
+
+    class RawRetryOnly:
+        def __init__(self, dictionary, params=None):
+            params = params if params is not None else cv2.aruco.DetectorParameters()
+            self.loose = params.adaptiveThreshConstant > default_threshold
+            self.detector = original(dictionary, params)
+
+        def detectMarkers(self, image):
+            seen.append((image, self.loose))
+            if image is not seen[0][0]:
+                return (), None, ()          # rectification loses every tag
+            corners, ids, rejected = self.detector.detectMarkers(image)
+            if self.loose:
+                return corners, ids, rejected
+            keep = np.flatnonzero(ids.ravel() != 0)
+            return tuple(corners[i] for i in keep), ids[keep], rejected
+
+    monkeypatch.setattr(cv2.aruco, "ArucoDetector", RawRetryOnly)
+    registration, _, _ = register_capture(frame, chart, recipe)
+    assert registration["lens_corrected"] and not registration["rectified_marker_detection"]
+    assert registration["reprojection_rms_px"] < 2.5
+    assert [loose for _, loose in seen] == [False, False, True]
+    assert seen[2][0] is seen[0][0]
+
+
 def test_lens_mismatch_stops_before_scan_movement(distorted_chart, tmp_path):
     recipe, chart, _ = distorted_chart
     fixture = simulation_fixture()
