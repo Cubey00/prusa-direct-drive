@@ -852,15 +852,30 @@ steps, run it for a number of cycles, and type the dial-gauge readings when it p
 In **Camera XY**, start in **Simulate** to exercise the complete workflow. On hardware, select a
 Focus-Field `lens.json`, use the same camera, focus and capture geometry, and measure the physical
 working distance to the top of a cross. Enter the measured machine-minus-bed XY offsets and the
-measurement and clearance Z values. Leave **Existing targets.json** empty to generate, slice and
-print a plate with white crosses, or select the manifest of an unchanged plate to reuse it. At the
-setup prompt, enter the measured centre-to-centre pitch of the squares around the centre cross.
+measurement and clearance Z values. With **3D-printed plate** selected, leave **Target layout JSON**
+empty to generate, slice and print a plate with white crosses, or select the layout of an unchanged
+plate to reuse it.
+
+For black targets on white paper, select **Paper (A4 PDF)** and click **Save paper targets…**.
+The app saves a landscape A4 PDF and loads the matching layout JSON. Print at Actual Size (100%),
+verify the 50 mm scale, and trim along the dashed line. On the configured CORE One, the trimmed
+sheet is 200 × 153 mm. Tape it flat and square to the bed axes at the coordinates printed on the
+sheet. Measure the working distance to the paper surface. At the setup prompt for either target
+type, enter the measured centre-to-centre pitch of the squares around the centre cross.
 
 Run the **Pilot** first to verify clearance, contrast, image detection and settling. **Complete
 A–D protocol** compares XY homing and camera remounts at one XY speed. In **Speed trial (A only)**,
 enter a comma-separated list of verified speeds. The run measures a common reference at **XY speed**,
 then repeats the same diagonal at each listed speed. It records the firmware travel acceleration
 when available. A run folder contains the target layout, captured images, CSV logs and comparisons.
+
+**Backlash (X and Y)** uses the first camera mount. It homes XY before the run, then approaches the
+same centre cross from both sides along one machine axis at a time, with no homing between readings.
+**Backlash approach distance** sets how far the head moves away before returning along that axis.
+The report gives X and Y in µm from the magnitude of the mean paired difference between opposite
+approaches, with the signed difference and valid pair count. On the CoreXY gantry these are bed-axis
+measurements of the coupled motion system. Check the centre cross and all four squares are visible
+before starting.
 
 ---
 

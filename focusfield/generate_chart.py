@@ -64,7 +64,7 @@ def add_focus_aid(svg, x, y, radius, focus_distance_mm):
         add_text(svg, text_x, y + (k - 1.5) * 4.5, line, **font)
 
 
-def save_a4_pdf(svg, out):
+def save_a4_pdf(svg, out, *, title="Focus-Field MTF target sheet"):
     from PySide6.QtCore import QByteArray, QBuffer, QIODevice, QMarginsF, QRectF
     from PySide6.QtGui import QColor, QGuiApplication, QPageLayout, QPageSize, QPainter, QPdfWriter
     from PySide6.QtSvg import QSvgRenderer
@@ -89,7 +89,7 @@ def save_a4_pdf(svg, out):
     buffer = QBuffer()
     buffer.open(QIODevice.OpenModeFlag.WriteOnly)
     writer = QPdfWriter(buffer)
-    writer.setTitle("Focus-Field MTF target sheet")
+    writer.setTitle(title)
     writer.setResolution(720)
     writer.setPageLayout(QPageLayout(paper, orientation, QMarginsF(), QPageLayout.Unit.Millimeter))
     units_per_mm = writer.resolution() / 25.4

@@ -6,6 +6,7 @@ from threading import Event
 import pytest
 import trimesh
 from PySide6.QtCore import Qt
+from PySide6.QtWidgets import QFileDialog
 
 import machine_settings
 from pathprogrammer.optical_repeatability import Mount, OpticalPlan, OpticalRun, print_targets
@@ -72,6 +73,74 @@ def test_simulated_protocol_runs_from_the_tab(tmp_path, qtbot):
     assert [row["phase"] for row in homes].count("B") == 4
     assert all(row["action"] == "home_xy" for row in homes)
     assert panel.modes.isTabEnabled(0)
+
+
+def test_paper_backlash_runs_from_the_tab(tmp_path, qtbot, monkeypatch):
+    panel = RepeatabilityPanel(tmp_path, lambda simulate: None)
+    qtbot.addWidget(panel)
+    optical = panel.optical
+    panel.modes.setCurrentWidget(optical)
+    panel.show()
+    optical.mode.setCurrentIndex(optical.mode.findData("backlash"))
+    optical.medium.setCurrentIndex(optical.medium.findData("paper"))
+    optical.cycles.setValue(3)
+    optical.frames.setValue(2)
+    pdf = tmp_path / "targets.pdf"
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(pdf), "A4 PDF (*.pdf)"))
+    qtbot.mouseClick(optical.save_paper, Qt.LeftButton)
+    assert pdf.read_bytes().startswith(b"%PDF-")
+    paper = json.loads((tmp_path / "targets_layout.json").read_text())
+    assert paper["medium"] == "paper"
+    assert optical.plate.text() == str(tmp_path / "targets_layout.json")
+    for (low, high), bed_size in zip(paper["paper_bounds_mm"], machine_settings.load().printer.bed_size):
+        assert 0 <= low < high <= bed_size
+
+    qtbot.mouseClick(optical.start, Qt.LeftButton)
+    qtbot.waitUntil(lambda: not panel.active, timeout=20000)
+    path = optical.run_path
+    manifest = json.loads((path / "session.json").read_text())
+    assert manifest["state"] == "complete"
+    assert not (path / "targets.3mf").exists()
+    assert len(read_rows(path / "motion.csv")) == 1
+    measurements = read_rows(path / "measurements.csv")
+    assert {row["target"] for row in measurements} == {"M"}
+    assert [row["direction"] for row in measurements[:8]] == ["X+", "X-", "Y+", "Y-", "X-", "X+", "Y-", "Y+"]
+    for axis, expected in (("X", 40), ("Y", 60)):
+        result = manifest["backlash"][axis]
+        assert result["valid_pairs"] == 3
+        assert result["backlash_um"] == pytest.approx(expected, abs=8)
+        assert f"{axis} backlash:" in optical.summary.toPlainText()
+
+
+def test_backlash_approaches_same_point_and_discards_incomplete_pairs(plan, tmp_path, monkeypatch):
+    plan = replace(plan, mode="backlash", cycles=3, approach_mm=5)
+    settings = machine_settings.load()
+    run = OpticalRun(plan, settings, tmp_path, Event(), lambda text: None, lambda text: None)
+    moves = []
+    monkeypatch.setattr(run, "_move_to", lambda mount, xy, *, clearance: moves.append((tuple(xy), clearance)))
+
+    def sample(phase, mount, target, cycle, remount, pose, purpose, *, direction):
+        assert target == "M"
+        run._go(mount, target)
+        if direction == "X-" and cycle == 1 or direction == "Y-" and cycle != 1:
+            return None
+        return {"X+": (2, 1000), "X-": (52, -1000), "Y+": (-1000, 5), "Y-": (1000, 30)}[direction]
+
+    monkeypatch.setattr(run, "_sample", sample)
+    run._backlash(None)
+    x, y = run.positions["M"]
+    centre = ((x, y), False)
+    first_cycle = [((x - 5, y), True), centre, ((x + 5, y), True), centre,
+                   ((x, y - 5), True), centre, ((x, y + 5), True), centre]
+    assert moves[:8] == first_cycle
+    assert moves[8:16] == first_cycle[2:4] + first_cycle[:2] + first_cycle[6:8] + first_cycle[4:6]
+    assert moves[-1] == ((x, y), True)
+    results = run.files.manifest["backlash"]
+    assert results["X"] == dict(valid_pairs=2, expected_pairs=3, backlash_um=50,
+                                signed_difference_um=-50, pair_sd_um=0)
+    assert results["Y"] == dict(valid_pairs=1, expected_pairs=3)
+    with pytest.raises(ValueError, match="approach exceeds camera travel"):
+        replace(plan, approach_mm=100).validate(settings)
 
 
 def test_speed_trials_share_reference_and_hold_homing(plan, tmp_path):

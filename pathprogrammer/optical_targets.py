@@ -2,6 +2,7 @@
 
 from itertools import combinations
 from math import dist
+from xml.etree import ElementTree as ET
 
 import cv2
 import numpy as np
@@ -14,6 +15,8 @@ CROSS_WIDTH = 2.0
 HEIGHT = 0.4
 MARKER_PITCH = 12.0
 MARKER_SIZES = (2.8, 1.8, 1.8, 1.8)
+# Leave room on landscape A4 for printer margins, placement instructions and a scale check.
+PAPER_MAX_SIZE = (267.0, 168.0)
 # Target coordinates are right/down as seen from above. Bed +Y is the opposite of image-plane +Y.
 MARKER_SIGNS = np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]])
 _W, _L = CROSS_WIDTH / 2, CROSS_LENGTH / 2
@@ -46,6 +49,48 @@ def target_layout(area, offsets, travel):
 
 def marker_centres(pitch):
     return MARKER_SIGNS * (np.asarray(pitch) / 2)
+
+
+def paper_bounds(area):
+    bounds = []
+    for (low, high), limit in zip(area, PAPER_MAX_SIZE):
+        inset = max(0, high - low - limit) / 2
+        bounds.append((low + inset, high - inset))
+    return tuple(bounds)
+
+
+def export_paper(positions, bounds, path):
+    from focusfield.generate_chart import SVG_NS, add_text, save_a4_pdf, svg_element
+
+    (left, right), (front, back) = bounds
+    width, height = right - left, back - front
+    x0, y0 = (287 - width) / 2, (200 - height) / 2
+    svg = ET.Element(f"{{{SVG_NS}}}svg", {"viewBox": "0 0 287 200"})
+    font = dict(font_family="Arial, sans-serif", font_size=3.1)
+    add_text(svg, x0, 6, "CAMERA XY TARGETS", **font, font_weight="bold")
+    add_text(svg, x0, 11, f"Print at 100% (Actual Size). Trim on the dashed line to {width:g} x {height:g} mm.",
+             **font)
+    svg_element(svg, "rect", x=x0, y=y0, width=width, height=height, fill="none", stroke="#555555",
+                stroke_width=0.2, stroke_dasharray="2 1.5")
+    add_text(svg, x0 + width / 2, y0 + height - 2, "FRONT OF PRINTER", **font, text_anchor="middle")
+    add_text(svg, x0, y0 + height + 5,
+             f"Place the front-left trim corner at bed X {left:g}, Y {front:g} mm. Tape the sheet flat.", **font)
+
+    scale_y = y0 + height + 10
+    svg_element(svg, "path", d=f"M {x0},{scale_y - 1} v 2 m 0,-1 h 50 m 0,-1 v 2", fill="none",
+                stroke="black", stroke_width=0.2)
+    add_text(svg, x0 + 53, scale_y + 1, "50 mm scale check", **font)
+
+    for name, (x, y) in positions.items():
+        cx, cy = x0 + x - left, y0 + back - y
+        points = " ".join(f"{cx + dx:g},{cy + dy:g}" for dx, dy in CROSS)
+        svg_element(svg, "polygon", points=points, fill="black")
+        if name == "M":
+            for (dx, dy), size in zip(marker_centres((MARKER_PITCH,) * 2), MARKER_SIZES):
+                svg_element(svg, "rect", x=cx + dx - size / 2, y=cy + dy - size / 2,
+                            width=size, height=size, fill="black")
+
+    save_a4_pdf(svg, path, title="Camera XY target sheet")
 
 
 def _cross_mesh():
@@ -96,8 +141,10 @@ def _diagonal_intersection(points):
     return first + along * direction
 
 
-def detect_target(gray, lens, *, markers=False):
+def detect_target(gray, lens, *, markers=False, dark=False):
     """Return an undistorted cross centre and, at M, four distorted square centres."""
+    if dark:
+        gray = cv2.bitwise_not(gray)
     matrix = np.asarray(lens.camera_matrix)
     levels = np.percentile(gray, (20, 99.8))
     if levels[1] - levels[0] < 25:
@@ -129,7 +176,8 @@ def detect_target(gray, lens, *, markers=False):
             ideal = lens.undistort(corners, matrix)
             squares.append((abs(cv2.contourArea(ideal.astype(np.float32))), _diagonal_intersection(ideal)))
     if len(crosses) != 1:
-        raise ValueError(f"Expected one unobstructed white cross, found {len(crosses)}")
+        colour = "black" if dark else "white"
+        raise ValueError(f"Expected one unobstructed {colour} cross, found {len(crosses)}")
     cross, = crosses
     if not markers:
         return cross, None

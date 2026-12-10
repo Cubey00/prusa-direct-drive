@@ -19,12 +19,34 @@ from focusfield.acquisition import CameraAdapter, Capture, FrameGuard, capture_m
 from focusfield.data import atomic_json, storage_preflight
 from focusfield.lens import LensCalibration
 from prusalink import safe_name
-from .optical_targets import (CROSS, HEIGHT, MARKER_PITCH, MARKER_SIZES, detect_target, export_plate,
-                              marker_centres, optical_xy, target_layout, target_pose)
+from .optical_targets import (CROSS, HEIGHT, MARKER_PITCH, MARKER_SIZES, PAPER_MAX_SIZE, detect_target,
+                              export_paper, export_plate, marker_centres, optical_xy, paper_bounds,
+                              target_layout, target_pose)
 from .repeatability import HOME, MOVE, PrinterMotion, Step
 
 PLATE_FORMAT = "prusa-optical-repeatability-plate/1"
 SESSION_FORMAT = "prusa-optical-repeatability/1"
+BACKLASH_PHASE = "Backlash"
+
+
+def make_layout(settings, offsets, medium):
+    area = settings.work_area.usable
+    layout = dict(format=PLATE_FORMAT, medium=medium, nominal_marker_pitch_mm=MARKER_PITCH)
+    if medium == "paper":
+        area = paper_bounds(area)
+        layout["paper_bounds_mm"] = area
+    else:
+        layout["height_mm"] = HEIGHT
+    layout["targets"] = target_layout(area, offsets, settings.printer.travel)
+    return layout
+
+
+def save_paper_targets(path, settings, offsets):
+    layout = make_layout(settings, offsets, "paper")
+    export_paper(layout["targets"], layout["paper_bounds_mm"], path)
+    manifest = path.with_name(path.stem + "_layout.json")
+    atomic_json(manifest, layout)
+    return manifest
 
 
 @dataclass(frozen=True)
@@ -36,7 +58,7 @@ class Mount:
 @dataclass(frozen=True)
 class OpticalPlan:
     simulate: bool
-    mode: str                      # pilot, baseline, protocol
+    mode: str                      # pilot, baseline, protocol, backlash
     first: Mount
     assembled: Mount
     clearance_z: float
@@ -54,52 +76,89 @@ class OpticalPlan:
     existing_plate: str = ""
     filament: str = ""
     trial_speeds: tuple[float, ...] = ()
+    target_medium: str = "3d"
+    approach_mm: float = 10.0
 
     def validate(self, settings):
         values = (*self.first.offset, *self.assembled.offset, self.first.measure_z,
                   self.assembled.measure_z, self.clearance_z, self.speed_mm_s, self.settle_s,
-                  self.working_distance_mm, *self.pitch, self.exposure_us, self.gain, *self.trial_speeds)
+                  self.working_distance_mm, *self.pitch, self.exposure_us, self.gain, *self.trial_speeds,
+                  self.approach_mm)
         if not np.isfinite(values).all():
             raise ValueError("Optical setup values must be finite")
         if not (0 < min(self.first.measure_z, self.assembled.measure_z)
                 <= max(self.first.measure_z, self.assembled.measure_z)
                 <= self.clearance_z <= settings.printer.z_max):
             raise ValueError("Both measurement Z values must be positive and no higher than clearance Z")
-        if (self.mode not in {"pilot", "baseline", "protocol"} or self.cycles < 2
+        if (self.mode not in {"pilot", "baseline", "protocol", "backlash"} or self.cycles < 2
                 or self.remounts < 1 or self.remount_cycles < 2 or self.frames < 1
                 or not 0.1 <= self.speed_mm_s <= 200 or self.settle_s < 0
                 or len(self.trial_speeds) > 8 or any(not 0.1 <= speed <= 200 for speed in self.trial_speeds)
                 or min(self.pitch) <= 0 or self.exposure_us <= 0 or self.gain < 0
                 or self.working_distance_mm <= 0):
             raise ValueError("Check cycle counts, speed, settling, camera settings and measured dimensions")
-        if not self.simulate and (not self.lens or (not self.existing_plate and not self.filament)):
-            raise ValueError("Select a Focus-Field lens profile and enter the loaded white filament preset")
         if not self.simulate:
+            if self.target_medium == "paper" and not self.existing_plate:
+                raise ValueError("Save paper targets or browse to their layout JSON before starting")
+            if not self.lens:
+                raise ValueError("Select a Focus-Field lens profile")
+            if self.target_medium == "3d" and not self.existing_plate and not self.filament:
+                raise ValueError("Enter the loaded white filament preset")
             LensCalibration.load(self.lens)
-        self.positions(settings)
+        return self.layout(settings)
 
     def positions(self, settings):
-        offsets = self.first.offset, self.assembled.offset
+        return self.layout(settings)["targets"]
+
+    def layout(self, settings):
+        if self.target_medium not in {"3d", "paper"}:
+            raise ValueError("Choose a target type for Camera XY")
+        offsets = (self.first.offset,) if self.mode == "backlash" else (self.first.offset, self.assembled.offset)
         if not self.existing_plate:
-            return target_layout(settings.work_area.usable, offsets, settings.printer.travel)
-        document = json.loads(Path(self.existing_plate).read_text(encoding="utf-8"))
+            document = make_layout(settings, offsets, self.target_medium)
+        else:
+            document = json.loads(Path(self.existing_plate).read_text(encoding="utf-8"))
         if not isinstance(document, dict) or document.get("format") != PLATE_FORMAT:
             raise ValueError("Select a target manifest generated by Camera XY")
+        if document.get("medium", "3d") != self.target_medium:
+            raise ValueError("The target layout JSON does not match the selected target type")
+        area = settings.work_area.usable
+        if self.target_medium == "paper":
+            try:
+                bounds = tuple(tuple(float(value) for value in pair) for pair in document["paper_bounds_mm"])
+                valid = len(bounds) == 2 and all(low <= start < end <= high and end - start <= limit
+                                                for (start, end), (low, high), limit
+                                                in zip(bounds, area, PAPER_MAX_SIZE))
+            except (KeyError, TypeError, ValueError):
+                valid = False
+            if not valid:
+                raise ValueError("Paper layout trim bounds must fit the configured usable bed area and A4")
+            area = bounds
         targets = document.get("targets")
         if not isinstance(targets, dict) or set(targets) != {"P", "Q", "M", "R", "S"}:
             raise ValueError("Select a target manifest generated by Camera XY")
         positions = {name: tuple(float(value) for value in xy) for name, xy in targets.items()}
-        for xy in positions.values():
+        for name, xy in positions.items():
             if len(xy) != 2 or not np.isfinite(xy).all():
                 raise ValueError("Invalid position in target manifest")
-            for axis, (low, high) in enumerate(settings.work_area.usable):
+            margin = (MARKER_PITCH + max(MARKER_SIZES)) / 2 if name == "M" else 4
+            for axis, (low, high) in enumerate(area):
+                inset = margin if self.target_medium == "paper" else 0
+                if not low + inset <= xy[axis] <= high - inset:
+                    raise ValueError("Target manifest falls outside the usable target area")
                 lo, hi = settings.printer.travel[axis]
-                if not (low <= xy[axis] <= high
-                        and all(lo + 4 <= xy[axis] + offset[axis] <= hi - 4 for offset in offsets)):
+                if ((self.mode != "backlash" or name == "M")
+                        and not all(lo + 4 <= xy[axis] + offset[axis] <= hi - 4 for offset in offsets)):
                     raise ValueError("Target manifest falls outside the common camera travel")
         if len(set(positions.values())) != len(positions):
             raise ValueError("Target manifest must use five distinct positions")
-        return positions
+        if self.mode == "backlash":
+            if not 0.1 <= self.approach_mm <= 100:
+                raise ValueError("Backlash approach distance must be between 0.1 and 100 mm")
+            for coord, offset, (lo, hi) in zip(positions["M"], self.first.offset, settings.printer.travel):
+                if not lo + 4 + self.approach_mm <= coord + offset <= hi - 4 - self.approach_mm:
+                    raise ValueError("Backlash approach exceeds camera travel. Reduce the approach distance.")
+        return dict(document, targets=positions)
 
 
 def _slice_targets(plate, settings, filament, cancel):
@@ -219,7 +278,8 @@ class OpticalRun:
     def __init__(self, plan, settings, folder, cancel, status, checkpoint, *, link=None):
         self.plan, self.settings = plan, settings
         self.cancel, self.status, self.checkpoint, self.link = cancel, status, checkpoint, link
-        self.positions = plan.positions(settings)
+        self.layout = plan.layout(settings)
+        self.positions = self.layout["targets"]
         self.files = SessionFiles(folder, plan, self.positions)
         self.motion = None
         self.last_acceleration = None
@@ -241,27 +301,30 @@ class OpticalRun:
             motion.interrupt()
 
     def _plate(self):
-        path = self.files.path / "targets.3mf"
-        layout = dict(format=PLATE_FORMAT, targets=self.positions, height_mm=HEIGHT,
-                      nominal_marker_pitch_mm=MARKER_PITCH)
-        atomic_json(self.files.path / "targets.json", layout)
-        if not self.plan.existing_plate:
+        paper = self.plan.target_medium == "paper"
+        new_plate = not paper and not self.plan.existing_plate
+        atomic_json(self.files.path / "targets.json", self.layout)
+        if new_plate:
+            path = self.files.path / "targets.3mf"
             self.status("Generating target plate")
             export_plate(self.positions, path)
         if self.plan.simulate:
             return
         if self.link is None:
             raise ValueError("Configure PrusaLink before running on the printer")
-        if not self.plan.existing_plate:
+        if new_plate:
             self.status("Slicing target plate")
             gcode = _slice_targets(path, self.settings, self.plan.filament, self.cancel)
             self._check()
             name = self.files.path.name + gcode.suffix
             remote = print_targets(self.link, gcode, name, self.cancel, self.status)
             self.files.save(print_file=remote)
-        pitch = self.checkpoint("Mount the camera rigidly on the head. Verify the unchanged plate, stable bed "
-                                "temperature, measured work distance, referenced Z and clearance for all X/Y moves "
-                                "and homes. Enter the measured centre-to-centre pitch of the squares at M.",
+        target_setup = ("Tape the trimmed sheet flat, align it with the bed axes at the marked coordinates, "
+                        "and frame the centre cross and all four squares. Measure work distance to the paper. "
+                        if paper else "Verify the target plate and measure work distance to the top of a cross. ")
+        pitch = self.checkpoint(target_setup + "Mount the camera rigidly on the head. Verify stable bed temperature, "
+                                "referenced Z and clearance for X/Y moves and homing. "
+                                "Enter the measured centre-to-centre pitch of the squares at M.",
                                 request_pitch=True)
         if pitch is None or not np.isfinite(pitch).all() or min(pitch) <= 0:
             raise ValueError("Measured M square pitch is required before camera motion")
@@ -311,10 +374,13 @@ class OpticalRun:
                     self.motion = None
 
     def _go(self, mount, target, *, clearance=False):
+        return self._move_to(mount, self.positions[target], clearance=clearance)
+
+    def _move_to(self, mount, bed_xy, *, clearance=False):
         self._check()
-        x, y = (value + offset for value, offset in zip(self.positions[target], mount.offset))
+        x, y = (value + offset for value, offset in zip(bed_xy, mount.offset))
         if not all(lo <= value <= hi for value, (lo, hi) in zip((x, y), self.settings.printer.travel)):
-            raise ValueError(f"Target {target} is out of printer travel")
+            raise ValueError(f"Target position {bed_xy} is out of printer travel")
         z = self.plan.clearance_z if clearance else mount.measure_z
         xyz = x, y, z
         if self.motion is not None:
@@ -329,8 +395,8 @@ class OpticalRun:
         self.files.append("motion.csv", dict(phase=phase, action="home_xy", target=target,
                                              clearance_z_mm=self.plan.clearance_z))
 
-    def _capture(self, phase, mount, target, cycle, remount, purpose, *, frame_count=None):
-        self.status(f"{phase} · {target} · {purpose}" + (f" · cycle {cycle}" if cycle else ""))
+    def _capture(self, phase, mount, target, cycle, remount, purpose, *, frame_count=None, direction=""):
+        self.status(f"{phase} · {target} · {direction or purpose}" + (f" · cycle {cycle}" if cycle else ""))
         x, y, z = self._go(mount, target)
         if not self.plan.simulate and self.cancel.wait(self.plan.settle_s):
             self._check()
@@ -340,11 +406,15 @@ class OpticalRun:
         observations = []
         context = dict(phase=phase, remount=remount, cycle=cycle, target=target, purpose=purpose,
                        machine_x_mm=x, machine_y_mm=y, machine_z_mm=z)
+        if phase == BACKLASH_PHASE:
+            context["direction"] = direction
+        paper = self.plan.target_medium == "paper"
         for _ in range(self.plan.frames if frame_count is None else frame_count):
             self._check()
             if self.plan.simulate:
                 capture = _simulate_frame(self.lens, self.rng, phase, remount, target,
-                                          self.plan.working_distance_mm, self.plan.pitch)
+                                          self.plan.working_distance_mm, self.plan.pitch, dark=paper,
+                                          direction=direction)
             else:
                 capture = self.camera.capture()
                 self.guard.check(capture, after)
@@ -353,7 +423,7 @@ class OpticalRun:
             if gray.ndim == 3:
                 gray = cv2.cvtColor(gray, cv2.COLOR_RGB2GRAY)
             try:
-                cross, markers = detect_target(gray, self.lens, markers=target == "M")
+                cross, markers = detect_target(gray, self.lens, markers=target == "M" and not direction, dark=paper)
             except ValueError as error:
                 self.files.frame(capture, context, detection=str(error))
             else:
@@ -381,8 +451,8 @@ class OpticalRun:
         except ValueError as error:
             return None, [], None, str(error)
 
-    def _sample(self, phase, mount, target, cycle, remount, pose, purpose, *, pose_source="phase"):
-        obs = self._capture(phase, mount, target, cycle, remount, purpose)
+    def _sample(self, phase, mount, target, cycle, remount, pose, purpose, *, pose_source="phase", direction=""):
+        obs = self._capture(phase, mount, target, cycle, remount, purpose, direction=direction)
         result = None
         if len(obs) >= (self.plan.frames + 1) // 2:
             result = np.mean([optical_xy(cross, pose, self.lens) for cross, _ in obs], axis=0)
@@ -393,13 +463,15 @@ class OpticalRun:
         delta = (result - reference) * 1000 if result is not None and reference is not None else None
         self.files.append("measurements.csv", dict(
             phase=phase, remount=remount, cycle=cycle, target=target, purpose=purpose,
-            direction={"P": "Q→P", "Q": "P→Q"}[target] if cycle else "",
+            direction=direction or ({"P": "Q→P", "Q": "P→Q"}[target] if cycle else ""),
             speed_mm_s=self.speed, travel_acceleration_mm_s2=self.last_acceleration,
             settle_s=self.plan.settle_s, valid_frames=len(obs), pose_source=pose_source,
             xy_x_mm="" if result is None else result[0], xy_y_mm="" if result is None else result[1],
             dx_um="" if delta is None else delta[0], dy_um="" if delta is None else delta[1]))
-        if delta is None:
+        if result is None or (delta is None and phase != BACKLASH_PHASE):
             self.status(f"{phase} · {target} · {purpose}: target detection did not yield a valid reading")
+        if phase == BACKLASH_PHASE:
+            return None if result is None else result * 1000
         return delta
 
     def _series(self, phase, mount, pose, cycles, *, home, remount=0, references=False, pose_source="phase"):
@@ -454,20 +526,52 @@ class OpticalRun:
                 self._series("D", plan.assembled, pose or reference, plan.remount_cycles,
                              home=True, remount=remount, pose_source="D" if pose else "C fallback")
 
+    def _backlash(self, pose):
+        plan = self.plan
+        centre = self.positions["M"]
+        pairs = {"X": [], "Y": []}
+        for cycle in range(1, plan.cycles + 1):
+            for axis, name in enumerate(pairs):
+                readings = {}
+                # Alternate which side is measured first to limit bias from gradual drift.
+                for sign in ((1, -1) if cycle % 2 else (-1, 1)):
+                    departure = list(centre)
+                    departure[axis] -= sign * plan.approach_mm
+                    self._move_to(plan.first, departure, clearance=True)
+                    direction = name + ("+" if sign == 1 else "-")
+                    reading = self._sample(BACKLASH_PHASE, plan.first, "M", cycle, 0, pose, "arrival",
+                                           direction=direction)
+                    if reading is not None:
+                        readings[sign] = reading[axis]
+                if len(readings) == 2:
+                    pairs[name].append(float(readings[1] - readings[-1]))
+        self._go(plan.first, "M", clearance=True)
+        results = {}
+        for axis, differences in pairs.items():
+            stats = dict(valid_pairs=len(differences), expected_pairs=plan.cycles)
+            if len(differences) >= 2:
+                signed = float(np.mean(differences))
+                stats.update(backlash_um=abs(signed), signed_difference_um=signed,
+                             pair_sd_um=float(np.std(differences, ddof=1)))
+            results[axis] = stats
+        self.files.save(backlash=results)
+
     def run(self):
         plan = self.plan
         try:
             self.files.save(state="running", lens_intrinsics=asdict(self.lens))
             self._plate()
             with self._hardware():
-                phase = "Pilot" if plan.mode == "pilot" else "A"
+                phase = {"pilot": "Pilot", "backlash": BACKLASH_PHASE}.get(plan.mode, "A")
                 self._home(phase, "before first cycle")
                 pose, frames, stationary, error = self._pose(phase, plan.first, 0)
                 if pose is None:
                     raise ValueError(f"Centre target pose failed: {error}")
                 self.files.save(first_pose=asdict(pose), stationary_frames=[asdict(p) for p in frames],
                                 first_stationary_xy=stationary)
-                if plan.mode == "baseline" and plan.trial_speeds:
+                if plan.mode == "backlash":
+                    self._backlash(pose)
+                elif plan.mode == "baseline" and plan.trial_speeds:
                     self._speed_trial(pose)
                 else:
                     self._series(phase, plan.first, pose, 5 if phase == "Pilot" else plan.cycles,
@@ -495,7 +599,9 @@ class OpticalRun:
             self.files.save(state="stopped" if self.cancel.is_set() else "failed", error=str(error))
             raise
         finally:
-            if self.results:
+            if "backlash" in self.files.manifest:
+                write_backlash_report(self.files)
+            elif self.results:
                 write_report(self.files, self.results)
         return self.files.path
 
@@ -521,6 +627,29 @@ def summarize(values, expected):
         deviation = values.std(axis=0, ddof=1)
         result.update(sd_um=deviation.tolist(), sd_xy_um=float(np.linalg.norm(deviation)))
     return result
+
+
+def write_backlash_report(files):
+    plan = files.manifest["plan"]
+    text = ["# Camera XY backlash at M", ""]
+    if plan["simulate"]:
+        text.extend(("Simulation with generated images and synthetic reversal offsets.", ""))
+    for axis, stats in files.manifest["backlash"].items():
+        count = f"{stats['valid_pairs']}/{stats['expected_pairs']} valid pairs"
+        if "backlash_um" in stats:
+            text.append(f"{axis} backlash: {stats['backlash_um']:.1f} µm ({count})")
+        else:
+            text.append(f"{axis} backlash: unavailable ({count}; at least two required)")
+    text.extend(("", f"Approach: {plan['approach_mm']:g} mm at {plan['speed_mm_s']:g} mm/s"
+                 f" · Settle: {plan['settle_s']:g} s", "",
+                 "Backlash is the magnitude of the signed mean of the paired differences (+ approach minus − approach).",
+                 "On CoreXY these are bed-axis results for the coupled motion system.", "",
+                 "Axis | Signed mean (µm) | Pair SD (µm)", "--- | --- | ---"))
+    for axis, stats in files.manifest["backlash"].items():
+        if "backlash_um" in stats:
+            text.append(f"{axis} | {stats['signed_difference_um']:+.1f} | {stats['pair_sd_um']:.1f}")
+    text.extend(("", "See measurements.csv for the per-arrival X and Y readings in mm."))
+    (files.path / "report.md").write_text("\n".join(text) + "\n", encoding="utf-8")
 
 
 def write_report(files, results):
@@ -606,7 +735,7 @@ def _simulated_lens():
                            ((470, 0, 320), (0, 470, 240), (0, 0, 1)), (0, 0, 0, 0))
 
 
-def _simulate_frame(lens, rng, phase, remount, target, working_distance, pitch):
+def _simulate_frame(lens, rng, phase, remount, target, working_distance, pitch, *, dark=False, direction=""):
     width, height = lens.image_size_px
     pixels = np.full((height, width), 28, dtype=np.uint8)
     # A stable tilt for each mount and a small synthetic shift/error after remount.
@@ -615,6 +744,8 @@ def _simulate_frame(lens, rng, phase, remount, target, working_distance, pitch):
     translation = np.r_[rng.normal(0, scatter, 2) + (remount * 0.04, 0.0), working_distance]
     if target == "M":
         translation[:2] *= 0.25
+    translation[:2] += {"X+": (0.020, 0), "X-": (-0.020, 0),
+                        "Y+": (0, 0.030), "Y-": (0, -0.030)}.get(direction, (0, 0))
 
     def draw(points):
         world = np.column_stack((points, np.zeros(len(points))))
@@ -625,4 +756,6 @@ def _simulate_frame(lens, rng, phase, remount, target, working_distance, pitch):
     if target == "M":
         for centre, size in zip(marker_centres(pitch), MARKER_SIZES):
             draw(centre + np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) * size / 2)
+    if dark:
+        pixels = cv2.bitwise_not(pixels)
     return Capture(pixels, capture_metadata("Mono8", lens.camera_serial, 1000, 1))
