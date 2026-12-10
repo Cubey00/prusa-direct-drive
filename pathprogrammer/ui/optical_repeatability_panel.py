@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog
                                QPlainTextEdit, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
 import machine_settings
-from ..optical_repeatability import Mount, OpticalPlan, OpticalRun
+from ..optical_repeatability import Mount, OpticalPlan, OpticalRun, save_paper_targets
 from ..repeatability import dial_value
 from .style import ACCENT, ACCENT_DARK, STOP, STOP_DARK, action_button
 
@@ -78,8 +78,13 @@ class OpticalRepeatabilityPanel(QWidget):
         self.simulate.setChecked(True)
         self.mode = QComboBox()
         for title, key in (("Complete A–D protocol", "protocol"), ("Pilot (five cycles)", "pilot"),
-                           ("Speed trial (A only)", "baseline")):
+                           ("Speed trial (A only)", "baseline"), ("Backlash (X and Y)", "backlash")):
             self.mode.addItem(title, key)
+        self.medium = QComboBox()
+        self.medium.addItem("3D-printed plate", "3d")
+        self.medium.addItem("Paper (A4 PDF)", "paper")
+        self.save_paper = QPushButton("Save paper targets…")
+        self.save_paper.clicked.connect(self._save_paper_targets)
         self.plate = QLineEdit()
         self.lens = QLineEdit()
         self.filament = QLineEdit(machine_settings.SETTINGS.printing.filament)
@@ -91,7 +96,9 @@ class OpticalRepeatabilityPanel(QWidget):
         self.gain = self._number(0, 100, 1, 2)
         form.addRow("Run", self.mode)
         form.addRow("", self.simulate)
-        form.addRow("Existing targets.json", self._browse_row(self.plate, "Select an existing target layout"))
+        form.addRow("Target type", self.medium)
+        form.addRow("", self.save_paper)
+        form.addRow("Target layout JSON", self._browse_row(self.plate, "Select an existing target layout"))
         form.addRow("White filament preset", self.filament)
         form.addRow("Focus-Field lens.json", self._browse_row(self.lens, "Select Focus-Field lens.json"))
         form.addRow("Measured M square pitch", self.pitch)
@@ -111,33 +118,32 @@ class OpticalRepeatabilityPanel(QWidget):
         self.speed = self._number(0.1, 200, 20, 1)
         self.trial_speeds = QLineEdit()
         self.trial_speeds.setPlaceholderText("Optional list, e.g. 10, 15, 20, 15")
-        self.trial_speeds.setEnabled(False)
-        self.mode.currentIndexChanged.connect(
-            lambda: self.trial_speeds.setEnabled(self.mode.currentData() == "baseline"))
+        self.approach = self._number(0.1, 100, 10, 1)
         self.settle = self._number(0, 20, 1, 2)
         self.cycles = self._integer(2, 100, 20)
         self.remounts = self._integer(1, 10, 3)
         self.remount_cycles = self._integer(2, 100, 5)
         self.frames = self._integer(1, 10, 3)
-        form.addRow("A/B machine-minus-bed XY", self.first_offset)
+        form.addRow("First mount machine-minus-bed XY", self.first_offset)
         form.addRow("C/D machine-minus-bed XY", self.assembled_offset)
-        form.addRow("A/B measurement Z", self.first_z)
+        form.addRow("First mount measurement Z", self.first_z)
         form.addRow("C/D measurement Z", self.assembled_z)
         form.addRow("Clearance Z", self.clearance)
         form.addRow("XY speed (mm/s)", self.speed)
         form.addRow("Trial speeds (mm/s)", self.trial_speeds)
+        form.addRow("Backlash approach distance (mm)", self.approach)
         form.addRow("Settle after stop (s)", self.settle)
         form.addRow("Cycles per phase", self.cycles)
         form.addRow("D remounts", self.remounts)
         form.addRow("Cycles per remount", self.remount_cycles)
         form.addRow("Frames per arrival", self.frames)
         fields.addWidget(motion)
-        self.hint = QLabel("An empty target-layout field generates a new plate. Measure the pitch "
-                           "between the centres of the four squares at M before a real run. A larger Z "
-                           "lowers the bed. A speed trial measures a shared reference at XY speed, then "
-                           "runs A at each listed speed without re-homing between speeds.")
+        self.hint = QLabel()
         self.hint.setWordWrap(True)
         fields.addWidget(self.hint)
+        self.mode.currentIndexChanged.connect(self._update_options)
+        self.medium.currentIndexChanged.connect(self._update_options)
+        self._update_options()
         fields.addStretch()
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
@@ -225,6 +231,42 @@ class OpticalRepeatabilityPanel(QWidget):
         except ValueError:
             raise ValueError(f"Enter {label} as two numbers separated by a comma") from None
 
+    def _update_options(self):
+        mode = self.mode.currentData()
+        paper = self.medium.currentData() == "paper"
+        self.save_paper.setVisible(paper)
+        self.filament.setEnabled(not paper)
+        self.approach.setEnabled(mode == "backlash")
+        self.trial_speeds.setEnabled(mode == "baseline")
+        self.assembled_offset.setEnabled(mode != "backlash")
+        self.assembled_z.setEnabled(mode != "backlash")
+        self.remounts.setEnabled(mode == "protocol")
+        self.remount_cycles.setEnabled(mode == "protocol")
+        target_hint = ("Save the paper targets, print the A4 PDF at Actual Size (100%), and trim it to the marked size. "
+                       "Reuse the layout JSON that was saved with your PDF. " if paper else
+                       "Leave the layout field empty to generate a 3D-printed plate. ")
+        mode_hint = {"backlash": "Backlash compares opposite approaches to M along each axis.",
+                     "baseline": "Speed trials share a reference and keep the same XY home."}.get(mode, "")
+        self.hint.setText(target_hint + "Measure the pitch between the four squares at M before a real run. "
+                          "A larger Z lowers the bed. " + mode_hint)
+
+    def _save_paper_targets(self):
+        path, _ = QFileDialog.getSaveFileName(self, "Save target sheet", "camera_xy_targets.pdf", "A4 PDF (*.pdf)")
+        if not path:
+            return
+        output = Path(path).with_suffix(".pdf")
+        try:
+            first = self._pair(self.first_offset, "the first mount offset", (0, 0))
+            offsets = (first,)
+            if self.mode.currentData() != "backlash":
+                offsets += (self._pair(self.assembled_offset, "the C/D offset", (0, 0)),)
+            manifest = save_paper_targets(output, machine_settings.load(), offsets)
+        except (OSError, ValueError, RuntimeError) as error:
+            QMessageBox.warning(self, "Save target sheet", str(error))
+            return
+        self.plate.setText(str(manifest))
+        self.status.setText(f"Saved {output}. Print at Actual Size (100%) and check the 50 mm scale.")
+
     def _plan(self):
         simulate = self.simulate.isChecked()
         mode = self.mode.currentData()
@@ -237,10 +279,11 @@ class OpticalRepeatabilityPanel(QWidget):
             except ValueError:
                 raise ValueError(f"Enter {label} in mm") from None
 
-        first = Mount(self._pair(self.first_offset, "the A/B offset", (0, 0) if simulate else None),
-                      z(self.first_z, "A/B measurement Z", 60))
-        assembled = Mount(self._pair(self.assembled_offset, "the C/D offset", (0, 0) if simulate else None),
-                          z(self.assembled_z, "C/D measurement Z", 60))
+        first = Mount(self._pair(self.first_offset, "the first mount offset", (0, 0) if simulate else None),
+                      z(self.first_z, "first mount measurement Z", 60))
+        assembled = first if mode == "backlash" else Mount(
+            self._pair(self.assembled_offset, "the C/D offset", (0, 0) if simulate else None),
+            z(self.assembled_z, "C/D measurement Z", 60))
         # When generating the plate its geometry is measured at the post-print checkpoint.
         nominal_pitch = self._pair(self.pitch, "the measured M pitch", (12, 12)
                                    if simulate or not self.plate.text().strip() else None)
@@ -253,7 +296,8 @@ class OpticalRepeatabilityPanel(QWidget):
                            self.speed.value(), self.settle.value(), self.cycles.value(), self.remounts.value(),
                            self.remount_cycles.value(), self.frames.value(), self.working_distance.value(),
                            nominal_pitch, self.exposure.value(), self.gain.value(), self.lens.text().strip(),
-                           self.plate.text().strip(), self.filament.text().strip(), speeds)
+                           self.plate.text().strip(), self.filament.text().strip(), speeds,
+                           target_medium=self.medium.currentData(), approach_mm=self.approach.value())
 
     def _start(self):
         if self.active:
@@ -261,8 +305,7 @@ class OpticalRepeatabilityPanel(QWidget):
         try:
             plan = self._plan()
             settings = machine_settings.load()
-            plan.validate(settings)
-            points = plan.positions(settings)
+            points = plan.validate(settings)["targets"]
             link = None if plan.simulate else self.printer_link()
             if not plan.simulate and link is None:
                 raise ValueError("Configure PrusaLink in Printer settings before running Camera XY")
@@ -270,13 +313,18 @@ class OpticalRepeatabilityPanel(QWidget):
             self.status.setText(str(error))
             return
         if not plan.simulate:
-            print_note = ("Reuse the unchanged plate from the selected manifest."
-                          if plan.existing_plate else
-                          "This starts a print. Confirm a clean, empty black plate, white filament "
-                          "loaded, and the sensor, bracket and measurement camera removed from the "
-                          "head. Stay at the printer for its start sequence.")
-            message = (f"{print_note}\n\nP {points['P']} · Q {points['Q']} · "
-                       f"{dist(points['P'], points['Q']):.1f} mm diagonal\n"
+            if plan.target_medium == "paper":
+                print_note = "Use the printed, trimmed sheet that matches the selected paper layout."
+            elif plan.existing_plate:
+                print_note = "Reuse the unchanged plate from the selected layout."
+            else:
+                print_note = ("This starts a print. Confirm a clean, empty black plate, white filament "
+                              "loaded, and the sensor, bracket and measurement camera removed from the "
+                              "head. Stay at the printer for its start sequence.")
+            route = (f"M {points['M']} · {plan.approach_mm:g} mm approach along each axis"
+                     if plan.mode == "backlash" else
+                     f"P {points['P']} · Q {points['Q']} · {dist(points['P'], points['Q']):.1f} mm diagonal")
+            message = (f"{print_note}\n\n{route}\n"
                        f"XY {plan.speed_mm_s:g} mm/s · clearance Z {plan.clearance_z:g} mm")
             if plan.trial_speeds:
                 message += "\nConfirm the trial speeds are safe: " + ", ".join(
