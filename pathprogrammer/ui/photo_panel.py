@@ -173,8 +173,8 @@ class PhotoPanel(QGroupBox):
         self.lock_label.hide()
 
         lay = QVBoxLayout(self)
-        lay.addWidget(self.view, 1)
-        lay.addWidget(self.state_label)
+        self._preview_layout = QVBoxLayout()
+        lay.addLayout(self._preview_layout, 1)
         rrow = QHBoxLayout()
         rrow.addWidget(self.roi_only)
         rrow.addWidget(self.roi_btn)
@@ -191,7 +191,9 @@ class PhotoPanel(QGroupBox):
         lay.addLayout(srow)
         lay.addWidget(self.camera_readback)
         lay.addWidget(self.lock_label)
-        lay.addWidget(self.lighting)
+        self._lighting_layout = QVBoxLayout()
+        lay.addLayout(self._lighting_layout)
+        self.place_live_controls()
         sgrow = QHBoxLayout()
         sgrow.addWidget(self.suggest_label, 1)
         sgrow.addWidget(self.suggest_btn)
@@ -227,6 +229,14 @@ class PhotoPanel(QGroupBox):
         if CameraFeed.disabled():
             self.state_label.setText("Camera disabled (PRINTERPROJECT_NO_CAMERA)")
         self.feed.start()
+
+    def place_live_controls(self, layout=None):
+        """Move the live widgets to Printer Controls, or restore them to Photo control."""
+        preview = self._preview_layout if layout is None else layout
+        lighting = self._lighting_layout if layout is None else layout
+        preview.addWidget(self.view, 1)
+        preview.addWidget(self.state_label)
+        lighting.addWidget(self.lighting)
 
     def set_run_locked(self, locked, reason=""):
         """During a measuring run: exposure, gain and the raw (FITS) format stay as the run started

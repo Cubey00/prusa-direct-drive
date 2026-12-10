@@ -2,6 +2,7 @@ import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
+import numpy as np
 import pytest
 from PySide6.QtCore import QSettings
 
@@ -22,6 +23,8 @@ def test_manual_controls_dispatch_minimum_jog_and_hide_stale_force(qtbot, tmp_pa
     assert controls.force_limit.value() == 100
     assert controls.force_limit.maximum() == 3000
     tabs.setCurrentWidget(controls)
+    window.show()
+    assert controls.force_graph.isVisible()
 
     jog = Mock(return_value=True)
     halt = Mock(return_value=True)
@@ -33,9 +36,11 @@ def test_manual_controls_dispatch_minimum_jog_and_hide_stale_force(qtbot, tmp_pa
         link.setattr(window.server, "conn", object())
         link.setattr(window.server, "is_running", lambda: True)
 
+        window.on_calibrator_message({"type": "force", "g": 8.3})
         window.on_calibrator_message({"type": "force", "g": 12.4})
         window._refresh_printer_controls()
         assert controls.force.text() == "+12.4 g"
+        qtbot.waitUntil(lambda: controls.force_graph.samples == [8.3, 12.4])
         assert controls.connect_button.text() == "Disconnect printer"
 
         controls.steps["z"].setValue(0)
@@ -58,6 +63,7 @@ def test_manual_controls_dispatch_minimum_jog_and_hide_stale_force(qtbot, tmp_pa
         window._live_force_at = acquisition.now() - window.LIVE_FORCE_MAX_AGE_S - 1
         window._refresh_printer_controls()
         assert controls.force.text() == "No live reading"
+        qtbot.waitUntil(lambda: controls.force_graph.samples is None)
         assert not controls.jog_buttons["z", -1].isEnabled()
         assert controls.jog_buttons["z", 1].isEnabled()
 
@@ -65,6 +71,48 @@ def test_manual_controls_dispatch_minimum_jog_and_hide_stale_force(qtbot, tmp_pa
         end_manual_jog.assert_called_once()
 
     window.close()
+
+
+def test_manual_controls_share_the_live_preview_and_led_controls(qtbot, tmp_path):
+    window = MainWindow(QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat))
+    qtbot.addWidget(window)
+    photo = window.photo
+    lighting = photo.lighting
+    tabs = window.centralWidget()
+    try:
+        window.show()
+        assert photo.view.isVisibleTo(photo)
+        assert photo.isAncestorOf(lighting)
+
+        tabs.setCurrentWidget(window.printer_controls)
+        qtbot.waitUntil(photo.view.isVisible)
+        assert window.printer_controls.isAncestorOf(photo.view)
+        assert window.printer_controls.isAncestorOf(photo.state_label)
+        assert window.printer_controls.isAncestorOf(lighting)
+        assert lighting.isVisible()
+        photo.frameReady.emit(np.full((60, 80, 3), 127, dtype=np.uint8))
+        assert not photo.view.pixmap().isNull()
+
+        lighting._connection_changed(75, "")
+        lighting.brightness.setValue(20)
+        with qtbot.waitSignal(lighting.apply_requested) as request:
+            lighting.apply_btn.click()
+        assert request.args == [(255, 255, 255), 20]
+        lighting._apply_finished("")
+        assert photo.release()
+        assert photo.view.text() == "Camera in use by the run"
+        assert not lighting.apply_btn.isEnabled()
+
+        tabs.setCurrentIndex(0)
+        qtbot.waitUntil(photo.view.isVisible)
+        assert photo.isAncestorOf(photo.view)
+        assert photo.isAncestorOf(lighting)
+        assert lighting.applied_setting() == ((255, 255, 255), 20)
+        assert not lighting.apply_btn.isEnabled()
+        photo.resume()
+        assert lighting.apply_btn.isEnabled()
+    finally:
+        window.close()
 
 
 @pytest.mark.parametrize(("axis", "distance", "force", "limit", "line", "after"), [

@@ -260,6 +260,7 @@ class MainWindow(QMainWindow):
         tabs.addTab(self.repeatability, "Positioning Repeatability")
         tabs.addTab(self.guided_focusfield, "Focus-Field MTF (Guided)")
         tabs.addTab(self.printer_controls, "Printer Controls")
+        tabs.setTabVisible(tabs.indexOf(self.focusfield), False)
         tabs.currentChanged.connect(self._tab_changed)
         self.setCentralWidget(tabs)
 
@@ -352,6 +353,7 @@ class MainWindow(QMainWindow):
         self.points.pointsChanged.connect(self._reset_progress_if_stale)
 
         self.server = CalibratorServer(self.calibratorMessage.emit)
+        self.printer_controls.force_graph.set_source(self._manual_force_source)
         self.left.folder_label.setText(f"Programs folder: {self.save_folder()}")
         self.left.runs_folder_label.setText(f"Runs folder: {self.runs_folder()}")
         self.refit()
@@ -653,6 +655,17 @@ class MainWindow(QMainWindow):
                 self.printer._busy or (status is not None and status.active) or
                 (self.wizard is not None and self.wizard.isVisible()))
 
+    def _manual_force(self):
+        if (getattr(self.server, "conn", None) is not None and self._live_force
+                and acquisition.now() - self._live_force_at <= self.LIVE_FORCE_MAX_AGE_S):
+            return self._force_or_none(self._live_force[-1])
+        return None
+
+    def _manual_force_source(self):
+        if self._manual_force() is None:
+            return None
+        return [force for force in self._live_force if math.isfinite(force)]
+
     def _refresh_printer_controls(self):
         connected = getattr(self.server, "conn", None) is not None
         running = self.server.is_running()
@@ -660,11 +673,9 @@ class MainWindow(QMainWindow):
         if moving and not running:
             self._measure_done("The printer connection closed during the jog.", "error")
             moving = False
-        force = None
-        if connected and self._live_force and acquisition.now() - self._live_force_at <= self.LIVE_FORCE_MAX_AGE_S:
-            force = self._force_or_none(self._live_force[-1])
         self.printer_controls.refresh(connected=connected, starting=running and not connected,
-                                      moving=moving, blocked=self._manual_printer_busy(), force=force)
+                                      moving=moving, blocked=self._manual_printer_busy(),
+                                      force=self._manual_force())
 
     def _toggle_manual_connection(self):
         if self._measuring or self._manual_printer_busy():
@@ -2801,6 +2812,9 @@ class MainWindow(QMainWindow):
         if self._printer_controls_open and not on_printer_controls:
             self._stop_manual_jog()
             self.server.end_manual_jog()
+            self.photo.place_live_controls()
+        elif on_printer_controls:
+            self.photo.place_live_controls(self.printer_controls.camera_layout)
         self._printer_controls_open = on_printer_controls
         if panel is self.guided_focusfield:
             self.guided_focusfield.refresh_profile()
