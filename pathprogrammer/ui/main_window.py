@@ -249,6 +249,7 @@ class MainWindow(QMainWindow):
         self._repeatability_camera = False
         self._repeatability_physical = False
         self.printer_controls = PrinterControls()
+        self._printer_controls_open = False
         self.printer_controls.connection_requested.connect(self._toggle_manual_connection)
         self.printer_controls.jog_requested.connect(self._manual_jog)
         self.printer_controls.stop_requested.connect(self._stop_manual_jog)
@@ -259,7 +260,7 @@ class MainWindow(QMainWindow):
         tabs.addTab(self.repeatability, "Positioning Repeatability")
         tabs.addTab(self.guided_focusfield, "Focus-Field MTF (Guided)")
         tabs.addTab(self.printer_controls, "Printer Controls")
-        tabs.currentChanged.connect(self._focusfield_tab_changed)
+        tabs.currentChanged.connect(self._tab_changed)
         self.setCentralWidget(tabs)
 
         # wiring
@@ -677,10 +678,10 @@ class MainWindow(QMainWindow):
             self.open_calibrator()
         self._refresh_printer_controls()
 
-    def _manual_jog(self, axis, distance):
+    def _manual_jog(self, axis, distance, force_limit_g):
         if self._measuring or self._manual_printer_busy():
             return
-        if not self.server.manual_jog(axis, distance):
+        if not self.server.manual_jog(axis, distance, force_limit_g):
             self.printer_controls.status.setText("Printer connection is unavailable.")
             return
         self._invalidate_benchmark_plan()
@@ -2794,8 +2795,14 @@ class MainWindow(QMainWindow):
     def _focusfield_hardware_active(self):
         return any(panel.hardware_active for panel in self._focusfield_panels)
 
-    def _focusfield_tab_changed(self, index):
-        if self.centralWidget().widget(index) is self.guided_focusfield:
+    def _tab_changed(self, index):
+        panel = self.centralWidget().widget(index)
+        on_printer_controls = panel is self.printer_controls
+        if self._printer_controls_open and not on_printer_controls:
+            self._stop_manual_jog()
+            self.server.end_manual_jog()
+        self._printer_controls_open = on_printer_controls
+        if panel is self.guided_focusfield:
             self.guided_focusfield.refresh_profile()
 
     def focusfield_task_blocker(self, source):

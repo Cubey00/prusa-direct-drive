@@ -58,6 +58,7 @@ class App:
         self._probing = False
         self._gauge_running = False
         self._tared = False
+        self._manual_trip_g = 0.0       # only a high-force bed-up jog raises the normal guard
         self._alert_job = None        # pending after() id of the flashing alert
         self._alert_end = 0.0
         self._calib_points = []       # (reading, grams) pairs
@@ -287,6 +288,11 @@ class App:
         sensor is clear of the plate), then X/Y. "jog": a small fine-tuning move from the wizard.
         "request_position": send the current position as that fiducial."""
         kind = msg.get("type")
+        if kind in ("end_manual_jog", "goto", "jog", "home", "dock_pickup", "dock_park",
+                    "dock_home", "dock_home_xy", "creep", "step", "slide"):
+            self._manual_trip_g = 0.0
+        if kind == "end_manual_jog":
+            return
         if kind == "quit":
             self.on_close()
             return
@@ -688,7 +694,7 @@ class App:
 
     def link_manual_jog(self, msg):
         from gantry_controls import move_relative
-        from pathprogrammer.ipc import JOG_MIN_MM, JOG_MAX_MM, MANUAL_JOG
+        from pathprogrammer.ipc import JOG_MIN_MM, JOG_MAX_MM, MANUAL_JOG, MANUAL_JOG_MAX_FORCE_G
 
         def done(ok, text):
             self.link.send_goto_done(MANUAL_JOG, ok, text)
@@ -697,12 +703,18 @@ class App:
         try:
             distance = round(float(msg["distance"]), 3)
             minimum = JOG_MIN_MM[axis]
+            limit = float(msg.get("force_limit_g", SETTINGS.forces.jog_stop_g))
         except (KeyError, TypeError, ValueError):
             return done(False, "Invalid jog request.")
         if not minimum <= abs(distance) <= JOG_MAX_MM:
             return done(False, f"{axis.upper()} step must be {minimum:g}–{JOG_MAX_MM:g} mm.")
 
+        if not 1 <= limit <= MANUAL_JOG_MAX_FORCE_G:
+            return done(False, f"Bed-up limit must be 1–{MANUAL_JOG_MAX_FORCE_G:g} g.")
+
         self._creep_cancel.clear()
+        if axis == "z" and distance < 0:
+            self._manual_trip_g = limit
 
         def work():
             # A manual click should never queue behind another workflow or metrics setup.
@@ -718,7 +730,7 @@ class App:
                     return done(False, f"{axis.upper()} target is outside the configured travel ({low:g}–{high:g} mm).")
                 fresh = self._tared and telemetry_problem(self.gauge) is None
                 force = self.gauge.force_g(GUARD_WINDOW) if fresh else None
-                refusal = bed_up_refusal(distance if axis == "z" else 0, force, SETTINGS.forces.jog_stop_g)
+                refusal = bed_up_refusal(distance if axis == "z" else 0, force, limit)
                 if refusal:
                     return done(False, refusal)
                 self.motion.halt()       # discard the calibration jogger's cached target
@@ -931,7 +943,8 @@ class App:
                     force_guard(self.gauge, trip_g=SETTINGS.forces.guard_trip_g,
                                 release_g=SETTINGS.forces.guard_release_g, window=GUARD_WINDOW,
                                 on_trip=self._on_guard_trip, max_drop=SETTINGS.forces.guard_drop_mm,
-                                on_telemetry=self._on_telemetry)
+                                on_telemetry=self._on_telemetry,
+                                manual_trip_g=lambda: self._manual_trip_g)
             if len(s) > 1:
                 lv = self.get_line_value()
                 peak_up = max(max(s), 0)

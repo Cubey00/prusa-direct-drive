@@ -19,11 +19,16 @@ def test_manual_controls_dispatch_minimum_jog_and_hide_stale_force(qtbot, tmp_pa
     tabs = window.centralWidget()
     assert tabs.tabText(tabs.indexOf(controls)) == "Printer Controls"
     assert not controls.jog_buttons["z", -1].isEnabled()
+    assert controls.force_limit.value() == 100
+    assert controls.force_limit.maximum() == 3000
+    tabs.setCurrentWidget(controls)
 
     jog = Mock(return_value=True)
     halt = Mock(return_value=True)
     monkeypatch.setattr(window.server, "manual_jog", jog)
     monkeypatch.setattr(window.server, "halt", halt)
+    end_manual_jog = Mock(return_value=True)
+    monkeypatch.setattr(window.server, "end_manual_jog", end_manual_jog)
     with monkeypatch.context() as link:
         link.setattr(window.server, "conn", object())
         link.setattr(window.server, "is_running", lambda: True)
@@ -34,8 +39,11 @@ def test_manual_controls_dispatch_minimum_jog_and_hide_stale_force(qtbot, tmp_pa
         assert controls.connect_button.text() == "Disconnect printer"
 
         controls.steps["z"].setValue(0)
+        controls.force_limit.setValue(2500)
+        window._refresh_printer_controls()
+        assert not controls.calibration_note.isHidden()
         controls.jog_buttons["z", -1].click()
-        jog.assert_called_once_with("z", -0.015)
+        jog.assert_called_once_with("z", -0.015, 2500)
         assert not controls.jog_buttons["x", 1].isEnabled()
         assert window.printer.hardware_busy
         assert not controls.connect_button.isEnabled()
@@ -53,18 +61,24 @@ def test_manual_controls_dispatch_minimum_jog_and_hide_stale_force(qtbot, tmp_pa
         assert not controls.jog_buttons["z", -1].isEnabled()
         assert controls.jog_buttons["z", 1].isEnabled()
 
+        tabs.setCurrentIndex(0)
+        end_manual_jog.assert_called_once()
+
     window.close()
 
 
-@pytest.mark.parametrize(("axis", "distance", "line", "after"), [
-    ("x", 0.06, "G1 X0.060 Y0.000 F300", (90.06, 110, 30)),
-    ("y", -0.06, "G1 X0.000 Y-0.060 F300", (90, 109.94, 30)),
-    ("z", -0.015, "G1 Z-0.015 F120", (90, 110, 29.985)),
-    ("z", -0.014, None, (90, 110, 30)),
-    ("z", -0.02, None, (90, 110, 30)),
+@pytest.mark.parametrize(("axis", "distance", "force", "limit", "line", "after"), [
+    ("x", 0.06, 0, 100, "G1 X0.060 Y0.000 F300", (90.06, 110, 30)),
+    ("y", -0.06, 0, 100, "G1 X0.000 Y-0.060 F300", (90, 109.94, 30)),
+    ("z", -0.015, 0, 100, "G1 Z-0.015 F120", (90, 110, 29.985)),
+    ("z", -0.015, 1800, 2500, "G1 Z-0.015 F120", (90, 110, 29.985)),
+    ("z", -0.014, 0, 100, None, (90, 110, 30)),
+    ("z", -0.02, 110, 100, None, (90, 110, 30)),
+    ("z", -0.02, 2600, 2500, None, (90, 110, 30)),
+    ("z", -0.02, 0, 3001, None, (90, 110, 30)),
 ])
 def test_manual_jog_from_ipc_preserves_gcode_precision_and_checks_force(
-        monkeypatch, axis, distance, line, after):
+        monkeypatch, axis, distance, force, limit, line, after):
     commands = []
     positions = iter([(90, 110, 30), after])
     monkeypatch.setattr(GUI, "read_position", lambda: next(positions))
@@ -81,12 +95,17 @@ def test_manual_jog_from_ipc_preserves_gcode_precision_and_checks_force(
     app.link = SimpleNamespace(send_goto_done=done)
     app._creep_cancel = threading.Event()
     app._tared = True
-    app.gauge = SimpleNamespace(force_g=lambda n: 5000 if distance == -0.02 else 0)
+    app.gauge = SimpleNamespace(force_g=lambda n: force)
     app.motion = SimpleNamespace(pending=0, halt=lambda: None)
-    app.on_link_message({"type": "manual_jog", "axis": axis, "distance": distance})
+    app._manual_trip_g = 0
+    app.on_link_message({"type": "manual_jog", "axis": axis, "distance": distance, "force_limit_g": limit})
     assert finished.wait(2)
     with gantry_controls._lock:  # wait for the worker to release the printer
         assert commands == (["G91", line, "M400", "G90"] if line else [])
     [[label, ok, _]] = replies
     assert label == MANUAL_JOG
     assert ok == bool(line)
+    if ok and axis == "z":
+        assert app._manual_trip_g == limit
+        app.on_link_message({"type": "end_manual_jog"})
+        assert app._manual_trip_g == 0

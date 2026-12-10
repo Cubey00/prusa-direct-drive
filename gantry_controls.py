@@ -667,7 +667,8 @@ def emergency_drop(gauge, release_g=50.0, window=16, max_drop=30.0):
 
 
 def force_guard(gauge, trip_g=500.0, release_g=50.0, window=16, on_trip=None, stop_event=None,
-                max_drop=30.0, on_telemetry=None, max_age_s=None, homing_trip_g=None):
+                max_drop=30.0, on_telemetry=None, max_age_s=None, homing_trip_g=None,
+                manual_trip_g=None):
     """Start a background thread that runs emergency_drop() whenever |force| > trip_g.
     Only start it after the gauge has been tared, or the raw offset trips it.
     One trip drops at most `max_drop` mm, and then the guard waits: it drops again only after a new
@@ -684,6 +685,8 @@ def force_guard(gauge, trip_g=500.0, release_g=50.0, window=16, on_trip=None, st
     pickup (high_guard) presses into the holder's magnets: the guard then trips only above
     homing_trip_g (default [forces] guard_homing_trip_g, 2000 g), and lost telemetry
     does not stop the homing.
+    When provided, manual_trip_g() can temporarily raise the normal threshold for manual jogging.
+    A zero value restores the normal threshold. The homing and pickup threshold takes precedence.
     Returns the event that ends the guard when set."""
     stop_event = stop_event or threading.Event()
     homing_trip_g = HOMING_TRIP_G if homing_trip_g is None else homing_trip_g
@@ -713,7 +716,10 @@ def force_guard(gauge, trip_g=500.0, release_g=50.0, window=16, on_trip=None, st
                 time.sleep(0.005)
                 continue
             f = abs(gauge.force_g(window) or 0)
-            level = homing_trip_g if (_homing.is_set() or _high_guard.is_set()) else trip_g
+            if _homing.is_set() or _high_guard.is_set():
+                level = homing_trip_g
+            else:
+                level = max(trip_g, manual_trip_g()) if manual_trip_g is not None else trip_g
             if not armed:
                 was_under = was_under or f <= level
                 if was_under and _moves[0] != moves_at_drop:

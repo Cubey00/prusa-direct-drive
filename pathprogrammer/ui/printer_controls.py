@@ -3,12 +3,14 @@ from PySide6.QtCore import Qt, Signal
 from PySide6.QtWidgets import (QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel,
                                QPushButton, QVBoxLayout, QWidget)
 
-from ..ipc import JOG_MAX_MM, JOG_MIN_MM
+from loadcell_cal import MAX_G as CALIBRATION_MAX_G
+from machine_settings import SETTINGS
+from ..ipc import JOG_MAX_MM, JOG_MIN_MM, MANUAL_JOG_MAX_FORCE_G
 
 
 class PrinterControls(QWidget):
     connection_requested = Signal()
-    jog_requested = Signal(str, float)
+    jog_requested = Signal(str, float, float)
     stop_requested = Signal()
 
     def __init__(self):
@@ -24,6 +26,19 @@ class PrinterControls(QWidget):
         self.status.setWordWrap(True)
         self.force = QLabel()
         self.force.setStyleSheet("font-size: 24px; font-weight: bold;")
+
+        self.force_limit = QDoubleSpinBox()
+        self.force_limit.setDecimals(1)
+        self.force_limit.setRange(1, MANUAL_JOG_MAX_FORCE_G)
+        self.force_limit.setSingleStep(100)
+        self.force_limit.setValue(SETTINGS.forces.jog_stop_g)
+        self.force_limit.setSuffix(" g")
+        self.force_limit.setKeyboardTracking(False)
+        self.force_limit.setAccessibleName("Bed-up limit")
+        self.force_limit.setToolTip(
+            "Applies on the next bed-up jog. A limit above the normal emergency drop threshold "
+            "also raises that threshold while Printer Controls is active.")
+        self.calibration_note = QLabel(f"Readings above {CALIBRATION_MAX_G / 1000:g} kg are estimates.")
 
         bar = QHBoxLayout()
         bar.addWidget(self.connect_button)
@@ -62,6 +77,14 @@ class PrinterControls(QWidget):
         layout.addLayout(bar)
         layout.addWidget(QLabel("Strain gauge"))
         layout.addWidget(self.force)
+        force_row = QHBoxLayout()
+        limit_label = QLabel("Bed-up limit")
+        limit_label.setBuddy(self.force_limit)
+        force_row.addWidget(limit_label)
+        force_row.addWidget(self.force_limit)
+        force_row.addStretch()
+        layout.addLayout(force_row)
+        layout.addWidget(self.calibration_note)
         layout.addSpacing(12)
         layout.addLayout(grid)
         layout.addWidget(self.status)
@@ -71,7 +94,8 @@ class PrinterControls(QWidget):
     def _jog(self, axis, sign):
         step = self.steps[axis]
         step.interpretText()
-        self.jog_requested.emit(axis, sign * step.value())
+        self.force_limit.interpretText()
+        self.jog_requested.emit(axis, sign * step.value(), self.force_limit.value())
 
     def refresh(self, *, connected, starting, moving, blocked, force):
         self.connect_button.setText("Disconnect printer" if connected or starting else "Connect printer")
@@ -79,8 +103,12 @@ class PrinterControls(QWidget):
         self.connection.setText("Connected" if connected else
                                 "Connecting…" if starting else "Disconnected")
         self.stop_button.setEnabled(connected and moving)
+        self.force_limit.setEnabled(not moving)
         for (axis, sign), button in self.jog_buttons.items():
             button.setEnabled(connected and not moving and not blocked and
                               (axis != "z" or sign > 0 or force is not None))
+        self.calibration_note.setVisible(
+            self.force_limit.value() > CALIBRATION_MAX_G or
+            (force is not None and abs(force) > CALIBRATION_MAX_G))
         self.force.setText(f"{force:+.1f} g" if force is not None else "No live reading")
         self.force.setToolTip("Live tared force" if force is not None else "Waiting for fresh load cell data")
