@@ -17,7 +17,13 @@ def window(qtbot, tmp_path):
 def test_page_preserves_existing_workflows(window):
     tabs = window.centralWidget()
     assert isinstance(tabs, QTabWidget)
-    assert tabs.tabText(1) == "Focus-Field MTF"
+    assert not tabs.isTabVisible(tabs.indexOf(window.focusfield))
+    assert tabs.isTabVisible(tabs.indexOf(window.guided_focusfield))
+    assert tabs.isTabVisible(tabs.indexOf(window.repeatability))
+    modes = window.repeatability.modes
+    visible_modes = [modes.tabText(i) for i in range(modes.count()) if modes.isTabVisible(i)]
+    assert visible_modes == ["Camera XY"]
+    assert modes.currentWidget() is window.repeatability.optical
     assert window.plates is not None and window.printer is not None
     assert window.left.calib_btn is not None and window.run.execute_btn is not None
     assert window.focusfield.simulate.isChecked()

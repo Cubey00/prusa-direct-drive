@@ -1,11 +1,12 @@
-"""Manual printer movement and the live load cell reading."""
+"""Manual printer movement, live force, and shared camera controls."""
 from PySide6.QtCore import Qt, Signal
-from PySide6.QtWidgets import (QDoubleSpinBox, QGridLayout, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QDoubleSpinBox, QGridLayout, QGroupBox, QHBoxLayout, QLabel,
                                QPushButton, QVBoxLayout, QWidget)
 
 from loadcell_cal import MAX_G as CALIBRATION_MAX_G
 from machine_settings import SETTINGS
 from ..ipc import JOG_MAX_MM, JOG_MIN_MM, MANUAL_JOG_MAX_FORCE_G
+from .force_graph import ForceGraph
 
 
 class PrinterControls(QWidget):
@@ -73,22 +74,32 @@ class PrinterControls(QWidget):
                 self.jog_buttons[axis, sign] = button
         grid.setColumnStretch(4, 1)
 
-        layout = QVBoxLayout(self)
-        layout.addLayout(bar)
-        layout.addWidget(QLabel("Strain gauge"))
-        layout.addWidget(self.force)
+        gauge = QGroupBox("Strain gauge")
+        gauge_layout = QVBoxLayout(gauge)
+        gauge_layout.addWidget(self.force)
         force_row = QHBoxLayout()
         limit_label = QLabel("Bed-up limit")
         limit_label.setBuddy(self.force_limit)
         force_row.addWidget(limit_label)
         force_row.addWidget(self.force_limit)
         force_row.addStretch()
-        layout.addLayout(force_row)
-        layout.addWidget(self.calibration_note)
-        layout.addSpacing(12)
-        layout.addLayout(grid)
-        layout.addWidget(self.status)
-        layout.addStretch()
+        gauge_layout.addLayout(force_row)
+        gauge_layout.addWidget(self.calibration_note)
+        self.force_graph = ForceGraph()
+        self.force_graph.empty_text = "Waiting for live load cell data."
+        gauge_layout.addWidget(self.force_graph, 1)
+
+        movement = QVBoxLayout()
+        movement.addLayout(bar)
+        movement.addLayout(grid)
+        movement.addWidget(self.status)
+        movement.addWidget(gauge, 1)
+
+        camera = QGroupBox("Live camera")
+        self.camera_layout = QVBoxLayout(camera)
+        layout = QHBoxLayout(self)
+        layout.addLayout(movement, 2)
+        layout.addWidget(camera, 3)
         self.refresh(connected=False, starting=False, moving=False, blocked=False, force=None)
 
     def _jog(self, axis, sign):

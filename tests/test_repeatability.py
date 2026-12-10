@@ -23,6 +23,8 @@ def panel(qtbot, tmp_path, monkeypatch):
     window = MainWindow(settings)
     qtbot.addWidget(window)
     tab = window.repeatability
+    tab.modes.setTabVisible(0, True)  # Exercise the Dial gauges UI in these tests.
+    tab.modes.setCurrentIndex(0)
     window.centralWidget().setCurrentWidget(tab)
     window.show()
     tab.folder.setText(str(tmp_path))
@@ -63,6 +65,8 @@ def test_saved_sequence_can_be_opened_edited_and_run(panel, qtbot, tmp_path, mon
 
     reopened = RepeatabilityPanel(tmp_path, lambda simulate: None)
     qtbot.addWidget(reopened)
+    reopened.modes.setTabVisible(0, True)
+    reopened.modes.setCurrentIndex(0)
     reopened.show()
     reopened.simulate.setChecked(False)
     reopened.open_sequence_btn.click()

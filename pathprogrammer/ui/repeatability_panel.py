@@ -229,6 +229,7 @@ class RepeatabilityPanel(QWidget):
         self.modes = QTabWidget()
         self.modes.addTab(manual, "Dial gauges")
         self.modes.addTab(self.optical, "Camera XY")
+        self.modes.setTabVisible(self.modes.indexOf(manual), False)
         tabs = QVBoxLayout(self)
         tabs.setContentsMargins(0, 0, 0, 0)
         tabs.addWidget(self.modes)
