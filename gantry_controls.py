@@ -582,7 +582,8 @@ def home_xy(*, cancel=None, sensor_ok=False):
         _homing.clear()
 
 
-def move_relative(dx=0.0, dy=0.0, dz=0.0, XYfeed=XYFEEDRATE, Zfeed=ZFEEDRATE, label="a jog move"):
+def move_relative(dx=0.0, dy=0.0, dz=0.0, XYfeed=XYFEEDRATE, Zfeed=ZFEEDRATE, label="a jog move",
+                  *, precision=2, cancel=None):
     """Relative move; XY and Z are separate so Z can have a lower speed cap."""
     with _lock, activity(label):
         if _stop.is_set():
@@ -590,10 +591,10 @@ def move_relative(dx=0.0, dy=0.0, dz=0.0, XYfeed=XYFEEDRATE, Zfeed=ZFEEDRATE, la
         _send("G91")
         try:
             if dx or dy:
-                _send(f"G1 X{dx:.2f} Y{dy:.2f} F{XYfeed}")
+                _send(f"G1 X{dx:.{precision}f} Y{dy:.{precision}f} F{XYfeed}", cancel=cancel)
             if dz:
-                _send(f"G1 Z{dz:.2f} F{Zfeed}")
-            _send("M400", timeout=60)          # wait for motion to complete
+                _send(f"G1 Z{dz:.{precision}f} F{Zfeed}", cancel=cancel)
+            _send("M400", timeout=60, cancel=cancel)   # wait for motion to complete
         finally:
             _send("G90")                       # ALWAYS return to absolute
 

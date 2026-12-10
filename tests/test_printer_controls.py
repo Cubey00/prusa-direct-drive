@@ -1,0 +1,92 @@
+import threading
+from types import SimpleNamespace
+from unittest.mock import Mock
+
+import pytest
+from PySide6.QtCore import QSettings
+
+import GUI
+import gantry_controls
+from pathprogrammer import acquisition
+from pathprogrammer.ipc import MANUAL_JOG
+from pathprogrammer.ui.main_window import MainWindow
+
+
+def test_manual_controls_dispatch_minimum_jog_and_hide_stale_force(qtbot, tmp_path, monkeypatch):
+    window = MainWindow(QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat))
+    qtbot.addWidget(window)
+    controls = window.printer_controls
+    tabs = window.centralWidget()
+    assert tabs.tabText(tabs.indexOf(controls)) == "Printer Controls"
+    assert not controls.jog_buttons["z", -1].isEnabled()
+
+    jog = Mock(return_value=True)
+    halt = Mock(return_value=True)
+    monkeypatch.setattr(window.server, "manual_jog", jog)
+    monkeypatch.setattr(window.server, "halt", halt)
+    with monkeypatch.context() as link:
+        link.setattr(window.server, "conn", object())
+        link.setattr(window.server, "is_running", lambda: True)
+
+        window.on_calibrator_message({"type": "force", "g": 12.4})
+        window._refresh_printer_controls()
+        assert controls.force.text() == "+12.4 g"
+        assert controls.connect_button.text() == "Disconnect printer"
+
+        controls.steps["z"].setValue(0)
+        controls.jog_buttons["z", -1].click()
+        jog.assert_called_once_with("z", -0.015)
+        assert not controls.jog_buttons["x", 1].isEnabled()
+        assert window.printer.hardware_busy
+        assert not controls.connect_button.isEnabled()
+        controls.stop_button.click()
+        halt.assert_called_once()
+
+        window.on_calibrator_message({"type": "goto_done", "label": MANUAL_JOG, "ok": False,
+                                      "message": "Jog stopped."})
+        assert "Jog stopped" in controls.status.text()
+        assert not window.printer.hardware_busy
+
+        window._live_force_at = acquisition.now() - window.LIVE_FORCE_MAX_AGE_S - 1
+        window._refresh_printer_controls()
+        assert controls.force.text() == "No live reading"
+        assert not controls.jog_buttons["z", -1].isEnabled()
+        assert controls.jog_buttons["z", 1].isEnabled()
+
+    window.close()
+
+
+@pytest.mark.parametrize(("axis", "distance", "line", "after"), [
+    ("x", 0.06, "G1 X0.060 Y0.000 F300", (90.06, 110, 30)),
+    ("y", -0.06, "G1 X0.000 Y-0.060 F300", (90, 109.94, 30)),
+    ("z", -0.015, "G1 Z-0.015 F120", (90, 110, 29.985)),
+    ("z", -0.014, None, (90, 110, 30)),
+    ("z", -0.02, None, (90, 110, 30)),
+])
+def test_manual_jog_from_ipc_preserves_gcode_precision_and_checks_force(
+        monkeypatch, axis, distance, line, after):
+    commands = []
+    positions = iter([(90, 110, 30), after])
+    monkeypatch.setattr(GUI, "read_position", lambda: next(positions))
+    monkeypatch.setattr(gantry_controls, "_send", lambda cmd, **kwargs: commands.append(cmd))
+    monkeypatch.setattr(GUI, "telemetry_problem", lambda gauge: None)
+    finished = threading.Event()
+    replies = []
+
+    def done(*args):
+        replies.append(args)
+        finished.set()
+
+    app = GUI.App.__new__(GUI.App)
+    app.link = SimpleNamespace(send_goto_done=done)
+    app._creep_cancel = threading.Event()
+    app._tared = True
+    app.gauge = SimpleNamespace(force_g=lambda n: 5000 if distance == -0.02 else 0)
+    app.motion = SimpleNamespace(pending=0, halt=lambda: None)
+    app.on_link_message({"type": "manual_jog", "axis": axis, "distance": distance})
+    assert finished.wait(2)
+    with gantry_controls._lock:  # wait for the worker to release the printer
+        assert commands == (["G91", line, "M400", "G90"] if line else [])
+    [[label, ok, _]] = replies
+    assert label == MANUAL_JOG
+    assert ok == bool(line)
