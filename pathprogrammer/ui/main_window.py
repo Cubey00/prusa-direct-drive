@@ -19,6 +19,7 @@ from .collapsible import CollapsibleBox
 from .led_ring_controls import PENDING_MESSAGE
 from .photo_panel import PhotoPanel
 from .measure_box import MeasureBox
+from .printer_controls import PrinterControls
 from .. import acquisition, measure, run_folder, run_manifest, run_status, tactile_mnist
 from ..mnist_grid import write_grid_contact_sheet
 from .dock_settings import DockXDialog
@@ -32,7 +33,7 @@ from .. import calibration, config, program as prog_mod
 from ..executor import ExecutorWorker
 from ..face_render import ShadedTopRenderer
 from ..hardware import PrinterHardware, SimHardware
-from ..ipc import CalibratorServer
+from ..ipc import CalibratorServer, MANUAL_JOG
 from ..model_io import Orientation, face_size, load_model, oriented_mesh
 from ..program import Program, RunSettings, TouchMode
 from .face_view import FaceView
@@ -247,11 +248,17 @@ class MainWindow(QMainWindow):
         self._close_after_repeatability = False
         self._repeatability_camera = False
         self._repeatability_physical = False
+        self.printer_controls = PrinterControls()
+        self.printer_controls.connection_requested.connect(self._toggle_manual_connection)
+        self.printer_controls.jog_requested.connect(self._manual_jog)
+        self.printer_controls.stop_requested.connect(self._stop_manual_jog)
+
         tabs = QTabWidget()
         tabs.addTab(split, "Print, calibration & touch")
         tabs.addTab(self.focusfield, "Focus-Field MTF")
         tabs.addTab(self.repeatability, "Positioning Repeatability")
         tabs.addTab(self.guided_focusfield, "Focus-Field MTF (Guided)")
+        tabs.addTab(self.printer_controls, "Printer Controls")
         tabs.currentChanged.connect(self._focusfield_tab_changed)
         self.setCentralWidget(tabs)
 
@@ -355,6 +362,9 @@ class MainWindow(QMainWindow):
             self.restoreGeometry(geo)
         else:
             self.resize(1600, 900)
+        self._manual_refresh_timer = QTimer(self)
+        self._manual_refresh_timer.timeout.connect(self._refresh_printer_controls)
+        self._manual_refresh_timer.start(100)
 
     def _selected_plate(self):
         """(G-code path or None, label) of the plate selected in the Print plates box."""
@@ -594,6 +604,8 @@ class MainWindow(QMainWindow):
 
     def start_calibration(self):
         """'Start calibration': the step-by-step window; it starts the calibrator when needed."""
+        if self._measuring == MANUAL_JOG:
+            return
         if self._change_refused("the calibration", "Wait for benchmark motion to finish before calibrating."):
             return
         if self._focusfield_hardware_active:
@@ -631,6 +643,60 @@ class MainWindow(QMainWindow):
             QMessageBox.critical(self, "Calibrator", f"Could not start {config.GUI_SCRIPT.name}:\n{e}")
             return
         self.left.link_label.setText("Calibrator starting...")
+
+    def _manual_printer_busy(self):
+        status = self.printer.status
+        return (self._focusfield_hardware_active or self.repeatability.active or
+                self.thread is not None or self.autocal.active or self._proc is not None or
+                self._seq is not None or self._measuring not in (None, MANUAL_JOG) or
+                self.printer._busy or (status is not None and status.active) or
+                (self.wizard is not None and self.wizard.isVisible()))
+
+    def _refresh_printer_controls(self):
+        connected = getattr(self.server, "conn", None) is not None
+        running = self.server.is_running()
+        moving = self._measuring == MANUAL_JOG
+        if moving and not running:
+            self._measure_done("The printer connection closed during the jog.", "error")
+            moving = False
+        force = None
+        if connected and self._live_force and acquisition.now() - self._live_force_at <= self.LIVE_FORCE_MAX_AGE_S:
+            force = self._force_or_none(self._live_force[-1])
+        self.printer_controls.refresh(connected=connected, starting=running and not connected,
+                                      moving=moving, blocked=self._manual_printer_busy(), force=force)
+
+    def _toggle_manual_connection(self):
+        if self._measuring or self._manual_printer_busy():
+            return
+        self.printer_controls.status.clear()
+        if self.server.is_running():
+            self.server.quit_calibrator()
+            self._needs_home = True
+            self._live_force.clear()
+        else:
+            self.open_calibrator()
+        self._refresh_printer_controls()
+
+    def _manual_jog(self, axis, distance):
+        if self._measuring or self._manual_printer_busy():
+            return
+        if not self.server.manual_jog(axis, distance):
+            self.printer_controls.status.setText("Printer connection is unavailable.")
+            return
+        self._invalidate_benchmark_plan()
+        self._measuring = MANUAL_JOG
+        self._hovering = False
+        self._set_contact(None)
+        self._set_measure_buttons(False)
+        self.printer.hardware_busy = True
+        self.printer.refresh()
+        self.printer_controls.status.setText(f"Jogging {axis.upper()} {distance:+.3f} mm…")
+        self._arm_measure_timeout(240000)
+        self._refresh_printer_controls()
+
+    def _stop_manual_jog(self):
+        if self._measuring == MANUAL_JOG and self.server.halt():
+            self.printer_controls.status.setText("Stopping…")
 
     # ---------------- run lock (follow-up #5) ----------------
     # While a measuring procedure runs (self._proc), everything its run_manifest.json records stays as
@@ -2270,6 +2336,10 @@ class MainWindow(QMainWindow):
     def _measure_done(self, text, level):
         was = self._measuring
         self._measuring = None
+        if was == MANUAL_JOG:
+            self.printer.hardware_busy = False
+            self.printer.refresh()
+            self.printer_controls.status.setText(text)
         q = self._seq
         if (q is not None and level == "error" and q["stage"] == "pickup" and was == "sensor pickup"
                 and dock.sensor_in_holder() and q.get("pickup_tries", 0) < self.SEQ_PICKUP_RETRIES):
@@ -2423,13 +2493,23 @@ class MainWindow(QMainWindow):
                 self._measure_done("The printer connection was closed.", "error")
 
     def on_calibrator_message(self, msg):
+        kind = msg.get("type")
+        if kind == "goto_done" and msg.get("label") == MANUAL_JOG:
+            if self._measuring == MANUAL_JOG:
+                self._measure_done(msg.get("message", ""), "ok" if msg.get("ok") else "error")
+                self._refresh_printer_controls()
+            return
+        if kind == "status" and self._measuring == MANUAL_JOG:
+            self.printer_controls.status.setText(msg.get("message", ""))
+            return
+        if kind == "status" and not msg.get("ok") and self.printer_controls.isVisible():
+            self.printer_controls.status.setText(msg.get("message", ""))
         if self.autocal.active:
             self.autocal.on_message(msg)
         self._measure_message(msg)
         first = self.wizard.sequence()[0] if self.wizard is not None else calibration.POINTS[0]
         if msg.get("type") == "goto_done" and msg.get("ok") and msg.get("label") in (first, HOME_LABEL):
             self._needs_home = False          # the wizard homed X/Y on its way to its first cone
-        kind = msg.get("type")
         if kind == "force":
             try:
                 g = float(msg["g"])
@@ -2561,6 +2641,8 @@ class MainWindow(QMainWindow):
         return prog, errors
 
     def execute(self):
+        if self._measuring == MANUAL_JOG:
+            return
         if self._focusfield_hardware_active:
             QMessageBox.warning(self, "Printer in use", "An optical scan owns the printer and camera.")
             return
@@ -2658,6 +2740,9 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Run ended", f"{summary.outcome}: {summary.message}")
 
     def stop(self):
+        if self._measuring == MANUAL_JOG:
+            self._stop_manual_jog()
+            return
         if self.repeatability.active:
             self.repeatability.stop_run()
             return
@@ -2805,6 +2890,8 @@ class MainWindow(QMainWindow):
                 e.ignore()
                 return
             self.plates.shutdown()
+        self._stop_manual_jog()
+        self._manual_refresh_timer.stop()
         self.printer.shutdown()
         printer_watch.stop_usb_watch()
         self.photo.shutdown()

@@ -1,5 +1,6 @@
 #GUI
 import argparse
+import math
 from datetime import datetime
 import threading
 import time
@@ -299,6 +300,9 @@ class App:
             self._creep_cancel.set()
             self.motion.halt()
             quickstop()
+            return
+        if kind == "manual_jog":
+            self.link_manual_jog(msg)
             return
         if kind == "jog":
             self.link_jog(msg)
@@ -680,6 +684,61 @@ class App:
             finally:
                 gantry_lock.release()      # held since _wait_for_printer
                 self.root.after(0, self.update_position_labels)
+        threading.Thread(target=work, daemon=True).start()
+
+    def link_manual_jog(self, msg):
+        from gantry_controls import move_relative
+        from pathprogrammer.ipc import JOG_MIN_MM, JOG_MAX_MM, MANUAL_JOG
+
+        def done(ok, text):
+            self.link.send_goto_done(MANUAL_JOG, ok, text)
+
+        axis = msg.get("axis")
+        try:
+            distance = round(float(msg["distance"]), 3)
+            minimum = JOG_MIN_MM[axis]
+        except (KeyError, TypeError, ValueError):
+            return done(False, "Invalid jog request.")
+        if not minimum <= abs(distance) <= JOG_MAX_MM:
+            return done(False, f"{axis.upper()} step must be {minimum:g}–{JOG_MAX_MM:g} mm.")
+
+        self._creep_cancel.clear()
+
+        def work():
+            # A manual click should never queue behind another workflow or metrics setup.
+            if not gantry_lock.acquire(blocking=False):
+                return done(False, f"The printer is busy with {busy_text()}.")
+            try:
+                if self.motion.pending:
+                    return done(False, "Wait for the other jog to finish.")
+                index = "xyz".index(axis)
+                before = read_position()
+                low, high = (*SETTINGS.printer.travel, (0, SETTINGS.printer.z_max))[index]
+                if not low <= round(before[index] + distance, 3) <= high:
+                    return done(False, f"{axis.upper()} target is outside the configured travel ({low:g}–{high:g} mm).")
+                fresh = self._tared and telemetry_problem(self.gauge) is None
+                force = self.gauge.force_g(GUARD_WINDOW) if fresh else None
+                refusal = bed_up_refusal(distance if axis == "z" else 0, force, SETTINGS.forces.jog_stop_g)
+                if refusal:
+                    return done(False, refusal)
+                self.motion.halt()       # discard the calibration jogger's cached target
+                delta = tuple(distance if a == axis else 0 for a in "xyz")
+                move_relative(*delta, XYfeed=300, Zfeed=120, label=MANUAL_JOG, precision=3,
+                              cancel=self._creep_cancel)
+                after = read_position()
+                if self._creep_cancel.is_set():
+                    return done(False, "Jog stopped.")
+                if math.isclose(after[index], before[index], abs_tol=0.001):
+                    return done(False, f"No {axis.upper()} movement reported. Check homing and travel limits.")
+                coordinates = "  ".join(f"{a} {v:.3f}" for a, v in zip("XYZ", after))
+                done(True, f"Position (mm)   {coordinates}")
+            except InterruptedError:
+                done(False, "Jog stopped.")
+            except Exception as e:
+                done(False, f"Jog failed: {e}")
+            finally:
+                gantry_lock.release()
+
         threading.Thread(target=work, daemon=True).start()
 
     def link_jog(self, msg):
