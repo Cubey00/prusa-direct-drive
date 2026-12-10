@@ -45,8 +45,10 @@ Message contract (dicts, all with "v": 1):
         label "home x/y"
     {"v": 1, "type": "jog", "dx": float, "dy": float, "dz": float, "feed": float}
         small relative move (mm, feed in mm/min) for fine-tuning onto a cone
-    {"v": 1, "type": "manual_jog", "axis": "x" | "y" | "z", "distance": float}
-        single-axis jog in mm; answered with "goto_done", label "manual jog"
+    {"v": 1, "type": "manual_jog", "axis": "x" | "y" | "z", "distance": float, "force_limit_g": float}
+        single-axis jog in mm with a bed-up force limit; answered with "goto_done", label "manual jog"
+    {"v": 1, "type": "end_manual_jog"}
+        restore the normal force guard after leaving Printer Controls
     {"v": 1, "type": "request_position", "point": "F1" | "F2" | "F3"}
     {"v": 1, "type": "quit"}                                    close the calibrator (it runs hidden)
     {"v": 1, "type": "creep", "fast_mm": float, "max_mm": float, ["fast_speed": mm/s, "speed": mm/s, "min_z": float]}
@@ -78,6 +80,7 @@ MANUAL_JOG = "manual jog"
 # CORE One with 2GT belts: six steps per planned G1, 100 steps/mm for X/Y and 400 for Z.
 JOG_MIN_MM = {"x": 0.060, "y": 0.060, "z": 0.015}
 JOG_MAX_MM = 10.0
+MANUAL_JOG_MAX_FORCE_G = 3000.0
 GUARD_STATUS = "Force guard"     # start of the "status" message when the force guard dropped the bed
 TELEMETRY_STATUS = "Load cell telemetry"   # start of the "status" when the load cell data was lost / is back
 KEY_ENV = "PRINTERPROJECT_LINK_KEY"
@@ -241,8 +244,12 @@ class CalibratorServer:
     def jog(self, dx, dy, dz, feed):
         return self.send(jog_msg(dx, dy, dz, feed))
 
-    def manual_jog(self, axis, distance):
-        return self.send({"v": VERSION, "type": "manual_jog", "axis": axis, "distance": distance})
+    def manual_jog(self, axis, distance, force_limit_g):
+        return self.send({"v": VERSION, "type": "manual_jog", "axis": axis, "distance": distance,
+                          "force_limit_g": force_limit_g})
+
+    def end_manual_jog(self):
+        return self.send({"v": VERSION, "type": "end_manual_jog"})
 
     def request_position(self, point):
         return self.send(request_position_msg(point))

@@ -1,5 +1,8 @@
 """The force guard drops the bed at most [forces] guard_drop_mm, also when the force stays high (drift)."""
+import threading
 import time
+
+import pytest
 
 import gantry_controls as gc
 import machine_settings
@@ -200,3 +203,30 @@ def test_during_the_sensor_pickup_the_guard_also_uses_the_homing_level(monkeypat
 
 def test_the_homing_trip_level_comes_from_the_settings():
     assert gc.HOMING_TRIP_G == machine_settings.SETTINGS.forces.guard_homing_trip_g == 2000.0
+
+
+@pytest.mark.parametrize(("reset_limit", "force", "expected"), [
+    (2500, 2600, 2500),
+    (0, 1800, 1200),
+])
+def test_manual_force_limit_raises_and_restores_the_emergency_threshold(monkeypatch, reset_limit, force, expected):
+    gauge = SwitchGauge(force=1800)
+    sample_read, tripped = threading.Event(), threading.Event()
+
+    def force_g(_window):
+        sample_read.set()
+        return gauge.force
+
+    gauge.force_g = force_g
+    monkeypatch.setattr(gc, "emergency_drop", lambda *_args, **_kwargs: None)
+    manual_limit = 2500
+    stop = gc.force_guard(gauge, trip_g=1200, manual_trip_g=lambda: manual_limit, on_trip=tripped.set)
+    try:
+        assert sample_read.wait(2)
+        assert not tripped.wait(0.05)
+        manual_limit = reset_limit
+        gauge.force = force
+        assert tripped.wait(2)
+        assert gc.last_trip["level_g"] == expected
+    finally:
+        stop.set()
