@@ -35,9 +35,10 @@ power with the lid open; see [sleep prevention and validation](docs/sleep-preven
 
 | Item | Notes |
 |---|---|
-| Prusa **Core One** with the **team firmware** | Separate repository `Cubey00/prusa-direct-drive-firmware` (6.10.x). It contains the immediate M410 stop and the travel limits of the spacer blocks. Standard Prusa firmware does **not** work for moving, calibrating and touching. |
+| Prusa **Core One** with the **team firmware** | Separate repository `Cubey00/prusa-direct-drive-firmware` (6.10.1xx). It contains the immediate M410 stop and the travel limits of the spacer blocks. Standard Prusa firmware does **not** work for moving, calibrating and touching. How to put it on the printer: [Printer firmware](#printer-firmware-once-per-printer). |
 | Spacer block on the X rail end | It stops the head 51 mm early on the right. The front (Y) spacers were removed for the sensor holder, so the nozzle reaches X −2..201 and Y −19..221 (`[printer] travel` in `machine_settings.toml`, the same limits as the team firmware). The software keeps everything inside that. |
-| Tactile sensor on the head bracket | Mounted after printing, taken off before printing. |
+| Tactile sensor + its bracket on the print head | The sensor clicks onto the head with magnets. The head picks it up by itself from its holder after a print (**Pick up sensor head**, or **Print and measure**). The magnets don't let go by themselves: you hang it back in the holder **by hand** before the next print. |
+| **Sensor holder** (magnetic), front-left of the frame | Holds the sensor while the printer prints. The front (Y) spacers were removed to make room for it. Its X is set with **Holder X...** in the Measure box (`[dock]` in `machine_settings.toml`). Never let the head home in front of it: the printer homes Y towards the door first, and the app parks the head to the right of the holder before every print. |
 | IDS camera (USB 3) + 5 V LED lighting | Photo control can drive a WS2812B ring through a Pixel Trinkey. See the [wiring and firmware setup](firmware/pixel_trinkey/README.md). Manual lighting also works. |
 | A Windows laptop (macOS also works, see [docs/macos-setup.md](docs/macos-setup.md)) | |
 | A **USB cable** printer → laptop | Moving, calibrating and touching go over USB. |
@@ -85,6 +86,38 @@ On a Mac, use the [macOS install and camera guide](docs/macos-setup.md) and the
 **Check:** *Printer (PrusaLink)* shows **● Connected**, *Photo control* shows a live image,
 **Mini test set** ends with "All plates sliced", and **More calibration options > Start manual
 calibration** opens its window without a printer error.
+
+### Printer firmware (once per printer)
+
+The printer needs the **team firmware** (repository
+[`Cubey00/prusa-direct-drive-firmware`](https://github.com/Cubey00/prusa-direct-drive-firmware),
+based on Prusa firmware 6.10, versions `6.10.1xx`). A printer that already runs it shows that
+version in its *Info* menu (*Version info*); then there is nothing to do. Otherwise:
+
+1. **Get the code somewhere else**, never inside the `prusa-direct-drive` folder or the folder
+   above it (the two repositories must stay apart):
+   ```bash
+   git clone https://github.com/Cubey00/prusa-direct-drive-firmware.git
+   ```
+2. **Build it for the Core One** (needs Python 3.8+ with `requests`; the script downloads the
+   compiler itself):
+   ```bash
+   cd prusa-direct-drive-firmware
+   python utils/build.py --preset coreone --build-type release
+   ```
+   The firmware file (`.bbf`) ends up in `build/products/`.
+3. **Unlock the printer for custom firmware, once:** Prusa printers only load their own signed
+   firmware until the small *appendix* (safety seal) on the xBuddy board is broken off. Follow
+   Prusa's article [Flashing custom firmware](https://help.prusa3d.com/article/zoiw36imrs-flashing-custom-firmware).
+   This is permanent and affects the warranty: agree on it with the printer's owner first.
+4. **Flash:** put the `.bbf` in the root folder of a FAT32 USB stick, put the stick in the printer
+   and restart it. The printer asks whether to install the firmware: choose **Yes**.
+5. **Check** in the *Info* menu (*Version info*) that the version is the team's `6.10.1xx`, and that the
+   network address is still `192.168.50.2` (after a firmware update it can be reset: see
+   [docs/connecting-the-printer.md](docs/connecting-the-printer.md)).
+
+Do not flash a stick that holds another `.bbf` by accident: when the printer asks at a restart
+whether to install firmware you did not mean to, choose **No**.
 
 ---
 

@@ -67,9 +67,9 @@ In the `prusa-direct-drive` folder:
 python -m pip install -r requirements.txt
 ```
 
-This installs everything the program uses: PySide6 (the windows), numpy, trimesh, pyserial (USB to
-the printer), requests (PrusaLink), tifffile (photos) and the camera's Python packages, `ids_peak`
-and `ids_peak_ipl`.
+This installs everything the program uses, among others PySide6 (the windows), numpy, scipy,
+trimesh, OpenCV, astropy, pyserial (USB to the printer), requests (PrusaLink), tifffile (photos)
+and the camera's Python packages, `ids_peak` and `ids_peak_ipl`.
 
 Do you later get a message like *"No module named …"*? Then run this command again: a package has
 probably been added.
@@ -128,9 +128,11 @@ short:
 
 Your laptop keeps using Wi-Fi (eduroam) for the internet.
 
-> **Firmware:** the program works with the **team firmware** (Core One, 6.10.100, with among other
+> **Firmware:** the program works with the **team firmware** (Core One, 6.10.1xx, with among other
 > things the modified M410 stop and the limits of the spacer blocks). On a printer with standard
-> Prusa firmware, moving, calibrating and touching do not work properly.
+> Prusa firmware, moving, calibrating and touching do not work properly. The printer in the lab
+> already runs it. To put it on another printer (once per printer), see
+> [Printer firmware](README.md#printer-firmware-once-per-printer) in the README.
 
 ## Step 7: create the shortcut
 
@@ -175,34 +177,49 @@ by itself as soon as the printer is connected. The top left of the printer box t
 
 ## After that: how to use the program
 
-1. **Make plates.** In **Print plates**, choose the filament that is in the printer and click
-   **Dataset...** (your own parts) or **Mini test set** (two small test parts). The program
-   divides the parts over plates and slices them. The selected plate is loaded as the model right
-   away.
-2. **Print.** Take the sensor off the print head. Then click the green **Print this plate** button
-   and stay with the printer until the first layer is down.
-3. **Calibrate.** Put the sensor back on the head and click the blue **Calibrate** button: it
-   finds all three cones by itself with touches and photos (camera and light on) and saves them.
-   Under **More calibration options** are the sensor offset (only change it if you are sure it is
-   wrong; the calibration measures it itself), a two-cone calibration and **Start manual
-   calibration** (per cone **Go to cone N**, jog the sensor onto the tip, **Send position of
-   cone N**).
-4. **Measure.** In **Measure**, **Hover 1 cm above point 1** puts the sensor above the first part,
-   **Move very slowly until the sensor touches the object** makes the first touch, **Go 0.1 mm
-   down** presses deeper in steps, and **Go to next point** moves on to the next part.
-   **Do whole measuring procedure** does it all in one go: home X and Y, then for every part on
-   the plate: go above it, first touch, then the set number of steps (each **Down per step** deeper, stopping at **Max force**),
-   with a photo at every step. Each run gets its own folder named after the date and start time,
-   with all photos, `measurements.csv` and `procedure.json` (object, indentation and force per
-   photo). STOP ends it at once.
-5. **Photos.** **Photo control** always shows the live camera image. **Take photo** saves a TIFF
-   in the `photos/` folder. With **Folder...** you choose another folder. Below the image you set
-   the **exposure** (how long the camera collects light per image) and the **gain**. While a first
-   touch exists, the photo name contains the object, the indentation and the force, and a line is
-   added to `measurements.csv`. For a [Pixel Trinkey LED ring](firmware/pixel_trinkey/README.md),
-   choose a color and brightness in **LED ring**, then click **Apply**. Use **0%** to switch it off.
-6. **Touching.** Open **Points in ascending order** and place points on the model. Then start with
-   **Execute program**. The red **STOP** always works.
+The [README](README.md) explains every button. The usual day in short:
+
+1. **Make plates.** In **Print plates**, choose the filament that is in the printer and import:
+   **Dataset...** (your own parts, laid out 8 × 7 on a plate), **Mini test set** (two small test
+   parts), **MNIST 3D…** (Tactile MNIST digits) or **Large object…** (one large object alone on a
+   plate, e.g. a relief map, touched on a grid). The program lays them out with three cones and
+   slices them. The selected plate is loaded as the model right away. A plate you imported before
+   has to be imported again after a layout change (`git pull`).
+2. **Sensor in its holder.** Before every print the sensor hangs in its **magnetic holder** at the
+   front-left of the frame, not on the head. You hang it back there **by hand** after measuring.
+   On a new laptop the program does not know where the sensor is yet: the first **Pick up sensor
+   head** asks you.
+3. **Print and measure (the normal way).** Click **Print and measure** in the Printer box. It
+   prints the plate, waits until the print is finished, picks the sensor up from its holder, homes
+   X and Y again, calibrates the three cones and runs the whole measuring procedure, all by itself.
+   With **Notifications...** your phone gets a message when it is done or when something needs you.
+   Keep the program open and the laptop awake. **Home and measure** does the same for a plate that
+   is already printed and on the bed.
+4. **Or step by step.** **Print this plate** (stay with the printer for the first layer), then
+   **Pick up sensor head** (Measure box), then the blue **Calibrate** (finds all three cones with
+   touches and photos; camera and light on), then **Do whole measuring procedure**. Under **More
+   calibration options** are the sensor offset (the calibration measures it itself), a two-cone
+   calibration and **Start manual calibration**.
+5. **Measure.** **Do whole measuring procedure** homes X and Y, then for every part: goes 3 mm
+   above it, touches it slowly, presses the set number of steps (each **Down per step** deeper,
+   stopping at **Max force**) with a photo at every step, and (with **Slide after deepest touch**
+   in the Printer box) slides 1 mm in +X, −X, +Y and −Y with a photo each. For MNIST and large
+   objects the Measure box shows the grid settings (**Grid spacing**, e.g. 10 mm = a touch every
+   cm) and **Preview touch plan…**. By hand: **Hover 3 mm above point 1**, **Move very slowly
+   until the sensor touches the object**, **Go 0.1 mm down**, **Go to next point**. STOP ends any
+   move at once.
+6. **Results.** Each run gets its own folder named after the date and start time, with all photos,
+   `measurements.csv`, `procedure.json` (per photo the object, indentation, force and position;
+   per part the full load cell trace from 1 s before the first touch to 1 s after the last) and
+   `run_manifest.json` (settings, calibration and software version of that run). Check a folder
+   with `python -m pathprogrammer.validate_run <folder>`.
+7. **Photos and light.** **Photo control** always shows the live camera image. **Take photo**
+   saves a TIFF in `photos/` (or the folder chosen with **Folder...**). Below the image you set
+   the **exposure** and the **gain**. For a [Pixel Trinkey LED ring](firmware/pixel_trinkey/README.md),
+   choose a color and brightness in **LED ring** and click **Apply** (**0%** switches it off), or
+   let **Balance LED ring** pick the color, brightness and exposure for an even image.
+8. **Touch programs.** Open **Points in ascending order**, place points on the model and start
+   with **Execute program**. The red **STOP** always works.
 
 ## Common problems
 
@@ -217,5 +234,11 @@ by itself as soon as the printer is connected. The top left of the printer box t
   anything, the load cell has drifted.
 - **The program does not start after a `git pull`**: run
   `python -m pip install -r requirements.txt` again.
+- **"Sensor: unknown" (red, Measure box)**: the program does not know whether the sensor is on the
+  head or in its holder (new laptop, or a pickup that did not finish). Click **Pick up sensor
+  head** and answer where it is. The printer is not homed while this is unknown.
+- **The head knocks into the holder or a cone when homing**: hang the sensor in its holder and
+  make sure the head is right of the holder before homing; the printer homes Y (towards the door)
+  first.
 - **Settings of the setup** (work area, cones, force limits, sensor offset) are all in
   `machine_settings.toml`. Change them there, nowhere else.
