@@ -121,22 +121,31 @@ def register_chart(gray, chart, *, optical_center_px=None, sensor_pitch=1.0,
     rectified_matrix = None
     detection_image = image
     detection_params = None
-    if lens_calibration is not None and _missing_markers(detected_ids, expected_ids):
-        rectified_matrix, maps = rectification_maps(
-            lens_calibration, sensor_pitch, sensor_offset, (image.shape[1], image.shape[0]))
-        detection_image = cv2.remap(image, *maps, cv2.INTER_LINEAR)
-        corners, ids, _ = detector.detectMarkers(detection_image)
-        detected_ids = ids.ravel().tolist() if ids is not None else []
     if _missing_markers(detected_ids, expected_ids):
-        # Uneven light can break a marker contour at the default threshold.
+        # Fallbacks in order: the rectified image (lens loaded), then a looser
+        # threshold (uneven light can break a marker contour) on the raw image
+        # and on the rectified one. The raw retry also runs with a lens loaded:
+        # rectifying can lose a tag the raw image decodes (2026-12-10, a corner
+        # tag at ~2000 px radius on a 19-11 photo was found raw only).
         params = cv2.aruco.DetectorParameters()
         params.adaptiveThreshConstant += 2
-        retry = cv2.aruco.ArucoDetector(dictionary, params)
-        retry_corners, ids, _ = retry.detectMarkers(detection_image)
-        retry_ids = ids.ravel().tolist() if ids is not None else []
-        if sorted(retry_ids) == expected_ids:
-            corners, detected_ids = retry_corners, retry_ids
-            detection_params = params
+        attempts = [(image, params, False)]
+        if lens_calibration is not None:
+            rectified, maps = rectification_maps(
+                lens_calibration, sensor_pitch, sensor_offset, (image.shape[1], image.shape[0]))
+            rectified_image = cv2.remap(image, *maps, cv2.INTER_LINEAR)
+            attempts = [(rectified_image, None, True), (image, params, False), (rectified_image, params, True)]
+        for attempt_image, attempt_params, is_rectified in attempts:
+            attempt = detector if attempt_params is None else cv2.aruco.ArucoDetector(dictionary, attempt_params)
+            attempt_corners, ids, _ = attempt.detectMarkers(attempt_image)
+            attempt_ids = ids.ravel().tolist() if ids is not None else []
+            if sorted(attempt_ids) == expected_ids:
+                corners, detected_ids = attempt_corners, attempt_ids
+                detection_image, detection_params = attempt_image, attempt_params
+                rectified_matrix = rectified if is_rectified else None
+                break
+            if len(set(attempt_ids) & set(expected_ids)) > len(set(detected_ids) & set(expected_ids)):
+                detected_ids = attempt_ids  # the best partial set names what is missing
     if sorted(detected_ids) != expected_ids:
         missing_ids = sorted(set(expected_ids).difference(detected_ids))
         raise ValueError(
