@@ -57,6 +57,10 @@ Message contract (dicts, all with "v": 1):
     {"v": 1, "type": "step", "mm": float, "stop_g": float, ["min_z": float]}
         bed mm further up (press deeper), M410 at stop_g (touch.press_step). Answered with
         "touch_done" (status ok / limit / overload / aborted / error).
+        Optional "staged": {"target_mm": float, "contact_z": float, "contact_force_g": float}
+        requests a cumulative indentation with guarded correction moves and requires "min_z".
+        Its "touch_done" then carries "staged": {"moves": [...], "stop_reason": str}
+        (touch.press_step: TouchResult.staged_moves / stop_reason).
     {"v": 1, "type": "slide", "dx": float, "dy": float, "feed": float, "label": str}
         Measure: move the head sideways (relative X/Y, mm; feed mm/min) with the sensor pressed in,
         Z unchanged. Answered with "goto_done" (label).
@@ -126,10 +130,12 @@ def creep_msg(fast_mm, max_mm, fast_speed=None, speed=None, *, min_z=None):
     return msg
 
 
-def step_msg(mm, stop_g, *, min_z=None):
+def step_msg(mm, stop_g, *, min_z=None, staged=None):
     msg = {"v": VERSION, "type": "step", "mm": float(mm), "stop_g": float(stop_g)}
     if min_z is not None:
         msg["min_z"] = float(min_z)
+    if staged is not None:
+        msg["staged"] = staged
     return msg
 
 
@@ -266,8 +272,8 @@ class CalibratorServer:
     def creep(self, fast_mm, max_mm, fast_speed=None, speed=None, *, min_z=None):
         return self.send(creep_msg(fast_mm, max_mm, fast_speed, speed, min_z=min_z))
 
-    def step(self, mm, stop_g, *, min_z=None):
-        return self.send(step_msg(mm, stop_g, min_z=min_z))
+    def step(self, mm, stop_g, *, min_z=None, staged=None):
+        return self.send(step_msg(mm, stop_g, min_z=min_z, staged=staged))
 
     def slide(self, dx, dy, feed, label):
         return self.send(slide_msg(dx, dy, feed, label))
@@ -389,10 +395,13 @@ class CalibratorClient:
         return self._send({"v": VERSION, "type": "goto_done", "label": str(label), "ok": bool(ok),
                            "message": str(message)})
 
-    def send_touch_done(self, ok, status, message="", z=None, force_g=None):
-        return self._send({"v": VERSION, "type": "touch_done", "ok": bool(ok), "status": str(status),
-                           "message": str(message), "z": None if z is None else float(z),
-                           "force_g": None if force_g is None else float(force_g)})
+    def send_touch_done(self, ok, status, message="", z=None, force_g=None, staged=None):
+        msg = {"v": VERSION, "type": "touch_done", "ok": bool(ok), "status": str(status),
+               "message": str(message), "z": None if z is None else float(z),
+               "force_g": None if force_g is None else float(force_g)}
+        if staged is not None:
+            msg["staged"] = staged
+        return self._send(msg)
 
     def send_force(self, g, t=None, n=None, samples=None, scale=None, tare=None):
         msg = {"v": VERSION, "type": "force", "g": float(g)}

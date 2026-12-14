@@ -620,7 +620,10 @@ class App:
         try:
             mm, stop_g = float(msg.get("mm", 0.1)), float(msg.get("stop_g", 300.0))
             min_z = float(msg["min_z"]) if "min_z" in msg else None
-        except (TypeError, ValueError):
+            staged = {key: float(msg["staged"][key]) for key in ("target_mm", "contact_z", "contact_force_g")} \
+                if "staged" in msg else None
+        except (KeyError, TypeError, ValueError):
+            self.link.send_touch_done(False, "error", "Invalid indentation step.")
             return
         fo = SETTINGS.forces
         if min_z is not None and not 0 <= min_z <= SETTINGS.printer.z_max:
@@ -628,6 +631,11 @@ class App:
             return
         if not 0 < mm <= 1.0 or not 0 < stop_g < fo.max_force_g:
             self.link.send_touch_done(False, "error", f"Step refused: max 1 mm and the limit below {fo.max_force_g:g} g")
+            return
+        if staged is not None and not (
+                min_z is not None and 0 <= min_z <= staged["contact_z"] <= SETTINGS.printer.z_max
+                and 0 < staged["target_mm"] <= 200 and 0 <= staged["contact_force_g"] < fo.max_force_g):
+            self.link.send_touch_done(False, "error", "Invalid staged indentation target.")
             return
         if not self._tared:
             self.link.send_touch_done(False, "error", "No force data from the load cell yet; wait a moment and try again.")
@@ -641,12 +649,17 @@ class App:
                                                           f"with {busy_text()}.")
                 return
             try:
+                options = {"min_z": min_z} if min_z is not None else {}
+                if staged is not None:
+                    options["staged"] = staged
                 res = press_step(self.gauge, step_mm=mm, stop_g=stop_g, max_force_g=fo.max_force_g,
-                                 cancel=self._creep_cancel, **({"min_z": min_z} if min_z is not None else {}))
+                                 cancel=self._creep_cancel, **options)
                 self.motion.halt()
                 texts = {"overload": f"Too much force ({res.peak_g:.0f} g): stopped.", "aborted": "Stopped."}
+                record = None if staged is None else {"moves": res.staged_moves or [],
+                                                      "stop_reason": res.stop_reason}
                 self.link.send_touch_done(res.status == "ok", res.status, texts.get(res.status, res.message),
-                                          res.end_z, res.final_g)
+                                          res.end_z, res.final_g, staged=record)
                 self.root.after(0, self.update_position_labels)
             finally:
                 gantry_lock.release()      # held since _wait_for_printer

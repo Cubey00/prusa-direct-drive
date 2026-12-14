@@ -26,7 +26,7 @@ import math
 import sys
 from pathlib import Path
 
-from . import run_status
+from . import indentation, run_status
 
 PROCEDURE = "procedure.json"
 MANIFEST = "run_manifest.json"
@@ -327,6 +327,8 @@ def _check_csv(folder, photos, report, new_format):
         if run_status.finite(depth) and (d is None or abs(d - depth) > DEPTH_TOLERANCE_MM):
             report.error(path.name, f"{r['file']}: indentation {r.get('indentation_mm')!r} differs from "
                                     f"{PROCEDURE} ({depth})")
+        if depth is None and d is not None:
+            report.error(path.name, f"{r['file']}: has an indentation although {PROCEDURE} has none")
         # older runs left the force cell empty when the software judged the label invalid
         f_csv = _float(r.get("force_g"))
         judged = "label_valid" in r
@@ -338,6 +340,26 @@ def _check_csv(folder, photos, report, new_format):
             report.error(path.name, f"{r['file']}: has a force although {PROCEDURE} has none")
         if "valid" in r and r["valid"] != ("1" if p.get("valid", True) else "0"):
             report.error(path.name, f"{r['file']}: valid {r['valid']} disagrees with {PROCEDURE}")
+
+
+def _check_staged(photo, name, report):
+    """A staged photo's correction moves (optional keys: older runs have none)."""
+    moves, reason = photo.get("staged_moves"), photo.get("staged_stop_reason")
+    if reason is not None and reason not in indentation.STOP_REASONS:
+        report.error(PROCEDURE, f"{name}: staged_stop_reason {reason!r} is not one of {indentation.STOP_REASONS}")
+    if moves is None:
+        return
+    if not isinstance(moves, list) or not all(isinstance(m, dict) for m in moves):
+        report.error(PROCEDURE, f"{name}: staged_moves is not a list of moves")
+        return
+    if len(moves) > 1 + indentation.MAX_CORRECTIONS:
+        report.error(PROCEDURE, f"{name}: {len(moves)} staged moves (at most {1 + indentation.MAX_CORRECTIONS})")
+    for n, m in enumerate(moves, 1):
+        for k in indentation.MOVE_NUMBERS:
+            if m.get(k) is not None and not run_status.finite(m[k]):
+                report.error(PROCEDURE, f"{name}: staged move {n} {k} = {m[k]!r} is not a number")
+    if reason is None:
+        report.warn(PROCEDURE, f"{name}: staged_moves without staged_stop_reason")
 
 
 def check_procedure(folder, report):
@@ -373,9 +395,11 @@ def check_procedure(folder, report):
                 report.error(PROCEDURE, f"{name}: missing '{k}'")
         if p.get("force_g") is None and not p.get("force_stale"):
             report.error(PROCEDURE, f"{name}: force_g is null without force_stale and a force_note")
-        for k in ("indentation_mm", "head_x", "head_y", "head_z", "contact_z", "bed_x", "bed_y"):
+        for k in ("indentation_mm", "z_travel_mm", "target_indentation_mm", "contact_force_g",
+                  "head_x", "head_y", "head_z", "contact_z", "bed_x", "bed_y"):
             if p.get(k) is not None and not run_status.finite(p[k]):
                 report.error(PROCEDURE, f"{name}: {k} = {p[k]!r} is not a number")
+        _check_staged(p, name, report)
     # per-point photo counts agree with the photo records
     per_point = {}
     for p in photos:

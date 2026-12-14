@@ -27,14 +27,17 @@ def test_mnist_measure_shows_stroke_and_first_contact_clearance(qtbot):
     qtbot.addWidget(box)
     box.set_benchmark_mode("small")
     box.n_steps.setValue(5)
-    assert "stroke is 0.5 mm" in box.stroke_note.text()
+    assert "Z travel is 0.5 mm" in box.stroke_note.text()
     assert "1.8 mm, including Z uncertainty" in box.stroke_note.text()
 
     box.step_mm.setValue(0.4)
     box.bed_margin.setValue(0.7)
     box.z_uncertainty.setValue(0.4)
-    assert "stroke is 2 mm" in box.stroke_note.text()
+    assert "Z travel is 2 mm" in box.stroke_note.text()
     assert "3.1 mm, including Z uncertainty" in box.stroke_note.text()
+    box.indentation_mode.setCurrentIndex(box.indentation_mode.findData("staged"))
+    assert box.acquisition(procedure=True).stroke_mm == pytest.approx(2.0437833)
+    assert box.acquisition().stroke_mm == 2.0
 
 
 def test_mnist_measure_has_help_for_each_input(qtbot):
@@ -51,7 +54,7 @@ def test_mnist_measure_has_help_for_each_input(qtbot):
         "About Bed clearance margin", "About Z uncertainty", "About XY uncertainty", "About Max force",
         "About Down per step", "About Steps", "About Hover height", "About Fast approach", "About Slow last part",
         "About Slow speed", "About Photo settle time", "About Material", "About Specimen", "About Sensor",
-        "About Notes",
+        "About Notes", "About Holder compensation",
     }
     assert not box.grid_rows.isEnabled()
     assert help_buttons["About Grid rows"].isEnabled()

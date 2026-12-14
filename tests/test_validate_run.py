@@ -218,6 +218,22 @@ def test_force_trace_shape(tmp_path):
     assert "is not 3 finite numbers" in errors(d)
 
 
+def test_staged_moves_shape(tmp_path):
+    moves = [{"move": 1, "kind": "nominal", "start_z": 90.0, "commanded_z": 89.9, "end_z": 89.9,
+              "z_travel_mm": 0.1, "settled_force_g": 30.0, "estimated_mm": 0.095, "force_limit_hit": False}]
+    d = make_run(tmp_path / "run", photos=[
+        _photo("a.tif"),
+        _photo("b.tif", step=1, depth=0.1, force=40.0, staged_moves=moves, staged_stop_reason="within_tolerance")])
+    assert validate_run.validate(d).ok, errors(d)
+    edit(d, lambda data: data["photos"][1].update(staged_stop_reason="gave up"))
+    assert "staged_stop_reason 'gave up'" in errors(d)
+    edit(d, lambda data: data["photos"][1].update(staged_stop_reason="within_tolerance",
+                                                  staged_moves=[{**moves[0], "end_z": "high"}]))
+    assert "staged move 1 end_z" in errors(d)
+    edit(d, lambda data: data["photos"][1].update(staged_moves=moves * 6))
+    assert "6 staged moves" in errors(d)
+
+
 def test_null_force_without_a_reason(tmp_path):
     d = make_run(tmp_path / "run")
     edit(d, lambda data: data["photos"][0].update(force_g=None))
