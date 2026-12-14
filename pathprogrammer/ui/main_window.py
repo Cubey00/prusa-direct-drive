@@ -20,7 +20,7 @@ from .led_ring_controls import PENDING_MESSAGE
 from .photo_panel import PhotoPanel
 from .measure_box import MeasureBox
 from .printer_controls import PrinterControls
-from .. import acquisition, measure, run_folder, run_manifest, run_status, tactile_mnist
+from .. import acquisition, indentation, measure, run_folder, run_manifest, run_status, tactile_mnist
 from ..mnist_grid import write_grid_contact_sheet
 from .dock_settings import DockXDialog
 from .sensor_offset import SensorOffsetDialog, offset_text
@@ -131,7 +131,7 @@ class MainWindow(QMainWindow):
         self._benchmark_stopped = False
         self._hover_target = None
         self._hovering = False            # the sensor hovers above the point (nothing moved since)
-        self._contact = None              # first touch: {"object", "z0", "depth_mm", "force_g" (None = not reported), "force_at"}
+        self._contact = None              # first touch reference, raw Z travel and most recent settled force
         self._proc = None                 # 'Do whole measuring procedure' under way: its state (dict)
         self._seq = None                  # 'Print and measure' under way: its state (dict)
         self._timeout_token = 0           # only the newest Measure timeout counts
@@ -323,6 +323,7 @@ class MainWindow(QMainWindow):
         self.photo.photoSaved.connect(self._procedure_capture_done)   # before _on_procedure_photo
         self.photo.photoSaved.connect(self._on_procedure_photo)
         self._load_procedure_settings()
+        self.measure.indentation_mode.currentIndexChanged.connect(self._save_indentation_mode)
         for w in (self.measure.max_force, self.measure.step_mm, self.measure.n_steps, self.measure.hover_mm,
                   self.measure.fast_speed, self.measure.slow_zone, self.measure.slow_speed,
                   self.measure.settle_ms):
@@ -800,7 +801,7 @@ class MainWindow(QMainWindow):
         manifest = calibration.manifest_for(self.model_path) if self.model_path else None
         if not manifest or not manifest.get("tactile_mnist"):
             return
-        acq = self.measure.acquisition()
+        acq = self.measure.acquisition(procedure=True)
         lines = [f"{acq.protocol.capitalize()} protocol. Printed dimensions in mm:"]
         for part in manifest["parts"]:
             lines.append(f"{part['id']}: " + " × ".join(f"{size:g}" for size in part["size"]))
@@ -1442,16 +1443,29 @@ class MainWindow(QMainWindow):
 
     def _start_step(self, mm, stop_g):
         bounds = {}
+        p, c = self._proc, self._contact
+        staged = p is not None and p["indentation_mode"] == indentation.STAGED
         if self._benchmark_plate:
-            t, c = self._hover_target, self._contact
+            t = self._hover_target
             if (t is None or t.contact_floor_z is None or c is None or c["z0"] < t.contact_floor_z
-                    or c["depth_mm"] + mm > t.stroke_mm + 1e-6):
+                    or (not staged and c["depth_mm"] + mm > t.stroke_mm + 1e-6)):
                 reason = "Indentation would exceed the measured benchmark clearance or configured stroke."
                 self.measure.set_status(reason, "error")
                 if self._proc is not None:
                     self._procedure_finish(reason, "error")
                 return False
             bounds["min_z"] = max(t.contact_floor_z, c["z0"]) - t.stroke_mm
+        if staged:
+            if c is None or c.get("contact_force_g") is None:
+                self._procedure_finish("Staged indentation requires the force at first contact.", "error")
+                return False
+            target_mm = (p["done"] + 1) * mm
+            travel_mm = target_mm + stop_g * indentation.COMPLIANCE_MM_PER_G
+            bounds["min_z"] = max(bounds.get("min_z", 0.0), c["z0"] - travel_mm)
+            bounds["staged"] = {"target_mm": target_mm, "contact_z": c["z0"],
+                                "contact_force_g": abs(c["contact_force_g"])}
+            p["target_indentation_mm"] = target_mm
+            p["staged_step"] = None               # filled in by this step's touch_done
         self._last_touch_status = None
         if not self.server.is_running() or not self.server.step(mm, stop_g, **bounds):
             self.measure.set_status("The printer connection does not respond; try again.", "error")
@@ -1461,7 +1475,7 @@ class MainWindow(QMainWindow):
         self._step_mm = mm
         self._measuring = "step"
         self._set_measure_buttons(False)
-        self._arm_measure_timeout(self.STEP_ANSWER_MS)
+        self._arm_measure_timeout(self.STEP_ANSWER_MS * (2 if staged else 1))
         self.measure.set_status(f"{mm:g} mm deeper... (stops above {stop_g:g} g)", "busy")
         return True
 
@@ -1494,6 +1508,12 @@ class MainWindow(QMainWindow):
                 w.setValue(default)
         for attr in self.measure.IDENTITY:              # material / specimen / sensor ids, notes
             getattr(self.measure, attr).setText(str(self.settings.value(f"measure/{attr}", "") or ""))
+        mode = self.settings.value("measure/indentation_mode", indentation.QUICK)
+        self.measure.indentation_mode.setCurrentIndex(max(0, self.measure.indentation_mode.findData(mode)))
+
+    def _save_indentation_mode(self, *_):
+        self.settings.setValue("measure/indentation_mode", self.measure.indentation_mode.currentData())
+        self._invalidate_benchmark_plan()
 
     def _save_procedure_settings(self, *_):
         for key, attr, _default in self.PROC_KEYS:
@@ -1550,7 +1570,7 @@ class MainWindow(QMainWindow):
         benchmark, targets = None, None
         if self._benchmark_plate:
             try:
-                acq = self.measure.acquisition()
+                acq = self.measure.acquisition(procedure=True)
                 plan = self._plan_benchmark(manifest, settings, acq)
                 self._require_benchmark_targets(plan)
             except measure.MeasureError as e:
@@ -1589,13 +1609,14 @@ class MainWindow(QMainWindow):
                       "camera": measure.camera_orientation(settings),
                       "folder": folder,
                       "stop_g": stop_g, "step_mm": self.measure.step_mm.value(),
+                      "indentation_mode": self.measure.indentation_mode.currentData(),
                       "settle_ms": snapshot["approach"]["photo_settle_ms"],
                       "trace": None, "traces_due": [],
                       "raw_photos": self.photo.raw_photos.isChecked(),
                       "steps": self.measure.n_steps.value(), "queue": points, "n_points": len(points),
                       "slide_mm": self.printer.slide_setting(), "slides": [], "slide": None,
                       "point": None, "done": 0, "photos": [], "points": list(skipped),
-                      "photo_name": None, "last_depth": None, "at_limit": False, "wait_hello": False}
+                      "photo_name": None, "last_travel_mm": None, "at_limit": False, "wait_hello": False}
         try:                        # the run's provenance snapshot, before anything moves
             run_manifest.write(folder, self._run_manifest(self._proc, settings), self.model_path)
         except Exception as e:      # noqa: BLE001 - no manifest, no run
@@ -1641,6 +1662,7 @@ class MainWindow(QMainWindow):
         }
         procedure = {
             "max_force_g": p["stop_g"], "step_mm": p["step_mm"], "steps_per_part": p["steps"],
+            "indentation_compensation": indentation.provenance(p["indentation_mode"]),
             "slide_after_deepest_mm": p["slide_mm"],
             "slide_speed_mm_s": self.SLIDE_SPEED_MM_S if p["slide_mm"] else None,
             **{k: v for k, v in p["snapshot"]["approach"].items() if k != "photo_settle_ms"},
@@ -1716,7 +1738,8 @@ class MainWindow(QMainWindow):
             self._procedure_finish(message, "ok")
             return
         p["point"] = p["queue"].pop(0)
-        p.update(stage="hover", done=0, last_depth=None, at_limit=False)
+        p.update(stage="hover", done=0, last_travel_mm=None, at_limit=False, target_indentation_mm=0.0,
+                 staged_step=None)
         p["points"].append({"point": p["point"] + 1, "object": None, "result": "started", "steps_done": 0,
                             "photos": 0})
         if p["benchmark"] is not None:
@@ -1748,8 +1771,8 @@ class MainWindow(QMainWindow):
         stage = p["stage"]
         if stage == "step" and level == "error" and self._last_touch_status == "limit":
             p["at_limit"] = True                  # max force reached: photo of this spot (if it moved), next part
-            if self._contact is not None and p["last_depth"] is not None \
-                    and abs(self._contact["depth_mm"] - p["last_depth"]) < 1e-4:
+            if self._contact is not None and p["last_travel_mm"] is not None \
+                    and abs(self._contact["depth_mm"] - p["last_travel_mm"]) < 1e-4:
                 self._procedure_deepest_done(f"max force {p['stop_g']:g} g reached")
             else:
                 self._procedure_photo()
@@ -1879,7 +1902,7 @@ class MainWindow(QMainWindow):
         p = self._proc
         if p is None or p["stage"] != "photo":
             return
-        tag = self._photo_tag()
+        tag = self._photo_tag(indentation_mode=p["indentation_mode"])
         slide = p.get("slide")
         if tag and slide is not None:           # a photo after a slide: the direction goes into the name
             tag.update(slide=slide[0], slide_mm=abs(slide[1] or slide[2]))
@@ -1893,20 +1916,31 @@ class MainWindow(QMainWindow):
         if name is None:
             self._procedure_finish("No camera connected: photo not taken.", "error")
             return
-        p["photo_name"], p["last_depth"] = name, tag["depth_mm"]
         c, t = self._contact or {}, self._hover_target
+        travel_mm, depth_mm = c["depth_mm"], tag["depth_mm"]
+        p["photo_name"], p["last_travel_mm"] = name, travel_mm
         z0 = c.get("z0")
         settled = c.get("force_g")              # the touch_done force: None when it was not reported
         p["pending"] = {
             "file": name, "time": datetime.now().isoformat(timespec="milliseconds"),
             "point": p["point"] + 1, "object": tag["object"], "step": p["done"],
-            "indentation_mm": round(tag["depth_mm"], 4),
+            "indentation_mm": None if depth_mm is None else round(depth_mm, 4),
+            "z_travel_mm": round(travel_mm, 4), "contact_force_g": c.get("contact_force_g"),
             "force_g": round(tag["force_g"], 2), "force_settled_g": None if settled is None else round(settled, 2),
             "head_x": round(t.x, 3), "head_y": round(t.y, 3),
-            "head_z": None if z0 is None else round(z0 - tag["depth_mm"], 4),
+            "head_z": None if z0 is None else round(z0 - travel_mm, 4),
             "contact_z": None if z0 is None else round(z0, 4),
             "bed_x": t.bed_x, "bed_y": t.bed_y, "part_top_z": t.top_z,
             "at_max_force": bool(p["at_limit"])}
+        if p["indentation_mode"] == indentation.STAGED and slide is None:
+            target = p["target_indentation_mm"]
+            p["pending"].update(target_indentation_mm=round(target, 4),
+                                target_reached=None if depth_mm is None else
+                                abs(target - depth_mm) <= indentation.TOLERANCE_MM)
+            if p["done"] > 0:                   # how the step got there (None: the calibrator did not say)
+                record = p.get("staged_step") or {}
+                p["pending"].update(staged_moves=record.get("moves"),
+                                    staged_stop_reason=record.get("stop_reason"))
         if tag.get("force_stale"):              # no fresh live force: null (not NaN, invalid JSON) + why
             p["pending"]["force_g"] = None
             p["pending"]["force_stale"], p["pending"]["force_note"] = True, tag.get("force_note", "")
@@ -1917,8 +1951,9 @@ class MainWindow(QMainWindow):
                                 head_x=round(t.x + slide[1], 3), head_y=round(t.y + slide[2], 3))
         reported = self._last_touch_z
         p["acq"] = {"requested": requested, "move_ended": self._move_ended_at, "z_reported": reported,
-                    # press_step commands its start Z (= the previous reported Z) - step_mm
-                    "z_commanded": (p["prev_z"] - p["step_mm"]) if p["done"] > 0 and p.get("prev_z") is not None
+                    # A single press commands its start Z (= the previous reported Z) - step_mm.
+                    "z_commanded": (p["prev_z"] - p["step_mm"]) if p["indentation_mode"] != indentation.STAGED
+                    and p["done"] > 0 and p.get("prev_z") is not None
                     and slide is None else None,
                     "contact_z": z0, "force_stale": tag.get("force_note") if tag.get("force_stale") else None}
         p["prev_z"] = reported
@@ -2192,6 +2227,7 @@ class MainWindow(QMainWindow):
                 "calibration": p["source"], "camera_orientation": p.get("camera"),
                 "manifest": run_manifest.reference(),
                 "max_force_g": p["stop_g"], "step_mm": p["step_mm"],
+                "indentation_compensation": indentation.provenance(p["indentation_mode"]),
                 "steps_per_part": p["steps"], "raw_photos": p["raw_photos"], "result": result,
                 "slide_after_deepest_mm": p.get("slide_mm"),
                 "photo_settle_ms": p.get("settle_ms"), "acquisition_schema": acquisition.SCHEMA_VERSION,
@@ -2225,7 +2261,7 @@ class MainWindow(QMainWindow):
         settings_on = on if self._benchmark_plate else self._proc is None
         for w in (self.measure.max_force, self.measure.n_steps, self.measure.step_mm, self.measure.hover_mm,
                   self.measure.fast_speed, self.measure.slow_zone, self.measure.slow_speed,
-                  self.measure.settle_ms):
+                  self.measure.settle_ms, self.measure.indentation_mode):
             w.setEnabled(settings_on)
         for attr in self.measure.IDENTITY:              # material / specimen / sensor ids, notes
             getattr(self.measure, attr).setEnabled(self._proc is None)
@@ -2273,8 +2309,25 @@ class MainWindow(QMainWindow):
         if contact is None:
             self.measure.depth_label.setText("")
         else:
-            self.measure.depth_label.setText(f"{contact['object']}: indentation {contact['depth_mm']:.3f} mm, "
+            self.measure.depth_label.setText(f"{contact['object']}: indentation {self._contact_depth_text(contact)}, "
                                              f"force {self._force_text(contact.get('force_g'))}")
+
+    @staticmethod
+    def _staged_record(value):
+        """The staged step's moves and stop reason from a touch_done, or None when absent/malformed."""
+        if not isinstance(value, dict) or not isinstance(value.get("moves"), list):
+            return None
+        def finite(v):                          # procedure.json is strict JSON: no NaN/inf
+            return None if isinstance(v, float) and not math.isfinite(v) else v
+        moves = [{k: finite(v) for k, v in m.items()} for m in value["moves"] if isinstance(m, dict)]
+        reason = value.get("stop_reason")
+        return {"moves": moves, "stop_reason": str(reason) if reason is not None else None}
+
+    def _contact_depth_text(self, contact):
+        depth_mm = contact["depth_mm"]
+        if self._proc is not None and self._proc["indentation_mode"] != indentation.OFF:
+            depth_mm = indentation.depth(depth_mm, contact.get("force_g"), contact.get("contact_force_g"))
+        return "unknown" if depth_mm is None else f"{depth_mm:.3f} mm"
 
     @staticmethod
     def _force_or_none(value):
@@ -2303,7 +2356,7 @@ class MainWindow(QMainWindow):
     # The same limit applies to the contact force (touch_done) used when no live force was streamed.
     LIVE_FORCE_MAX_AGE_S = 1.0
 
-    def _photo_tag(self):
+    def _photo_tag(self, indentation_mode=indentation.OFF):
         """For 'Take photo' while measuring: object, indentation from the first touch and the force now.
         The force is the newest live force, or (when the calibrator never streamed one) the force of
         the last touch_done; either only while it is at most LIVE_FORCE_MAX_AGE_S old. Otherwise (stale
@@ -2335,6 +2388,9 @@ class MainWindow(QMainWindow):
             else:
                 force = value
         tag = {"object": self._contact["object"], "depth_mm": self._contact["depth_mm"], "force_g": force}
+        if indentation_mode != indentation.OFF:
+            tag["depth_mm"] = indentation.depth(tag["depth_mm"], self._force_or_none(force),
+                                                 self._contact.get("contact_force_g"))
         if stale:
             tag["force_stale"], tag["force_note"] = True, stale
         if self._hover_target is not None and self._hover_target.touch_id is not None:
@@ -2445,6 +2501,8 @@ class MainWindow(QMainWindow):
             else:
                 self._measure_done(f"Failed: {msg.get('message', '')}", "error")
         elif kind == "touch_done" and self._measuring == "step":
+            if self._proc is not None and self._proc["indentation_mode"] == indentation.STAGED:
+                self._proc["staged_step"] = self._staged_record(msg.get("staged"))
             z, force = msg.get("z"), self._force_or_none(msg.get("force_g"))
             c = self._contact
             if z is not None and c is not None:
@@ -2453,10 +2511,13 @@ class MainWindow(QMainWindow):
                 # the bed moved: the force before the step is no longer this spot's force (None if not sent)
                 self._contact_force(c, force)
             self._set_contact(c)
-            depth = f"Indentation {c['depth_mm']:.3f} mm, force {self._force_text(c.get('force_g'))}." if c else ""
+            depth = f"Indentation {self._contact_depth_text(c)}, force {self._force_text(c.get('force_g'))}." if c else ""
             status = msg.get("status")
             if status == "ok":
-                self._measure_done(f"{getattr(self, '_step_mm', self.PRESS_STEP_MM):g} mm deeper. {depth}", "ok")
+                if self._proc is not None and self._proc["indentation_mode"] == indentation.STAGED:
+                    self._measure_done(f"Target {self._proc['target_indentation_mm']:g} mm. {depth}", "ok")
+                else:
+                    self._measure_done(f"{getattr(self, '_step_mm', self.PRESS_STEP_MM):g} mm deeper. {depth}", "ok")
             elif status == "limit":
                 self._measure_done(f"{msg.get('message', '')} {depth}", "error")
             else:
@@ -2481,7 +2542,7 @@ class MainWindow(QMainWindow):
                         return
                 self._set_contact(self._contact_force(
                     {"object": obj.part_id if obj is not None else "object",
-                     "z0": float(msg["z"]), "depth_mm": 0.0}, contact_force))
+                     "z0": float(msg["z"]), "depth_mm": 0.0, "contact_force_g": contact_force}, contact_force))
             else:
                 self._set_contact(None)
             if msg.get("ok"):

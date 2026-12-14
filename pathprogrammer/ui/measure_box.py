@@ -2,7 +2,7 @@
 from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
                                QLineEdit, QPushButton, QSpinBox, QVBoxLayout)
 
-from .. import measure, tactile_mnist
+from .. import indentation, measure, tactile_mnist
 from ..measure import HOVER_TEXT
 from .style import action_button, add_input_help_row
 
@@ -44,10 +44,18 @@ class MeasureBox(QGroupBox):
         self.n_steps.setValue(10)
         self.n_steps.setMinimumHeight(self.n_steps.sizeHint().height())
         self.n_steps.setToolTip("Number of indentation steps after the first-contact photo. Each completed step adds a photo.")
+        self.indentation_mode = QComboBox()
+        self.indentation_mode.addItem("Quick (nylon)", indentation.QUICK)
+        self.indentation_mode.addItem("Staged (nylon)", indentation.STAGED)
+        self.indentation_mode.addItem("Off", indentation.OFF)
+        self.indentation_mode.setToolTip(
+            f"Quick and Staged use the calibration for the {indentation.HOLDER}. Quick corrects the depth "
+            "in the run data. Staged makes additional guarded moves towards the requested depth. "
+            "Choose Off for a different holder.")
         form = QFormLayout()
         form.setContentsMargins(0, 0, 0, 0)
         for label, widget in (("Max force", self.max_force), ("Down per step", self.step_mm),
-                              ("Steps", self.n_steps)):
+                              ("Steps", self.n_steps), ("Holder compensation", self.indentation_mode)):
             add_input_help_row(form, label, widget, widget.toolTip())
         proc_row = QHBoxLayout()
         proc_row.addWidget(self.proc_btn, 1)
@@ -184,8 +192,9 @@ class MeasureBox(QGroupBox):
         controls.addRow(self.preview_btn)
         self.protocol.currentIndexChanged.connect(self._protocol_controls)
         self.grid_pitch.valueChanged.connect(self._protocol_controls)
-        for w in (self.step_mm, self.n_steps, self.bed_margin, self.z_uncertainty):
+        for w in (self.step_mm, self.n_steps, self.bed_margin, self.z_uncertainty, self.max_force):
             w.valueChanged.connect(self._update_stroke_note)
+        self.indentation_mode.currentIndexChanged.connect(self._update_stroke_note)
         self._update_stroke_note()
         self.benchmark.hide()
         # --- after the print: fetch the sensor from its holder (dock.py) ---
@@ -242,18 +251,21 @@ class MeasureBox(QGroupBox):
             w.setEnabled(protocol == "grid" and self.grid_pitch.value() == 0)
 
     def _update_stroke_note(self):
-        acq = self.acquisition()
+        acq = self.acquisition(procedure=True)
         clearance = acq.required_mm + acq.uncertainty_mm
-        self.stroke_note.setText(f"Requested stroke is {acq.stroke_mm:g} mm. Minimum bed clearance at first "
+        self.stroke_note.setText(f"Planned Z travel is {acq.stroke_mm:g} mm. Minimum bed clearance at first "
                                  f"contact is {clearance:g} mm, including Z uncertainty.")
 
-    def acquisition(self):
+    def acquisition(self, *, procedure=False):
+        extra_travel = (self.max_force.value() * indentation.COMPLIANCE_MM_PER_G
+                        if procedure and self.indentation_mode.currentData() == indentation.STAGED else 0.0)
         return tactile_mnist.Acquisition(
             protocol=self.protocol.currentData(), count=self.random_count.value(), seed=self.random_seed.value(),
             rows=self.grid_rows.value(), columns=self.grid_columns.value(),
             pitch_mm=self.grid_pitch.value(), margin_mm=self.bed_margin.value(),
             uncertainty_mm=self.z_uncertainty.value(), positioning_mm=self.xy_uncertainty.value(),
-            steps=self.n_steps.value(), step_mm=self.step_mm.value(), hover_mm=self.hover_mm.value())
+            steps=self.n_steps.value(), step_mm=self.step_mm.value(), hover_mm=self.hover_mm.value(),
+            compensation_travel_mm=extra_travel)
 
     IDENTITY = ("material_id", "specimen_id", "sensor_id", "notes")
 

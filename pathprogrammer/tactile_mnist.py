@@ -24,10 +24,11 @@ class Acquisition:
     steps: int = 10
     step_mm: float = 0.1
     hover_mm: float = 3.0
+    compensation_travel_mm: float = 0.0
 
     @property
     def stroke_mm(self):
-        return self.steps * self.step_mm
+        return self.steps * self.step_mm + self.compensation_travel_mm
 
     @property
     def required_mm(self):

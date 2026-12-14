@@ -585,6 +585,30 @@ way: … cannot change until it ends*:
 `calibration.machine_settings`; `plate`; `acquisition`) and `procedure.json` the same plate and
 `approach`.
 
+**Holder compensation** in Measure applies to automated measuring procedures. The calibration
+is for the **nylon stevige houder**. Choose **Off** for a different holder.
+
+- **Quick (nylon)** is the default. Each step uses the programmed Z travel. The reported
+  indentation subtracts the estimated bend using the force at photo request and the settled
+  force at first contact.
+- **Staged (nylon)** approaches each requested indentation and uses up to four additional
+  moves with a settled force check after each. It aims for a 0.02 mm tolerance and respects
+  the configured force and travel limits. The photo records the requested depth and whether
+  the estimate at photo request was within tolerance.
+  Each step's photo also lists how it got there: `staged_moves` (one entry per move: `kind`
+  nominal/correction, `start_z`, `commanded_z`, `end_z`, `z_travel_mm`, `settled_force_g`,
+  the estimated indentation before and after, `force_limit_hit`) and `staged_stop_reason`:
+  `within_tolerance`, `corrections_used_up` (four corrections and still short),
+  `travel_floor` (the next move would cross the clearance limit), `no_move_left` (already
+  past the target), `force_limit`, `overload`, `aborted`, `telemetry_lost` or `error`. The
+  step still counts as done when the target was not reached; the stop reason says so.
+- **Off** reports the Z travel from first contact as the indentation.
+
+The measured slope is 0.00014594 mm/g. Both compensated modes keep the original travel
+as `z_travel_mm` in `procedure.json`. The two JSON run files record the selected mode and
+the calibration used. If a force needed for the estimate is unavailable, the photo has
+`d-unknown` in its filename and the indentation cell in the CSV is empty.
+
 Each run gets **one folder of its own**: `photos/<date_start time>/` (e.g.
 `photos/2026-11-25_15-24-13/`). The folder is created new at the start, before anything is written;
 if that name already exists (another run started in the same second, an old folder, even an empty

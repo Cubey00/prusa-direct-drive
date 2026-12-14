@@ -6,6 +6,7 @@ from pathlib import Path
 
 import pytest
 
+from pathprogrammer import indentation
 from tests.test_calibration_wizard import FakeServer, msg, plate, win   # noqa: F401 (fixtures)
 from tests.test_measure import benchmark_plate, calibrate  # noqa: F401 (fixture)
 
@@ -119,13 +120,65 @@ def test_whole_procedure_measures_every_part_into_one_folder(run, qtbot, monkeyp
     assert [(r["point"], r["result"], r["steps_done"], r["photos"]) for r in data["points"]] == \
         [(1, "all 2 steps done", 2, 3), (2, "all 2 steps done", 2, 3)]
     assert [p["point"] for p in data["photos"]] == [1, 1, 1, 2, 2, 2]
-    assert [p["indentation_mm"] for p in data["photos"]] == pytest.approx([0.0, 0.1, 0.2] * 2)
+    assert data["indentation_compensation"]["mode"] == "quick"
+    assert data["indentation_compensation"]["calibration_holder"] == "nylon stevige houder"
+    assert [p["z_travel_mm"] for p in data["photos"]] == pytest.approx([0.0, 0.1, 0.2] * 2)
+    assert [p["indentation_mm"] for p in data["photos"]] == pytest.approx(
+        [0.0, 0.0953, 0.1894, 0.0, 0.0950, 0.1891])
     assert [p["force_g"] for p in data["photos"]] == pytest.approx([8.3, 40.5, 80.5, 6.3, 40.5, 80.5])
     assert data["photos"][0]["object"] != data["photos"][3]["object"]
     assert data["photos"][2]["head_z"] == pytest.approx(93.0)
     assert (folder / "measurements.csv").read_text().count("\n") == 7            # header + 6 photos
     assert data["camera_orientation"]["measured"] is False      # no Automatic calibration yet
     assert [t for t, _ in sent] == ["Measuring done"] and "6 photos" in sent[0][1]   # phone notification
+
+
+@pytest.mark.parametrize("mode", [indentation.OFF, indentation.STAGED])
+def test_procedure_uses_and_records_selected_holder_mode(run, qtbot, mode):
+    w = run
+    w.measure.indentation_mode.setCurrentIndex(w.measure.indentation_mode.findData(mode))
+    assert w.settings.value("measure/indentation_mode") == mode
+    calls = []
+    w.server.step = lambda mm, stop_g, **kwargs: calls.append((mm, stop_g, kwargs)) or True
+    start(w, steps=1)
+    assert not w.measure.indentation_mode.isEnabled()
+    reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
+    folder = save_photo(w, qtbot, 1).parent
+    wait(qtbot, lambda: calls)
+    mm, stop_g, kwargs = calls[0]
+    assert (mm, stop_g) == (0.1, 300.0)
+    if mode == indentation.STAGED:
+        assert kwargs["staged"] == {"target_mm": 0.1, "contact_z": 93.2, "contact_force_g": 8.0}
+        assert kwargs["min_z"] == pytest.approx(93.0562167)
+    else:
+        assert kwargs == {}
+    moves = [{"move": 1, "kind": "nominal", "estimated_before_mm": 0.0, "start_z": 93.2, "commanded_z": 93.1,
+              "end_z": 93.1, "z_travel_mm": 0.1, "settled_force_g": 120.0, "estimated_mm": 0.0825,
+              "force_limit_hit": False},
+             {"move": 2, "kind": "correction", "estimated_before_mm": 0.0825, "start_z": 93.1,
+              "commanded_z": 93.0825, "end_z": 93.08, "z_travel_mm": 0.12, "settled_force_g": 145.0,
+              "estimated_mm": float("nan"), "force_limit_hit": False}]
+    staged = {"moves": moves, "stop_reason": "within_tolerance"} if mode == indentation.STAGED else None
+    msg(w, "touch_done", ok=True, status="ok", message="", z=93.08, force_g=145.0,
+        **({"staged": staged} if staged else {}))
+    msg(w, "force", g=145.0)
+    save_photo(w, qtbot, 2)
+    data = json.loads((folder / "procedure.json").read_text())
+    manifest = json.loads((folder / "run_manifest.json").read_text())
+    assert data["indentation_compensation"]["mode"] == mode
+    assert manifest["procedure"]["indentation_compensation"] == data["indentation_compensation"]
+    photo = data["photos"][1]
+    assert photo["head_z"] == 93.08 and photo["z_travel_mm"] == 0.12
+    if mode == indentation.STAGED:
+        assert photo["indentation_mm"] == 0.1 and photo["target_reached"] is True
+        assert photo["staged_stop_reason"] == "within_tolerance"
+        assert [m["kind"] for m in photo["staged_moves"]] == ["nominal", "correction"]
+        assert photo["staged_moves"][0]["settled_force_g"] == 120.0
+        assert photo["staged_moves"][1]["estimated_mm"] is None          # NaN never reaches the JSON
+        assert "staged_moves" not in data["photos"][0]                   # first touch: no step yet
+    else:
+        assert photo["indentation_mm"] == 0.12
+        assert "staged_moves" not in photo and "staged_stop_reason" not in photo
 
 
 def test_a_stale_live_force_is_null_with_its_reason_in_procedure_json(run, qtbot):
@@ -141,6 +194,8 @@ def test_a_stale_live_force_is_null_with_its_reason_in_procedure_json(run, qtbot
     assert "NaN" not in text                                # strict JSON
     photo = json.loads(text)["photos"][1]
     assert photo["force_g"] is None and photo["force_stale"] is True
+    assert photo["indentation_mm"] is None and photo["z_travel_mm"] == 0.1
+    assert "_d-unknown_" in photo["file"]
     age = re.search(r"last value (\d+\.\d) s old", photo["force_note"])
     assert age and 5.0 <= float(age.group(1)) < 30    # a slow machine adds a little (CI: 5.1 s)
 
@@ -336,7 +391,7 @@ def test_benchmark_runs_two_touches_on_same_digit_with_unique_photos(run, benchm
     records = json.loads((saved[0].parent / "procedure.json").read_text())
     photo_ids = [photo["touch_id"] for photo in records["photos"]]
     assert photo_ids[0] == photo_ids[1] and photo_ids[2] == photo_ids[3] and photo_ids[0] != photo_ids[2]
-    assert [photo["indentation_mm"] for photo in records["photos"]] == pytest.approx([0.0, 0.1, 0.0, 0.1])
+    assert [photo["indentation_mm"] for photo in records["photos"]] == pytest.approx([0.0, 0.098, 0.0, 0.098])
     assert all(photo["object"] == "mnist-08002" for photo in records["photos"])
     assert records["tactile_mnist"]["locations"][0]["sample_id"] == 8002
     assert (saved[0].parent / "measurements.csv").read_text().count("\n") == 5
@@ -455,7 +510,7 @@ def test_a_failed_photo_save_is_invalid_and_fails_the_run(run, qtbot):
     assert [p["file"] for p in data["photos"]] == [w._shots[0].name]            # only the photo on disk
     (bad,) = data["failed_photos"]
     assert bad["file"] == w._shots[1].name and bad["valid"] is False
-    assert "No space left" in bad["invalid_reason"] and bad["indentation_mm"] == pytest.approx(0.1)
+    assert "No space left" in bad["invalid_reason"] and bad["z_travel_mm"] == pytest.approx(0.1)
     assert (data["photos_valid"], data["photos_invalid"]) == (1, 1)
     assert w._shots[1].name not in (folder / "measurements.csv").read_text()
     report = _validate(folder)
@@ -628,7 +683,7 @@ def test_slide_after_the_deepest_touch_four_photos_and_back_to_the_middle(run, q
     plain = data["photos"][1]                                    # the deepest press, in the middle
     assert slid[0]["head_x"] == pytest.approx(plain["head_x"] + 1.5)
     assert slid[2]["head_y"] == pytest.approx(plain["head_y"] + 1.5)
-    assert all(p["indentation_mm"] == pytest.approx(0.1) for p in slid[:4])
+    assert all(p["z_travel_mm"] == pytest.approx(0.1) for p in slid[:4])
     assert all(p["acquisition"]["z"]["commanded"] is None for p in slid)      # a slide is no Z step
     csv = (folder / "measurements.csv").read_text().splitlines()
     assert csv[0].endswith(";slide") and csv[3].endswith(";+X")

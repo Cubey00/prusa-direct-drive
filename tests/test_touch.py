@@ -313,6 +313,83 @@ def test_press_step_stops_at_the_force_limit(rig):
     assert res.status == "limit" and res.end_z == res.start_z
 
 
+@pytest.mark.parametrize(("stop_g", "min_z", "status"), [
+    (900.0, 1.25, "ok"),
+    (200.0, 1.25, "limit"),
+    (900.0, 1.39, "ok"),
+])
+def test_staged_press_corrects_depth_within_force_and_z_limits(rig, monkeypatch, stop_g, min_z, status):
+    from pathprogrammer import indentation
+
+    axis, gauge = rig
+    axis.move(SURFACE, 1.0)
+    axis.clock.sleep(10)
+    monkeypatch.setattr(axis, "true_force", lambda t: 3000 * max(0.0, SURFACE - axis.z_at(t)))
+    moves = []
+    move = axis.move
+
+    def record_move(z, speed):
+        moves.append(z)
+        move(z, speed)
+
+    monkeypatch.setattr(axis, "move", record_move)
+    target_mm = 0.1
+    res = touch_mod.press_step(gauge, stop_g=stop_g, max_force_g=1100.0, min_z=min_z,
+                               staged={"target_mm": target_mm, "contact_z": SURFACE, "contact_force_g": 0.0})
+    assert res.status == status
+    assert moves[0] == pytest.approx(SURFACE - target_mm)
+    assert min(moves) >= min_z
+    assert len(moves) <= 1 + indentation.MAX_CORRECTIONS
+    # every move is recorded, in order, the first nominal and the rest corrections
+    log = res.staged_moves
+    assert len(log) == len(moves)
+    assert [m["move"] for m in log] == list(range(1, len(log) + 1))
+    assert [m["kind"] for m in log] == ["nominal"] + ["correction"] * (len(log) - 1)
+    assert [m["commanded_z"] for m in log] == pytest.approx(moves)
+    assert log[0]["start_z"] == pytest.approx(res.start_z)
+    for before, after in zip(log, log[1:]):
+        assert after["start_z"] == before["end_z"]
+    assert log[-1]["end_z"] == pytest.approx(res.end_z, abs=1e-4)
+    assert log[-1]["settled_force_g"] == pytest.approx(res.final_g, abs=0.01)
+    assert res.stop_reason in indentation.STOP_REASONS
+    if status == "limit":
+        assert len(moves) == 1
+        assert res.stop_reason == "force_limit" and log[0]["force_limit_hit"]
+    elif min_z == 1.39:
+        assert res.end_z == pytest.approx(min_z)
+        assert res.stop_reason == "travel_floor"
+    else:
+        assert len(moves) > 1
+        depth_mm = indentation.depth(SURFACE - res.end_z, res.final_g, 0.0)
+        assert abs(target_mm - depth_mm) <= indentation.TOLERANCE_MM
+        assert res.stop_reason == "within_tolerance"
+        assert log[-1]["estimated_mm"] == pytest.approx(depth_mm, abs=1e-3)
+
+
+def test_staged_press_says_when_the_corrections_ran_out(rig, monkeypatch):
+    from pathprogrammer import indentation
+
+    axis, gauge = rig
+    axis.move(SURFACE, 1.0)
+    axis.clock.sleep(10)
+    monkeypatch.setattr(axis, "true_force", lambda t: 3000 * max(0.0, SURFACE - axis.z_at(t)))
+    monkeypatch.setattr(indentation, "TOLERANCE_MM", 0.0)        # never close enough
+    monkeypatch.setattr(indentation, "MAX_CORRECTIONS", 1)
+    res = touch_mod.press_step(gauge, stop_g=900.0, max_force_g=1100.0, min_z=1.0,
+                               staged={"target_mm": 0.1, "contact_z": SURFACE, "contact_force_g": 0.0})
+    assert res.status == "ok"
+    assert res.stop_reason == "corrections_used_up"
+    assert [m["kind"] for m in res.staged_moves] == ["nominal", "correction"]
+
+
+def test_a_plain_press_step_has_no_staged_record(rig):
+    axis, gauge = rig
+    axis.move(SURFACE, 1.0)
+    axis.clock.sleep(10)
+    res = touch_mod.press_step(gauge, step_mm=0.1, stop_g=300.0)
+    assert res.staged_moves is None and res.stop_reason is None
+
+
 class SpikyGauge(FakeGauge):
     """Load cell with false peaks in the air: each spike (z, amp g, dur s) starts when the bed
     passes height z and lasts dur seconds, whatever the bed does then (vibration, noise)."""

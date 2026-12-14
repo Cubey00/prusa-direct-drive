@@ -33,7 +33,8 @@ def write_grid_contact_sheet(folder, locations, points, photos):
     results = {point["touch_id"]: point for point in points if "touch_id" in point}
     contact_files = {
         photo["touch_id"]: photo["file"] for photo in photos
-        if "touch_id" in photo and photo.get("indentation_mm") == 0
+        if "touch_id" in photo and not photo.get("slide")
+        and photo.get("z_travel_mm", photo.get("indentation_mm")) == 0
     }
     folder = Path(folder)
     sheet = Image.new("RGB", (columns * CELL, rows * CELL + HEADER), "#ffffff")

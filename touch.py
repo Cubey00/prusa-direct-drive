@@ -31,7 +31,7 @@ from dataclasses import dataclass, asdict, field
 from gantry_controls import (_lock, _send, _send_nowait, _resync_serial, _stop, _POS_RE, halt_move,
                              PrinterError, TelemetryLost, activity, require_fresh)
 from machine_settings import SETTINGS
-from pathprogrammer import acquisition
+from pathprogrammer import acquisition, indentation
 
 FAST = 16                 # samples (~50 ms at ~320 Hz) for the force reading while moving
 POLL = 0.002              # s between force checks
@@ -62,6 +62,8 @@ class TouchResult:
     trace: list = field(default_factory=list)   # [t (s), phase, metrics Z, |force| (g)]
     images: list = field(default_factory=list)  # one dict per capture(): increment, target, forces, z
     false_alarms: int = 0          # creep: stops that turned out not to be contact (it went on)
+    staged_moves: list = None      # staged press: one dict per move (see _press_staged), else None
+    stop_reason: str = None        # staged press: one of indentation.STOP_REASONS, else None
 
     def to_dict(self):
         return asdict(self)
@@ -503,11 +505,78 @@ def creep_to_contact(gauge, contact_g=5.0, max_force_g=450.0, max_travel=15.0, f
             return res
 
 
-def press_step(gauge, step_mm=0.1, stop_g=300.0, max_force_g=450.0, speed=CREEP_SPEED, cancel=None, *, min_z=None):
+def _press_staged(gauge, res, staged, stop_g, max_force_g, speed, cancel, trace, min_z):
+    """Approach the requested indentation from above, using settled force between moves.
+    Every move goes into res.staged_moves and res.stop_reason says why it ended (indentation.STOP_REASONS)."""
+    contact_z, contact_force = staged["contact_z"], staged["contact_force_g"]
+    target_mm = staged["target_mm"]
+    min_z = math.ceil(min_z * 10000) / 10000  # round toward clearance at the G-code resolution
+    res.end_z = res.start_z
+    res.staged_moves = []
+    for stage in range(indentation.MAX_CORRECTIONS + 2):     # the last pass only judges the last move
+        res.final_g = _check(gauge, res, max_force_g, cancel, trace)
+        if res.final_g >= stop_g:
+            res.status, res.message = "limit", f"Stopped: the force reached {stop_g:g} g."
+            res.stop_reason = "force_limit"
+            return
+        travel_mm = max(0.0, contact_z - res.end_z)
+        remaining_mm = target_mm - indentation.depth(travel_mm, res.final_g, contact_force)
+        if stage == 0:
+            # First command the nominal position when it is still ahead of the current Z.
+            move_mm = min(target_mm - travel_mm, remaining_mm)
+        elif remaining_mm <= indentation.TOLERANCE_MM:
+            res.stop_reason = "within_tolerance"
+            break
+        elif stage > indentation.MAX_CORRECTIONS:
+            res.stop_reason = "corrections_used_up"
+            break
+        else:
+            move_mm = remaining_mm
+        target_z = round(max(min_z, res.end_z - min(1.0, move_mm)), 4)
+        if target_z >= res.end_z:
+            if stage == 0:
+                continue
+            res.stop_reason = "travel_floor" if res.end_z - min(1.0, move_mm) < min_z else "no_move_left"
+            break
+        start_z = res.end_z
+        hit = _move_watch(gauge, res, res.end_z, target_z, speed, lambda f: f >= stop_g, max_force_g,
+                          cancel, trace, "press")
+        res.end_z = _stopped_z(gauge, trace) if hit == "hit" else _z()
+        res.final_g = _settled_force(gauge, res, max_force_g, cancel, trace)
+        end_travel = max(0.0, contact_z - res.end_z)
+        estimate = indentation.depth(end_travel, res.final_g, contact_force)
+        res.staged_moves.append({
+            "move": len(res.staged_moves) + 1,
+            "kind": "nominal" if stage == 0 else "correction",
+            "estimated_before_mm": round(target_mm - remaining_mm, 4),
+            "start_z": round(start_z, 4), "commanded_z": target_z, "end_z": round(res.end_z, 4),
+            "z_travel_mm": round(end_travel, 4), "settled_force_g": round(res.final_g, 2),
+            "estimated_mm": None if estimate is None else round(estimate, 4),
+            "force_limit_hit": hit == "hit"})
+        if res.final_g > max_force_g:
+            res.status, res.message = "overload", f"Too much force ({res.final_g:.0f} g)."
+            res.stop_reason = "overload"
+            return
+        if hit == "hit" or res.final_g >= stop_g:
+            res.status, res.message = "limit", f"Stopped: the force reached {stop_g:g} g."
+            res.stop_reason = "force_limit"
+            return
+    res.status = "ok"
+
+
+def _staged_stop(res, staged):
+    """A staged press that ended on an exception: its status is the stop reason."""
+    if staged is not None and res.stop_reason is None:
+        res.stop_reason = res.status if res.status in indentation.STOP_REASONS else "error"
+
+
+def press_step(gauge, step_mm=0.1, stop_g=300.0, max_force_g=450.0, speed=CREEP_SPEED, cancel=None, *,
+               min_z=None, staged=None):
     """Measure: bed `step_mm` further up (the sensor presses deeper), M410 as soon as |force|
     reaches stop_g. Refused when the force is already at stop_g. The bed stays where it ends.
     Returns a TouchResult: status ok (whole step) / limit (stopped at stop_g) / overload /
-    aborted / error; start_z, end_z and final_g (settled |force|) filled in."""
+    aborted / error; start_z, end_z and final_g (settled |force|) filled in. With a staged
+    target and a travel floor, use bounded corrections within this same guarded operation."""
     res = TouchResult()
     trace = _Tracer(res, gauge)
     with _lock, activity("pressing a step deeper"):
@@ -516,6 +585,9 @@ def press_step(gauge, step_mm=0.1, stop_g=300.0, max_force_g=450.0, speed=CREEP_
             _send("G90")
             _send("M400", timeout=60)
             res.start_z = _z()
+            if staged is not None:
+                _press_staged(gauge, res, staged, stop_g, max_force_g, speed, cancel, trace, min_z)
+                return res
             target = res.start_z - step_mm
             if min_z is not None and float(f"{target:.4f}") < min_z - 1e-10:
                 raise PrinterError("Indentation refused: this step crosses the calibrated clearance limit.")
@@ -535,9 +607,11 @@ def press_step(gauge, step_mm=0.1, stop_g=300.0, max_force_g=450.0, speed=CREEP_
             res.final_g = _settled_force(gauge, res, max_force_g, cancel, trace)
             return res
         except _Abort:
+            _staged_stop(res, staged)
             return res
         except PrinterError as e:
             _failed(res, e)
+            _staged_stop(res, staged)
             return res
 
 

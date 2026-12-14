@@ -40,7 +40,8 @@ def tagged_name(tag, when=None):
     force = f"{tag['force_g']:.1f}g" if force_known(tag) else "-unknown"
     # after a slide (measuring procedure): which way, e.g. _slide+X1.00mm
     slide = f"_slide{tag['slide']}{tag.get('slide_mm', 0):.2f}mm" if tag.get("slide") else ""
-    return (f"photo_{obj}_d{tag['depth_mm']:.3f}mm{slide}_F{force}_"
+    depth = "-unknown" if tag["depth_mm"] is None else f"{tag['depth_mm']:.3f}mm"
+    return (f"photo_{obj}_d{depth}{slide}_F{force}_"
             + photo_name(when).removeprefix("photo_"))
 EXPOSURE_MS_RANGE = machine_settings.CAMERA_EXPOSURE_MS
 SUGGEST_SETTLE_FRAMES = 3   # frames ignored after the light / exposure / gain changed
@@ -333,8 +334,9 @@ class PhotoPanel(QGroupBox):
             w = csv.writer(f, delimiter=";")
             if new:
                 w.writerow(LOG_HEADER)
+            depth = "" if tag["depth_mm"] is None else f"{tag['depth_mm']:.3f}"
             w.writerow([Path(path).name, datetime.now().isoformat(timespec="seconds"), tag.get("object", ""),
-                        f"{tag['depth_mm']:.3f}", f"{tag['force_g']:.1f}" if force_known(tag) else ""])
+                        depth, f"{tag['force_g']:.1f}" if force_known(tag) else ""])
 
     def release(self):
         """Close the camera for a run once any pending light update has finished."""
@@ -577,7 +579,8 @@ class PhotoPanel(QGroupBox):
             try:
                 self._log(path, tag)
                 force = f"{tag['force_g']:.1f} g" if force_known(tag) else "unknown"
-                extra = (f" ({tag.get('object')}, indentation {tag['depth_mm']:.3f} mm, "
+                depth = "unknown" if tag["depth_mm"] is None else f"{tag['depth_mm']:.3f} mm"
+                extra = (f" ({tag.get('object')}, indentation {depth}, "
                          f"force {force}; also in {LOG_NAME})")
                 if tag.get("force_stale"):
                     extra += f" {tag.get('force_note', '')}"
