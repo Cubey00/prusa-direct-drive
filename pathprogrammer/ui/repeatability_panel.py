@@ -104,7 +104,7 @@ class RepeatabilityPanel(QWidget):
         super().__init__(parent)
         self.prepare_run = prepare_run
         self.worker = None
-        self._sequence_folder = Path(runs_folder) / "repeatability"
+        self._sequence_folder = Path(runs_folder() if callable(runs_folder) else runs_folder) / "repeatability"
         self._sequence_path = None
         self.run_name = QLineEdit()
         self.measurement = [QLineEdit() for _ in range(3)]

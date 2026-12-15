@@ -15,18 +15,36 @@ import cv2
 import numpy as np
 import tifffile
 
+import dock
+from device_session import DeviceLease
 from focusfield.acquisition import CameraAdapter, Capture, FrameGuard, capture_metadata
 from focusfield.data import atomic_json, storage_preflight
 from focusfield.lens import LensCalibration
-from prusalink import safe_name
+from prusalink import PrusaLinkError, safe_name
 from .optical_targets import (CROSS, HEIGHT, MARKER_PITCH, MARKER_SIZES, PAPER_MAX_SIZE, detect_target,
                               export_paper, export_plate, marker_centres, optical_xy, paper_bounds,
                               target_layout, target_pose)
-from .repeatability import HOME, MOVE, PrinterMotion, Step
+from .repeatability import HOME, MOVE, PrinterMotion, Step, sensor_refusal
 
 PLATE_FORMAT = "prusa-optical-repeatability-plate/1"
 SESSION_FORMAT = "prusa-optical-repeatability/1"
 BACKLASH_PHASE = "Backlash"
+PILOT_CYCLES = 5
+MIN_POSE_FRAMES = 5
+POSITION_TOLERANCE_MM = 0.05        # reported (M114) against commanded; M114 has two decimals
+STOP_CONFIRM_S = 30                 # after STOP: how long to wait for the printer to name our print
+PREVIEW_WIDTH = 400
+HOUSING_MARGIN_MM = 2.0             # sensor housing above the targets while measuring in C and D
+OWN_MOTION_WAIT_S = 15              # PrusaLink says BUSY for some seconds after our own USB moves
+KEEP_STILL = ("The motors stay on for 30 minutes: do not move the head or the bed, and do not home from the printer's "
+              "screen. ")
+MOUNTED_CHECK = ("The bed goes down, then the printer homes Y towards the door and X with the assembly on the "
+                 "head. Check that the assembly and its cables are clear of the front, the frame and the "
+                 "empty holder, and that the head is right of the holder. Keep STOP within reach.")
+
+
+class PrintUnconfirmed(InterruptedError):
+    """STOP was pressed, but the printer did not confirm that the target print ended."""
 
 
 def make_layout(settings, offsets, medium):
@@ -79,17 +97,67 @@ class OpticalPlan:
     target_medium: str = "3d"
     approach_mm: float = 10.0
 
+    @property
+    def mounts(self):
+        """The camera mounts this mode uses: only A–D has a second one."""
+        return (self.first, self.assembled) if self.mode == "protocol" else (self.first,)
+
+    def series(self):
+        """Arrivals (or backlash pairs) planned for each phase, per target (or axis)."""
+        if self.mode == "pilot":
+            return {"Pilot": PILOT_CYCLES}
+        if self.mode == "backlash":
+            return {BACKLASH_PHASE: self.cycles}
+        if self.mode == "baseline":
+            return {f"S{i}": self.cycles for i in range(1, len(self.trial_speeds) + 1)} or {"A": self.cycles}
+        return {**dict.fromkeys("ABC", self.cycles),
+                **{f"D{i}": self.remount_cycles for i in range(1, self.remounts + 1)}}
+
+    def frame_count(self):
+        """Photos of the whole run: centre poses, P/Q references and every arrival."""
+        pose = max(MIN_POSE_FRAMES, self.frames)
+        arrivals = sum(self.series().values())
+        if self.mode == "backlash":
+            return pose + 4 * self.frames * arrivals            # two axes, two directions
+        poses = 2 + self.remounts if self.mode == "protocol" else 1
+        references = 2 if self.mode == "protocol" else 1        # A and C
+        return poses * pose + 2 * self.frames * (references + arrivals)
+
+    def frame_bytes(self):
+        if self.simulate:
+            width, height = _simulated_lens().image_size_px
+            return width * height
+        width, height = LensCalibration.load(self.lens).image_size_px
+        return width * height * 3                               # RGB8
+
+    def check_storage(self, folder):
+        """Room for every photo of the run in `folder`, or OSError."""
+        return storage_preflight(folder, self.frame_count(), self.frame_bytes())
+
+    def _check_mounted(self, settings, positions):
+        """C and D drive with the sensor assembly below the head: every stop behind the holder's
+        line-up row (so no path between them passes the holder), and the housing above the targets."""
+        row = settings.dock.lineup_y
+        for name in ("P", "Q", "M"):
+            y = positions[name][1] + self.assembled.offset[1]
+            if y < row:
+                raise ValueError(f"With the sensor assembly mounted, target {name} puts the head at Y {y:g}, in "
+                                 f"front of Y {row:g} where it can hit the sensor holder. Check the C/D offset.")
+        sensor = settings.sensor
+        lowest = HEIGHT + HOUSING_MARGIN_MM - sensor.offset_z - sensor.polymer_protrusion
+        if self.assembled.measure_z < lowest:
+            raise ValueError(f"C/D measurement Z must be at least {lowest:.1f} mm to keep the sensor housing "
+                             f"{HOUSING_MARGIN_MM:g} mm above the targets ([sensor] offset_z).")
+
     def validate(self, settings):
-        values = (*self.first.offset, *self.assembled.offset, self.first.measure_z,
-                  self.assembled.measure_z, self.clearance_z, self.speed_mm_s, self.settle_s,
+        heights = [mount.measure_z for mount in self.mounts]
+        values = (*(value for mount in self.mounts for value in mount.offset), *heights, self.clearance_z, self.speed_mm_s, self.settle_s,
                   self.working_distance_mm, *self.pitch, self.exposure_us, self.gain, *self.trial_speeds,
                   self.approach_mm)
         if not np.isfinite(values).all():
             raise ValueError("Optical setup values must be finite")
-        if not (0 < min(self.first.measure_z, self.assembled.measure_z)
-                <= max(self.first.measure_z, self.assembled.measure_z)
-                <= self.clearance_z <= settings.printer.z_max):
-            raise ValueError("Both measurement Z values must be positive and no higher than clearance Z")
+        if not 0 < min(heights) <= max(heights) <= self.clearance_z <= settings.printer.z_max:
+            raise ValueError("Measurement Z must be positive and no higher than clearance Z")
         if (self.mode not in {"pilot", "baseline", "protocol", "backlash"} or self.cycles < 2
                 or self.remounts < 1 or self.remount_cycles < 2 or self.frames < 1
                 or not 0.1 <= self.speed_mm_s <= 200 or self.settle_s < 0
@@ -105,7 +173,10 @@ class OpticalPlan:
             if self.target_medium == "3d" and not self.existing_plate and not self.filament:
                 raise ValueError("Enter the loaded white filament preset")
             LensCalibration.load(self.lens)
-        return self.layout(settings)
+        layout = self.layout(settings)
+        if not self.simulate and self.mode == "protocol":
+            self._check_mounted(settings, layout["targets"])
+        return layout
 
     def positions(self, settings):
         return self.layout(settings)["targets"]
@@ -113,7 +184,7 @@ class OpticalPlan:
     def layout(self, settings):
         if self.target_medium not in {"3d", "paper"}:
             raise ValueError("Choose a target type for Camera XY")
-        offsets = (self.first.offset,) if self.mode == "backlash" else (self.first.offset, self.assembled.offset)
+        offsets = tuple(mount.offset for mount in self.mounts)
         if not self.existing_plate:
             document = make_layout(settings, offsets, self.target_medium)
         else:
@@ -188,15 +259,16 @@ def print_targets(link, gcode, name, cancel, status, *, timeout_s=5400, poll_s=2
     job_id = None
     deadline = time.monotonic() + timeout_s
     while time.monotonic() < deadline:
-        state = link.status()
-        matching = (state.file == remote or
-                    (job_id is not None and state.job_id == job_id
-                     and (state.file is None or state.file == remote)))
         if cancel.is_set():
-            if matching and state.active and state.job_id is not None:
-                link.stop(state.job_id)
-            raise InterruptedError("Print monitoring stopped. Check the printer before restarting.")
-        if matching:
+            _stop_print(link, remote, job_id, status, poll_s)
+        state = link.status()
+        if cancel.is_set():
+            continue
+        # Buddy drops the job ID (and with it the file) in FINISHED and while it is BUSY. After this
+        # job was seen, an answer without any identity can only be about this job: a replacement
+        # reports its own ID.
+        anonymous = job_id is not None and state.job_id is None and state.file is None
+        if _is_job(state, remote, job_id) or anonymous:
             job_id = state.job_id if state.job_id is not None else job_id
             status(f"Target print · {state.state}" +
                    (f" · {state.progress:g}%" if state.progress is not None else ""))
@@ -210,8 +282,57 @@ def print_targets(link, gcode, name, cancel, status, *, timeout_s=5400, poll_s=2
     raise RuntimeError("Target print completion could not be verified. Check the printer.")
 
 
+def _is_job(state, remote, job_id):
+    return state.file == remote or (job_id is not None and state.job_id == job_id and state.file is None)
+
+
+def _stop_print(link, remote, job_id, status, poll_s):
+    """After STOP: end our own print and wait until the printer confirms it. The upload starts the
+    print by itself, so the job may only appear later. Never touches another job. Always raises."""
+    status("Stopping the target print · waiting for the printer to confirm…")
+    deadline = time.monotonic() + STOP_CONFIRM_S
+    sent = False
+    reason = "the printer did not confirm it"
+    while time.monotonic() < deadline:
+        try:
+            state = link.status()
+            ours = _is_job(state, remote, job_id)
+            if ours and state.job_id is not None:
+                job_id = state.job_id
+            if ours and state.active and job_id is not None and not sent:
+                link.stop(job_id)
+                sent = True
+            elif ((ours or (job_id is not None and state.job_id is None))
+                  and not state.active and state.state != "UNKNOWN"):
+                raise InterruptedError(f"Target print ended ({state.state}).")
+            elif not ours and state.job_id is not None and state.active:
+                reason = f"the printer is running another job ({state.file or state.job_id}), which was left alone"
+                break
+        except PrusaLinkError as error:
+            reason = str(error)
+        time.sleep(poll_s)
+    raise PrintUnconfirmed(f"The target print {remote} may still be running or about to start: {reason}. "
+                           "Check the printer before restarting.")
+
+
+def light_text(gray):
+    """Brightness of a photo in words, for the operator at the setup check."""
+    clipped = float(np.mean(gray == 255) * 100)
+    return f"brightest {np.percentile(gray, 99.5):.0f}/255, {clipped:.1f} % overexposed"
+
+
+def quality_text(quality):
+    counts = f"{quality['valid']}/{quality['expected']} readings valid"
+    if quality["status"] == "complete":
+        return counts
+    missing = "; ".join(f"{name} {count}" for name, count in quality["missing"].items())
+    start = "NO USABLE MEASUREMENTS" if quality["status"] == "none" else "READINGS MISSING"
+    return f"{start}: {counts} (incomplete: {missing})"
+
+
 class SessionFiles:
     def __init__(self, folder, plan, targets):
+        self.planned_frames = plan.frame_count()
         name = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S") + "_" + uuid4().hex[:8]
         self.path = Path(folder) / name
         (self.path / "images").mkdir(parents=True)
@@ -235,7 +356,8 @@ class SessionFiles:
     def frame(self, capture, context, *, detection="", cross=None):
         self.frame_number += 1
         relative = Path("images") / f"{self.frame_number:05d}.tiff"
-        storage_preflight(self.path, 1, capture.pixels.nbytes)
+        # The first photo has the real size: check the whole run again, then every photo on its own.
+        storage_preflight(self.path, self.planned_frames if self.frame_number == 1 else 1, capture.pixels.nbytes)
         target = self.path / relative
         temp = target.with_suffix(".tmp")
         tifffile.imwrite(temp, capture.pixels, photometric="rgb" if capture.pixels.ndim == 3 else "minisblack")
@@ -275,13 +397,19 @@ def _rotation_change(reference, pose):
 
 
 class OpticalRun:
-    def __init__(self, plan, settings, folder, cancel, status, checkpoint, *, link=None):
+    def __init__(self, plan, settings, folder, cancel, status, checkpoint, *, link=None, preview=None):
+        self.preview = preview or (lambda gray: None)
+        self.attempted = self.missed = 0
+        self.reported = None
+        self.light = ""
         self.plan, self.settings = plan, settings
         self.cancel, self.status, self.checkpoint, self.link = cancel, status, checkpoint, link
         self.layout = plan.layout(settings)
         self.positions = self.layout["targets"]
         self.files = SessionFiles(folder, plan, self.positions)
         self.motion = None
+        self.mounted = False                # the sensor assembly is on the head (phases C and D)
+        self.parked_z = None                # where the last connection of this run left the bed
         self.last_acceleration = None
         self.speed = plan.speed_mm_s
         self.pitch = plan.pitch
@@ -304,6 +432,10 @@ class OpticalRun:
         paper = self.plan.target_medium == "paper"
         new_plate = not paper and not self.plan.existing_plate
         atomic_json(self.files.path / "targets.json", self.layout)
+        if not self.plan.simulate:
+            refusal = dock.homing_refusal()         # before anything is sliced, printed or moved
+            if refusal:
+                raise RuntimeError(refusal)
         if new_plate:
             path = self.files.path / "targets.3mf"
             self.status("Generating target plate")
@@ -317,7 +449,10 @@ class OpticalRun:
             gcode = _slice_targets(path, self.settings, self.plan.filament, self.cancel)
             self._check()
             name = self.files.path.name + gcode.suffix
-            remote = print_targets(self.link, gcode, name, self.cancel, self.status)
+            import gantry_controls
+            gantry_controls.release_kept_link("a target print")
+            with DeviceLease("printer"):
+                remote = print_targets(self.link, gcode, name, self.cancel, self.status)
             self.files.save(print_file=remote)
         target_setup = ("Tape the trimmed sheet flat, align it with the bed axes at the marked coordinates, "
                         "and frame the centre cross and all four squares. Measure work distance to the paper. "
@@ -331,26 +466,56 @@ class OpticalRun:
         self.pitch = pitch
         self.files.save(measured_marker_pitch_mm=pitch)
 
+    def _mounted_checkpoint(self, text):
+        """Hands on the head: where the assembly is stays unknown (homing refused, also after a stop
+        or crash here) until the operator confirms it is on."""
+        if not self.plan.simulate:
+            dock.set_state(dock.UNKNOWN, "Camera XY was waiting for the sensor assembly on the head")
+        self.checkpoint(text)
+        if not self.plan.simulate:
+            dock.set_state(dock.ON_HEAD, "sensor assembly confirmed on the head for Camera XY phases C and D")
+        self.mounted = True
+
+    def _idle_printer(self):
+        deadline = time.monotonic() + OWN_MOTION_WAIT_S
+        while True:
+            printer = self.link.status()
+            if printer.can_start:
+                return printer
+            # only after our own moves, and only BUSY: a print or a question on the printer stops the run
+            if self.parked_z is None or printer.state != "BUSY" or time.monotonic() > deadline:
+                raise RuntimeError("Printer must be idle before USB motion")
+            self.cancel.wait(0.5)
+            self._check()
+
     @contextmanager
     def _hardware(self):
         self._check()
         if self.plan.simulate:
             yield
             return
-        printer = self.link.status()
-        if not printer.can_start:
-            raise RuntimeError("Printer must be idle before USB motion")
+        refusal = sensor_refusal(self.mounted)      # it may have changed during the print or setup
+        if refusal:
+            raise RuntimeError(refusal)
+        printer = self._idle_printer()
+        import gantry_controls
+        gantry_controls.keep_link_open()    # opening the port sometimes restarts the printer (macOS)
         plan = self.plan
         recipe = SimpleNamespace(pixel_format="RGB8", exposure_us=plan.exposure_us,
                                  gain=plan.gain, discard_frames=2)
         self.camera = CameraAdapter(recipe)
         self.camera.cancel = self.cancel
         self.guard = FrameGuard()
-        self.motion = PrinterMotion(self.cancel, xy_speed_mm_s=self.speed)
+        self.motion = PrinterMotion(self.cancel, xy_speed_mm_s=self.speed, dock=self.settings.dock,
+                                    mounted=self.mounted, hold=self.plan.mode == "protocol")
         complete = False
         try:
             self.motion.open()
             self._check()
+            # Z is never homed here, so a Z lost in a printer restart must not go unnoticed.
+            if self.parked_z is not None and self.motion.position()[2] < self.parked_z - POSITION_TOLERANCE_MM:
+                raise RuntimeError("The bed is higher than this run left it, or the printer restarted and lost Z. "
+                                   "Remove the sensor assembly, home all axes and start again.")
             acceleration = _travel_acceleration(self.cancel)
             if (self.last_acceleration is not None and acceleration is not None
                     and acceleration != self.last_acceleration):
@@ -363,6 +528,7 @@ class OpticalRun:
             self.files.save(travel_acceleration_mm_s2=self.last_acceleration)
             self.camera.open()
             yield
+            self._park()
             complete = True
         finally:
             try:
@@ -372,6 +538,16 @@ class OpticalRun:
                     self.motion.close(abort=not complete)
                 finally:
                     self.motion = None
+
+    def _park(self):
+        """The next homing starts right of the sensor holder. In A–D the bed also goes down, so the
+        assembly fits below the head."""
+        self.motion.park()
+        if self.plan.mode == "protocol":
+            low = max(self.plan.clearance_z, self.settings.dock.pickup[2])
+            x, y, _ = self.motion.position()
+            self.motion.execute(Step(MOVE, (x, y, low)), (x, y, low), low)
+            self.parked_z = low
 
     def _go(self, mount, target, *, clearance=False):
         return self._move_to(mount, self.positions[target], clearance=clearance)
@@ -385,18 +561,25 @@ class OpticalRun:
         xyz = x, y, z
         if self.motion is not None:
             self.motion.execute(Step(MOVE, xyz), xyz, self.plan.clearance_z)
+            self.reported = self.motion.position()
+            if max(abs(a - b) for a, b in zip(self.reported, xyz)) > POSITION_TOLERANCE_MM:
+                raise RuntimeError("The printer reports X{:.2f} Y{:.2f} Z{:.2f}".format(*self.reported)
+                                   + " instead of X{:.2f} Y{:.2f} Z{:.2f}".format(*xyz))
         return xyz
 
     def _home(self, phase, target):
         self._check()
-        self.status(f"{phase} · Home X/Y at clearance · {target}")
+        self.status(f"{phase} · Home X/Y {'with the bed down' if self.mounted else 'at clearance'} · {target}")
         if self.motion is not None:
             self.motion.execute(Step(HOME), None, self.plan.clearance_z)
         self.files.append("motion.csv", dict(phase=phase, action="home_xy", target=target,
-                                             clearance_z_mm=self.plan.clearance_z))
+                                             clearance_z_mm=max(self.plan.clearance_z, self.settings.dock.pickup[2])
+                                             if self.mounted else self.plan.clearance_z))
 
     def _capture(self, phase, mount, target, cycle, remount, purpose, *, frame_count=None, direction=""):
-        self.status(f"{phase} · {target} · {direction or purpose}" + (f" · cycle {cycle}" if cycle else ""))
+        self.status(f"{phase} · {target} · {direction or purpose}" + (f" · cycle {cycle}" if cycle else "")
+                    + (f"\n{self.missed} of {self.attempted} readings so far had no usable target detection. "
+                       "Check framing, focus and light." if self.missed else ""))
         x, y, z = self._go(mount, target)
         if not self.plan.simulate and self.cancel.wait(self.plan.settle_s):
             self._check()
@@ -406,10 +589,11 @@ class OpticalRun:
         observations = []
         context = dict(phase=phase, remount=remount, cycle=cycle, target=target, purpose=purpose,
                        machine_x_mm=x, machine_y_mm=y, machine_z_mm=z)
+        context.update(zip(("reported_x_mm", "reported_y_mm", "reported_z_mm"), self.reported or ("", "", "")))
         if phase == BACKLASH_PHASE:
             context["direction"] = direction
         paper = self.plan.target_medium == "paper"
-        for _ in range(self.plan.frames if frame_count is None else frame_count):
+        for number in range(self.plan.frames if frame_count is None else frame_count):
             self._check()
             if self.plan.simulate:
                 capture = _simulate_frame(self.lens, self.rng, phase, remount, target,
@@ -422,6 +606,10 @@ class OpticalRun:
             gray = capture.pixels
             if gray.ndim == 3:
                 gray = cv2.cvtColor(gray, cv2.COLOR_RGB2GRAY)
+            if number == 0:
+                self.light = light_text(gray)
+                height = round(gray.shape[0] * PREVIEW_WIDTH / gray.shape[1])
+                self.preview(cv2.resize(gray, (PREVIEW_WIDTH, height), interpolation=cv2.INTER_AREA))
             try:
                 cross, markers = detect_target(gray, self.lens, markers=target == "M" and not direction, dark=paper)
             except ValueError as error:
@@ -432,7 +620,7 @@ class OpticalRun:
         return observations
 
     def _pose(self, phase, mount, remount):
-        images = self._capture(phase, mount, "M", 0, remount, "pose", frame_count=max(5, self.plan.frames))
+        images = self._capture(phase, mount, "M", 0, remount, "pose", frame_count=max(MIN_POSE_FRAMES, self.plan.frames))
         if not images:
             return None, [], None, "No usable centre-cross detections"
         try:
@@ -447,7 +635,7 @@ class OpticalRun:
                 except ValueError:
                     continue
             xy = np.array([optical_xy(cross, pose, self.lens) * 1000 for cross, _ in images])
-            return pose, frame_poses, summarize(xy - xy.mean(axis=0), max(5, self.plan.frames)), ""
+            return pose, frame_poses, summarize(xy - xy.mean(axis=0), max(MIN_POSE_FRAMES, self.plan.frames)), ""
         except ValueError as error:
             return None, [], None, str(error)
 
@@ -470,6 +658,9 @@ class OpticalRun:
             dx_um="" if delta is None else delta[0], dy_um="" if delta is None else delta[1]))
         if result is None or (delta is None and phase != BACKLASH_PHASE):
             self.status(f"{phase} · {target} · {purpose}: target detection did not yield a valid reading")
+        if purpose == "arrival":
+            self.attempted += 1
+            self.missed += result is None
         if phase == BACKLASH_PHASE:
             return None if result is None else result * 1000
         return delta
@@ -478,34 +669,38 @@ class OpticalRun:
         if references:
             for target in ("P", "Q"):
                 if self._sample(phase, mount, target, 0, remount, pose, "reference") is None:
-                    raise ValueError(f"{target} reference was not detected; verify framing before the test")
+                    raise ValueError(f"{target} reference was not detected ({self.light}); "
+                                     "verify framing before the test")
         self._go(mount, "P", clearance=True)
         results = {"P": [], "Q": []}
-        for cycle in range(1, cycles + 1):
-            for departure, arrival in (("P", "Q"), ("Q", "P")):
-                self._go(mount, departure, clearance=True)
-                if home:
-                    self._home(phase, departure)
-                    self._go(mount, departure, clearance=True)
-                value = self._sample(phase, mount, arrival, cycle, remount, pose, "arrival",
-                                     pose_source=pose_source)
-                if value is not None:
-                    results[arrival].append(value)
-        self._go(mount, "P", clearance=True)
         key = f"D{remount}" if remount else phase
-        self.results[key] = results
-        self.files.manifest["phases"][key] = {
-            name: summarize(values, cycles) for name, values in results.items()
-        }
-        self.files.manifest.setdefault("phase_speed_mm_s", {})[key] = self.speed
-        self.files.save()
+        try:
+            for cycle in range(1, cycles + 1):
+                for departure, arrival in (("P", "Q"), ("Q", "P")):
+                    self._go(mount, departure, clearance=True)
+                    if home:
+                        self._home(phase, departure)
+                        self._go(mount, departure, clearance=True)
+                    value = self._sample(phase, mount, arrival, cycle, remount, pose, "arrival",
+                                         pose_source=pose_source)
+                    if value is not None:
+                        results[arrival].append(value)
+            self._go(mount, "P", clearance=True)
+        finally:                            # a stopped series keeps what it measured
+            self.results[key] = results
+            self.files.manifest["phases"][key] = {
+                name: summarize(values, cycles) for name, values in results.items()
+            }
+            self.files.manifest.setdefault("phase_speed_mm_s", {})[key] = self.speed
+            self.files.save()
 
     def _measure_remounts(self, reference, reference_noise):
         plan = self.plan
         for remount in range(1, plan.remounts + 1):
-            self.checkpoint(f"D · remount {remount}/{plan.remounts}. Remove and reinstall only the "
-                            "camera. Keep the plate, bracket, lens focus and entered XYZ unchanged. "
-                            "Confirm clearance and Z reference before continuing.")
+            self._mounted_checkpoint(
+                f"D · remount {remount}/{plan.remounts}. Remove and reinstall only the camera. Keep the sensor "
+                "assembly on the head and the plate, bracket, lens focus and entered XYZ unchanged. "
+                + KEEP_STILL + MOUNTED_CHECK)
             with self._hardware():
                 self._home("D", "before centre pose")
                 pose, _, stationary, error = self._pose("D", plan.assembled, remount)
@@ -530,6 +725,14 @@ class OpticalRun:
         plan = self.plan
         centre = self.positions["M"]
         pairs = {"X": [], "Y": []}
+        try:
+            self._backlash_cycles(pose, centre, pairs)
+            self._go(plan.first, "M", clearance=True)
+        finally:                            # a stopped run keeps its pairs
+            self.files.save(backlash=self._backlash_results(pairs))
+
+    def _backlash_cycles(self, pose, centre, pairs):
+        plan = self.plan
         for cycle in range(1, plan.cycles + 1):
             for axis, name in enumerate(pairs):
                 readings = {}
@@ -545,16 +748,34 @@ class OpticalRun:
                         readings[sign] = reading[axis]
                 if len(readings) == 2:
                     pairs[name].append(float(readings[1] - readings[-1]))
-        self._go(plan.first, "M", clearance=True)
+
+    def _backlash_results(self, pairs):
         results = {}
         for axis, differences in pairs.items():
-            stats = dict(valid_pairs=len(differences), expected_pairs=plan.cycles)
+            stats = dict(valid_pairs=len(differences), expected_pairs=self.plan.cycles)
             if len(differences) >= 2:
                 signed = float(np.mean(differences))
                 stats.update(backlash_um=abs(signed), signed_difference_um=signed,
                              pair_sd_um=float(np.std(differences, ddof=1)))
             results[axis] = stats
-        self.files.save(backlash=results)
+        return results
+
+    def _quality(self):
+        """How much of the planned data is usable, separate from whether the sequence finished."""
+        counts = {}
+        for key, expected in self.plan.series().items():
+            if key == BACKLASH_PHASE:
+                measured = self.files.manifest.get("backlash", {})
+                counts.update({f"{axis} pairs": (measured.get(axis, {}).get("valid_pairs", 0), expected)
+                               for axis in ("X", "Y")})
+            else:
+                measured = self.files.manifest["phases"].get(key, {})
+                counts.update({f"{key} {target}": (measured.get(target, {}).get("valid", 0), expected)
+                               for target in ("P", "Q")})
+        valid, expected = (sum(values) for values in zip(*counts.values()))
+        return dict(status="none" if not valid else "complete" if valid == expected else "partial",
+                    valid=valid, expected=expected,
+                    missing={name: f"{n}/{total}" for name, (n, total) in counts.items() if n < total})
 
     def run(self):
         plan = self.plan
@@ -566,7 +787,7 @@ class OpticalRun:
                 self._home(phase, "before first cycle")
                 pose, frames, stationary, error = self._pose(phase, plan.first, 0)
                 if pose is None:
-                    raise ValueError(f"Centre target pose failed: {error}")
+                    raise ValueError(f"Centre target pose failed: {error} ({self.light})")
                 self.files.save(first_pose=asdict(pose), stationary_frames=[asdict(p) for p in frames],
                                 first_stationary_xy=stationary)
                 if plan.mode == "backlash":
@@ -574,14 +795,15 @@ class OpticalRun:
                 elif plan.mode == "baseline" and plan.trial_speeds:
                     self._speed_trial(pose)
                 else:
-                    self._series(phase, plan.first, pose, 5 if phase == "Pilot" else plan.cycles,
+                    self._series(phase, plan.first, pose, plan.series()[phase],
                                  home=False, references=True)
                 if plan.mode == "protocol":
                     self._series("B", plan.first, pose, plan.cycles, home=True)
             if plan.mode == "protocol":
-                self.checkpoint("C · Mount the sensor assembly without polymer. Fix the camera in the "
-                                "housing on the bracket. Keep the target plate in place and confirm "
-                                "the entered camera offset, work distance, Z reference and clearance.")
+                self._mounted_checkpoint(
+                    "C · Take the sensor assembly from its holder and mount it on the head without polymer. Fix "
+                    "the camera in the housing on the bracket. Keep the target plate in place and confirm the "
+                    "entered camera offset, work distance and clearance. " + KEEP_STILL + MOUNTED_CHECK)
                 with self._hardware():
                     self._home("C", "before centre pose")
                     pose, frames, stationary, error = self._pose("C", plan.assembled, 0)
@@ -599,6 +821,7 @@ class OpticalRun:
             self.files.save(state="stopped" if self.cancel.is_set() else "failed", error=str(error))
             raise
         finally:
+            self.files.save(measurement_quality=self._quality())
             if "backlash" in self.files.manifest:
                 write_backlash_report(self.files)
             elif self.results:
@@ -609,7 +832,7 @@ class OpticalRun:
         mount = self.plan.first
         for target in ("P", "Q"):
             if self._sample("A", mount, target, 0, 0, pose, "reference") is None:
-                raise ValueError(f"{target} reference was not detected before speed trials")
+                raise ValueError(f"{target} reference was not detected before speed trials ({self.light})")
         for index, speed in enumerate(self.plan.trial_speeds, 1):
             self.speed = speed
             if self.motion is not None:
@@ -631,7 +854,8 @@ def summarize(values, expected):
 
 def write_backlash_report(files):
     plan = files.manifest["plan"]
-    text = ["# Camera XY backlash at M", ""]
+    text = ["# Camera XY backlash at M", "", f"Session: {files.manifest['state']}",
+            f"Measurement quality: {quality_text(files.manifest['measurement_quality'])}", ""]
     if plan["simulate"]:
         text.extend(("Simulation with generated images and synthetic reversal offsets.", ""))
     for axis, stats in files.manifest["backlash"].items():
@@ -659,6 +883,7 @@ def write_report(files, results):
     acceleration = files.manifest.get("travel_acceleration_mm_s2")
     acceleration_text = "unavailable" if acceleration is None else f"{acceleration:g} mm/s²"
     text = ["# Camera XY repeatability", "", f"Session: {files.manifest['state']}",
+            f"Measurement quality: {quality_text(files.manifest['measurement_quality'])}",
             f"Requested reference XY speed: {files.manifest['plan']['speed_mm_s']:g} mm/s",
             f"Travel acceleration readback: {acceleration_text}",
             f"Settling: {files.manifest['plan']['settle_s']:g} s", ""]
@@ -677,8 +902,8 @@ def write_report(files, results):
         speed = files.manifest["phase_speed_mm_s"][phase]
         for column, target in enumerate(("P", "Q")):
             stats = files.manifest["phases"][phase][target]
-            mean = "/".join(f"{v:.1f}" for v in stats.get("mean_um", []))
-            sd = f"{stats['sd_xy_um']:.1f}" if "sd_xy_um" in stats else ""
+            mean = "/".join(f"{v:.1f}" for v in stats.get("mean_um", [])) or "missing"
+            sd = f"{stats['sd_xy_um']:.1f}" if "sd_xy_um" in stats else "missing"
             text.append(f"{phase} | {speed:g} | {target} | {stats['valid']}/{stats['expected']} | {mean} | {sd}")
             if data[target]:
                 points = np.array(data[target])
