@@ -11,7 +11,7 @@ class QualityThresholds:
     min_edge_span: float = 0.05
     max_clipped_fraction: float = 0.02
     min_angle_deg: float = 2.0
-    max_angle_deg: float = 12.0
+    max_angle_deg: float = 25.0     # barrel distortion turns the 5 deg corner squares up to 20 deg
     max_edge_residual_px: float = 0.8
     max_marker_reprojection_px: float = 3.0
     min_valid_frame_fraction: float = 0.9

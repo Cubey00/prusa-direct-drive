@@ -7,15 +7,17 @@ from pathlib import Path
 
 import numpy as np
 import tifffile
+from machine_settings import FocusFixture
 
 from . import __version__
 from .acquisition import Capture, FrameGuard, stream_epoch_change
 from .chart import edge_rois, load_chart, register_capture
 from .config import Recipe
 from .data import atomic_json
-from .focus_fit import apparent_plane, fit_peak
+from .focus_range import closest_visible_wd, propose_range
+from .focus_fit import MIN_PEAK_MTF, MIN_PEAK_SPAN, apparent_plane, fit_peak
 from .optical_distance import verify_working_distance
-from .sfr import slanted_edge
+from .sfr import edge_width, slanted_edge
 from .quality import assess_field, required_regions, usable_edges
 
 
@@ -110,6 +112,7 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
     chart = load_chart(path / "chart_layout.json")
     validate_run(path, manifest, recipe, allow_partial=allow_partial, acquisition_complete=acquisition_complete)
     results, detection, distances = [], [], []
+    widths, nearest = {}, None      # for the proposed range: edge widths, (WD, markers) of the closest frame
     for index, frame in enumerate(manifest["frames"]):
         if should_abort():
             raise InterruptedError("Analysis stopped")
@@ -142,6 +145,8 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
                 camera_center_perpendicular_distance_mm=pose.get("camera_center_perpendicular_distance_mm")))
         if registration is None:
             continue
+        if nearest is None or base["commanded_wd_mm"] < nearest[0]:
+            nearest = base["commanded_wd_mm"], registration["marker_corners_px"]
         offset_x = 1 if registration["lens_corrected"] and pitch == 2 else 0
         for square in chart["slanted_squares"]:
             region = f"r{square['row']}_c{square['col']}"
@@ -153,7 +158,11 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
                     results.append(dict(**info, edge=edge, valid=False, reason=str(exc)))
                 continue
             for label, horizontal, roi, px, py in rois:
-                row = dict(**info, edge=label, x_px=px*pitch+offset_x, y_px=py*pitch)
+                row = dict(**info, edge=label, x_px=px*pitch+offset_x, y_px=py*pitch,
+                           edge_width_px=edge_width(roi, horizontal=horizontal, sensor_pitch=pitch))
+                if row["edge_width_px"] is not None:
+                    widths.setdefault((region, label), []).append(
+                        (round(base["commanded_wd_mm"], 3), row["edge_width_px"]))
                 try:
                     sfr = slanted_edge(roi, recipe.fixed_frequency_cpp, horizontal=horizontal, sensor_pitch=pitch,
                                        quality=recipe.quality)
@@ -170,7 +179,8 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
             for repetition in range(recipe.repetitions):
                 rows = [r for r in results if r["region"] == region and r["edge"] == edge
                         and r["repetition"] == repetition and r["valid"]]
-                fit = fit_peak([r["wd_mm"] for r in rows], [r["fixed_mtf"] for r in rows])
+                fit = fit_peak([r["wd_mm"] for r in rows], [r["fixed_mtf"] for r in rows],
+                               min_peak=MIN_PEAK_MTF, min_span=MIN_PEAK_SPAN)
                 fit.update(region=region, edge=edge, repetition=repetition,
                            scan_direction="reverse" if recipe.reverse_alternate and repetition % 2 else "forward",
                            x_mm=square["center_mm"][0], y_mm=square["center_mm"][1],
@@ -203,7 +213,7 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
         _csv(path / "working_distance.csv", distances, ["image_id", *DISTANCE_FIELDS])
     _csv(path / "sfr_results.csv", results,
          ["image_id", "repetition", "wd_mm", "commanded_wd_mm", "region", "edge", "x_mm", "y_mm", "x_px", "y_px",
-          "valid", "reason", "mtf50_cpp", "fixed_mtf", "angle_deg", "contrast"])
+          "valid", "reason", "mtf50_cpp", "fixed_mtf", "angle_deg", "contrast", "edge_width_px"])
     fields = ["region", "edge", "repetition", "scan_direction", "x_mm", "y_mm", "valid", "reason", "best_wd_mm",
               "fit_uncertainty_mm", "fit_rmse", "best_metric", "nominal_fixed_mtf", "nominal_mtf50_cpp",
               "repeatability_std_mm", "wd_calibration_uncertainty_mm", "orientation", "apparent_plane_x",
@@ -270,6 +280,8 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
             compared_frames=sum(d["working_distance_difference_mm"] is not None for d in distances),
             warning_frames=warnings, total_frames=len(distances), potentially_invalid=bool(warnings))
         manifest["optical_distance_potentially_invalid"] = bool(warnings)
+    if qa_reasons:
+        summary["focus_range"] = _focus_range(chart, recipe, manifest["wd_calibration"], widths, nearest)
     if should_abort():
         raise InterruptedError("Analysis stopped")
     _plots(path, fits, results, recipe.nominal_wd_mm)
@@ -281,6 +293,17 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
                                            "measurement_rejection_reasons")})
     atomic_json(path / "manifest.json", manifest)
     return summary
+
+
+def _focus_range(chart, recipe, calibration, widths, nearest):
+    """The sweep to run next when this one did not reach best focus (advice only)."""
+    fields = FocusFixture.__dataclass_fields__
+    fixture = FocusFixture(**{k: v for k, v in calibration.items() if k in fields})
+    limits = tuple(fixture.wd_for_z(z) for z in fixture.usable_z())
+    visible = None
+    if nearest is not None and recipe.lens_calibration is not None:
+        visible = closest_visible_wd(chart, nearest[1], recipe.lens_calibration, nearest[0])
+    return propose_range(widths, recipe, limits, visible_from=visible)
 
 
 def _plots(path, fits, rows, nominal):
@@ -354,6 +377,7 @@ Data QA passed: {summary['qa_passed']}. Measurement valid: {summary['measurement
 Separate nominal-plane measurement required: {summary['separate_nominal_plane_required']}.
 Absolute physical WD retains the fixture calibration uncertainty.</p>
 <ul>{''.join('<li>' + html.escape(r) + '</li>' for r in summary['measurement_rejection_reasons'])}</ul>
+<p>{html.escape(summary.get('focus_range', {}).get('message', ''))}</p>
 <p>Valid focus fits: {summary['valid_focus_fits']} / {summary['total_focus_fits']}.
 Valid chart frames: {summary['valid_frames']} / {summary['total_frames']}.</p>
 <p>Frequency: {recipe.fixed_frequency_cpp:g} cycles per original sensor pixel. RGB8 uses the green channel;

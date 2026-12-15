@@ -1,10 +1,11 @@
 """Qt-independent acquisition state machine with incremental persistence."""
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 import threading
 import time
 
 from .chart import load_chart, register_capture
 from .data import RunWriter, storage_preflight
+from .exposure import adjust, describe
 from .acquisition import FrameGuard
 from .optical_distance import measure_capture_distance
 
@@ -50,12 +51,14 @@ class ScanController:
 
     def __init__(self, recipe, settings, fixture, stage, camera, output_root, *,
                  printer_state=lambda: None, checks=OperatorChecks(), dry_run=False,
-                 on_event=lambda *args: None, setup_provenance=None, operator_confirmed=False):
+                 on_event=lambda *args: None, setup_provenance=None, operator_confirmed=False,
+                 light=None, ring=None):
         self.recipe, self.settings, self.fixture = recipe, settings, fixture
         self.stage, self.camera, self.output_root = stage, camera, output_root
         self.printer_state, self.checks, self.dry_run = printer_state, checks, dry_run
         self.on_event = on_event
         self.operator_confirmed = operator_confirmed
+        self.light, self.ring = light, ring     # exposure.LightTarget and LED ring; None: leave the light alone
         self.setup_provenance = setup_provenance or {}
         self.cancel = threading.Event()
         self.state = "IDLE"
@@ -136,10 +139,45 @@ class ScanController:
         if abs(m["gain"] - self.recipe.gain) > 0.01:
             raise ValueError("Camera gain differs from recipe")
 
+    def _move_to(self, z):
+        self._check_abort()
+        self._printer_guard()
+        current = self.stage.position()
+        if not self.fixture.safe_z_min_mm <= current <= self.fixture.safe_z_max_mm:
+            raise ValueError("Stage left fixture bounds")
+        self.stage.move_z_absolute(z)
+        self._check_abort()
+        reported = self.stage.position()
+        if abs(reported-z) > self.fixture.position_tolerance_mm:
+            raise RuntimeError("Reported Z disagrees with command")
+        if self.cancel.wait(0 if self.simulated else self.recipe.settle_s):
+            self._check_abort()
+        return reported
+
+    def _adjust_light(self, schedule):
+        """One exposure for the whole sweep: set it at the far end, then lower it at the near
+        end if the chart is brighter there. Both ends are positions of the approved sweep."""
+        self._state("LIGHTING")
+        heights = [z for _, _, z in schedule]
+        results = []
+        for z, reduce_only in ((max(heights), False), (min(heights), True)):
+            self._move_to(z)
+            result = adjust(self.camera, self.light, self.ring, reduce_only=reduce_only,
+                            check_abort=self._check_abort,
+                            on_frame=lambda c: self.on_event("frame", c.metadata, c.pixels))
+            results.append(dict(result, printer_z_mm=z))
+            if result["overexposed"]:
+                raise ValueError(describe(result))
+        self.recipe = replace(self.recipe, exposure_us=result["exposure_us"])
+        self.writer.update_recipe(self.recipe)
+        self.writer.manifest["lighting_adjustment"] = results
+        self.on_event("lighting", result)
+        self._state("LIGHTING", describe(result))
+
     def run(self, analyze=True):
         if self.state != "IDLE":
             raise RuntimeError("A controller runs only once")
-        outcome, message = "FAILED", ""
+        outcome, message, details = "FAILED", "", {}
         try:
             self._state("PREFLIGHT")
             self._check_abort()
@@ -184,20 +222,11 @@ class ScanController:
             self._check_abort()
             self._state("READY")
             schedule = self.recipe.schedule(self.fixture)
+            if self.light is not None and not self.dry_run:
+                self._adjust_light(schedule)
             self._state("SCANNING")
             for index, (repetition, wd, z) in enumerate(schedule):
-                self._check_abort()
-                self._printer_guard()
-                current = self.stage.position()
-                if not self.fixture.safe_z_min_mm <= current <= self.fixture.safe_z_max_mm:
-                    raise ValueError("Stage left fixture bounds")
-                self.stage.move_z_absolute(z)
-                self._check_abort()
-                reported = self.stage.position()
-                if abs(reported-z) > self.fixture.position_tolerance_mm:
-                    raise RuntimeError("Reported Z disagrees with command")
-                if self.cancel.wait(0 if self.simulated else self.recipe.settle_s):
-                    self._check_abort()
+                reported = self._move_to(z)
                 settled = time.monotonic_ns()
                 if not self.dry_run:
                     self.camera.fresh()
@@ -237,6 +266,7 @@ class ScanController:
                     measurement_valid=summary.get("measurement_valid", False),
                     measurement_validated=summary.get("measurement_valid", False),
                     measurement_rejection_reasons=summary.get("measurement_rejection_reasons", ["Unvalidated analysis"]))
+                details["focus_range"] = summary.get("focus_range")
                 for key in ('requested_nominal_wd_mm', 'nominal_plane_measured',
                             'nominal_plane_qa_passed', 'separate_nominal_plane_required'):
                     if key in summary:
@@ -278,4 +308,5 @@ class ScanController:
         manifest = self.writer.manifest if self.writer else {}
         return RunResult(outcome, str(self.writer.path) if self.writer else "", message,
                          manifest.get("acquisition_complete", False), manifest.get("analysis_complete", False),
-                         manifest.get("measurement_valid", False) if outcome == "COMPLETED" else False)
+                         manifest.get("measurement_valid", False) if outcome == "COMPLETED" else False,
+                         details)

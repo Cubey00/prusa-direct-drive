@@ -25,7 +25,7 @@ def test_sfr_matches_analytic_gaussian_reference(sigma, horizontal):
 
 
 @pytest.mark.parametrize("image", [np.ones((50, 50))*0.5, gaussian_edge(1, angle=0),
-                                  gaussian_edge(1, angle=20), np.zeros((5, 5)), np.full((50, 50), np.nan)])
+                                  gaussian_edge(1, angle=30), np.zeros((5, 5)), np.full((50, 50), np.nan)])
 def test_bad_edge_data_is_rejected(image):
     with pytest.raises(ValueError):
         slanted_edge(image)

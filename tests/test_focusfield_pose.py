@@ -306,6 +306,7 @@ def test_check_chart_uses_a_cancellable_read_only_printer_query(charted_rig, qtb
     import threading
 
     import gantry_controls as gc
+    from machine_settings import Lighting
     from PySide6.QtCore import QSettings
     from pathprogrammer.ui import focusfield_panel
     from pathprogrammer.ui.main_window import MainWindow
@@ -329,7 +330,7 @@ def test_check_chart_uses_a_cancellable_read_only_printer_query(charted_rig, qtb
     try:
         monkeypatch.setattr(gc, "send_gcode", send)
         monkeypatch.setattr(camera, "close", closed.set)
-        monkeypatch.setattr(focusfield_panel, "load_settings", lambda: SimpleNamespace(focusfield=fixture))
+        monkeypatch.setattr(focusfield_panel, "load_settings", lambda: SimpleNamespace(focusfield=fixture, lighting=Lighting()))
         monkeypatch.setattr(focusfield_panel, "CameraAdapter", lambda _: camera)
         panel = window.focusfield
         panel.simulate.setChecked(False)

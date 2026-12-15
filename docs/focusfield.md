@@ -467,12 +467,37 @@ the four marker corners/centers, reprojection RMS and center error in original s
 If marker detection fails, the preview lists decoded and missing IDs. Frame each complete
 black marker border with its light margin. If all four IDs decode but reprojection exceeds
 the displayed limit, check that the printed chart matches the loaded layout and lies flat.
+With a measured lens loaded, corners that miss the limit are located again from lines fitted
+along each marker's edges (`marker_corner_method` `edge_lines`): the outer markers are soft when
+the focal plane is curved, and blur moves corners but not straight edges. That step also measures how
+much larger the tags were printed than drawn (ink spread, the same on every edge, at most 0.05 mm;
+`marker_print_growth_mm`) and removes it. The limit stays the same.
+The message gives the error per marker, and a failed check keeps its photo in
+`<runs>/focusfield/check-<time>/` (`chart.tiff`, `check.json`).
 Curved rows or columns on a flat chart indicate distortion that a homography cannot model.
 Before lens calibration, the setup preview can show checkerboard corners or
 try approximate lens correction and local contrast enhancement to decode MTF
 markers for framing. The measured lens profile is used for the full MTF check.
 Without an optical XY profile, error is relative to the image midpoint and is diagnostic only.
 Centering can be selected when the preview shows an alignment error and a valid XY mapping is loaded.
+
+#### Automatic exposure and LED ring
+
+**Set exposure and LED ring automatically** (on by default, real camera only) adjusts the light
+in **Check chart**, **Check checkerboard** and before every scan. It uses the `[lighting]` values of
+`machine_settings.toml` on the green plane of the whole frame. The exposure does the work. The ring
+dims only below the shortest exposure and brightens only when the exposure would exceed 100 ms. The
+result goes into the Exposure field. A scan first moves to both ends of its sweep and keeps one
+exposure for all frames (`lighting_adjustment` in `manifest.json`). It stops before the sweep when
+the chart stays overexposed.
+
+#### Proposed sweep
+
+When a scan fails its quality checks and most edges with a clear trend get sharper towards one end,
+the app proposes a coarse sweep of at most 6 mm that way. It stays inside the measured safe Z and
+minimum working distance, and keeps every square in view when a lens profile is loaded. The trend
+uses the 20–80% edge width (`edge_width_px` in `sfr_results.csv`). Accepting fills in the sweep only:
+do a motion-only dry run for the new range, then check the chart and review the scan.
 
 An optical XY profile is a separate JSON measurement, loaded with **Load measured optical
 XY mapping…**. It must map small **printer XY changes to image-center changes**, including
@@ -760,7 +785,7 @@ fits remains preserved but fails center/peripheral QA and is never a valid measu
 Aborted/failed operations always have `measurement_valid=false`.
 
 The versioned recipe snapshots a `[quality]` table. Defaults: contrast >=0.1, normalized
-edge span >=0.05, clipped samples <=2%, edge angle 2–12 degrees, straight-edge residual
+edge span >=0.05, clipped samples <=2%, edge angle 2–25 degrees, straight-edge residual
 <=0.8 analysis pixels, marker RMS <=3 sensor pixels, usable field frames >=90%, at least
 two valid edges, including both image orientations, at the center and at least four
 peripheral regions **in every sweep**.

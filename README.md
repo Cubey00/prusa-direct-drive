@@ -896,6 +896,14 @@ live camera feed (the same one as Photo control), so the chart and lens can be a
 watching. While a task (Check chart, a scan, XY mapping…) has the camera, it shows the frames that task
 captures instead; in simulation it shows only simulated frames.
 
+**Automatic light and sweep** (real mode): with **Set exposure and LED ring automatically** on (the
+default), **Check chart**, **Check checkerboard** and every scan first set the exposure so the paper is
+bright but not clipped. The LED ring changes only when the exposure is not enough; click **Apply** on
+it once in Photo control so the app knows its setting. When a scan did not reach best focus and the
+edges get sharper towards one end, the app proposes a sweep that way, inside the measured safe range.
+Accepting only fills in the sweep: do a motion-only dry run for the new range first. A failed
+**Check chart** keeps its photo in `runs/focusfield/check-<time>/`.
+
 **Sensor profiles** (both Focus-Field tabs, real mode): once the WD reference (both measured Z/WD
 pairs), the fixture settings and the sweep distances are entered for a sensor/camera setup,
 **Save sensor profile…** stores them under a name (new, update, or save as a copy). Selecting the

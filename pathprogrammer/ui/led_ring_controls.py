@@ -106,7 +106,7 @@ class LedRingControls(QWidget):
         self.brightness.valueChanged.connect(self._save_brightness)
         self.apply_btn = QPushButton("Apply")
         self.apply_btn.setAccessibleName("Apply LED ring setting")
-        self.apply_btn.clicked.connect(self._apply)
+        self.apply_btn.clicked.connect(lambda: self._apply())
         self.status = QLabel()
         self.status.setTextFormat(Qt.PlainText)
         self.status.setWordWrap(True)
@@ -180,16 +180,17 @@ class LedRingControls(QWidget):
         c = QColor(color)
         return (c.red(), c.green(), c.blue()), brightness
 
-    def use_setting(self, color, brightness):
+    def use_setting(self, color, brightness, owner=None):
         """Select `color` (QColor or '#RRGGBB') at `brightness` % and apply it. False when the ring
-        can't take it now (not connected, busy, or locked by a capture)."""
-        if self._limit is None or self.applying or self._captures:
+        can't take it now (not connected, busy, or locked by a capture). `owner`: the capture
+        source asking, whose own lock does not count."""
+        if self._limit is None or self.applying or self._captures - {owner}:
             return False
         self.color = QColor(color)
         self.settings.setValue("led_ring/color", self.color.name())
         self._show_color()
         self.brightness.setValue(min(int(brightness), self._limit))
-        self._apply()
+        self._apply(owner)
         return True
 
     def shutdown(self):
@@ -215,8 +216,8 @@ class LedRingControls(QWidget):
     def _save_brightness(self, value):
         self.settings.setValue("led_ring/brightness", value)
 
-    def _apply(self):
-        if self._limit is None or self.applying or self._captures:
+    def _apply(self, owner=None):
+        if self._limit is None or self.applying or self._captures - {owner}:
             return
         color = self.color.red(), self.color.green(), self.color.blue()
         brightness = self.brightness.value()

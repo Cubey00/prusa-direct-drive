@@ -1,10 +1,12 @@
 """Optical setup, preview, scan and offline review inside the existing application."""
 from contextlib import ExitStack
 from dataclasses import asdict, replace
+from datetime import datetime
 import json
 from pathlib import Path
 import sys
 import threading
+import time
 
 import numpy as np
 from PySide6.QtCore import QObject, QSignalBlocker, QThread, QTimer, Qt, QUrl, Signal, Slot
@@ -20,6 +22,7 @@ from focusfield.chart import load_chart
 from focusfield.config import (DEFAULT_RECIPE, centered_scan_bounds, load_recipe, nominal_on_grid,
                                simulation_fixture)
 from focusfield.data import storage_required
+from focusfield.exposure import LightTarget, adjust, describe
 from focusfield.calibration import XYCalibration, reference_settings, save_reference, validate_reference
 from focusfield.lens import LensCalibration, nominal_field_of_view_mm
 from focusfield.flat_calibration import LENS_NEEDS_RAW, FlatCalibrationController, checkerboard_corners
@@ -59,6 +62,23 @@ def _preview_printer_wd(fixture, camera_serial, cancel):
         return None, None
 
 
+def _save_failed_check(root, capture, chart, recipe, reason):
+    """Keep the photo of a failed chart check; returns the text that names its folder."""
+    import tifffile
+    from focusfield.data import atomic_json
+    try:
+        folder = root / f"check-{datetime.now():%Y%m%dT%H%M%S_%f}"
+        folder.mkdir(parents=True)
+        tifffile.imwrite(folder / "chart.tiff", capture.pixels,
+                         photometric="rgb" if capture.pixels.ndim == 3 else "minisblack")
+        atomic_json(folder / "check.json", dict(reason=reason, metadata=capture.metadata, chart=chart,
+                                                lens_calibration=asdict(recipe.lens_calibration)
+                                                if recipe.lens_calibration else None))
+    except Exception as exc:      # noqa: BLE001 - a diagnostics photo never hides the check's own result
+        return f"\nThe photo could not be saved: {type(exc).__name__}: {exc}"
+    return f"\nPhoto: {folder}"
+
+
 def _working_distance_message(result):
     printer = result["printer_working_distance_mm"]
     optical = result["optical_working_distance_mm"]
@@ -88,6 +108,9 @@ IDLE_TEXT = "The live camera view appears here; a task shows the frames it captu
 # Real mode loads [focusfield] lens_calibration_record when no lens is loaded (tests switch it off).
 LOAD_STANDARD_LENS = True
 
+LED_TIMEOUT_S = 5.0     # for the ring to confirm a new brightness
+
+
 class OpticalWorker(QObject):
     finished = Signal(object)
     event = Signal(str, object)
@@ -105,6 +128,31 @@ class OpticalWorker(QObject):
         except Exception as exc:
             result = RunResult("FAILED", "", f"{type(exc).__name__}: {exc}")
         self.finished.emit(result)
+
+
+class _LedRing:
+    """The Photo control's LED ring for a worker thread: the change itself runs on the GUI thread."""
+    def __init__(self, lighting, request, cancel):
+        self.lighting, self.request, self.cancel = lighting, request, cancel
+
+    def setting(self):
+        applied = self.lighting.applied_setting()
+        return (applied[1] if applied else None), self.lighting.limit
+
+    def set_brightness(self, brightness):
+        done = threading.Event()
+        answer = []
+        self.request(brightness, lambda taken: (answer.append(taken), done.set()))
+        deadline = time.monotonic() + LED_TIMEOUT_S
+        while time.monotonic() < deadline and not self.cancel():
+            if done.wait(0.02):
+                if not answer[0]:
+                    return False
+                if not self.lighting.applying:
+                    applied = self.lighting.applied_setting()
+                    return bool(applied and applied[1] == brightness)
+                time.sleep(0.02)
+        return False
 
 
 class FocusFieldPanel(QWidget):
@@ -166,6 +214,11 @@ class FocusFieldPanel(QWidget):
 
         advanced = QWidget()
         self.advanced_form = advanced_form = QFormLayout(advanced)
+        self.auto_light = QCheckBox("Set exposure and LED ring automatically")
+        self.auto_light.setChecked(True)
+        self.auto_light.setToolTip("Check chart, Check checkerboard and the scan adjust the exposure so the paper is "
+                                   "bright but not clipped. The LED ring changes only when the exposure is not enough.")
+        form.addRow(self.auto_light)
         self.manual_bounds = QCheckBox("Use manual scan bounds")
         advanced_form.addRow(self.manual_bounds)
         self.fields = {}
@@ -1397,6 +1450,10 @@ class FocusFieldPanel(QWidget):
                                                       if use_scout else None),
                                       operator_approved_fine_scan=use_scout and not simulated and not dry_run),
                 printer_state=(lambda: link.status().state) if link else (lambda: None))
+            if not dry_run:
+                self.controller.light = self._light_target(simulated)
+                if self.controller.light:
+                    self.controller.ring = self._led_ring(self.controller.cancel.is_set)
             self.last_preview = None
             self._chart_check_state = None
             self._start_task(self.controller.run, physical=not simulated, borrow_camera=not simulated and not dry_run)
@@ -1429,12 +1486,23 @@ class FocusFieldPanel(QWidget):
                 camera.cancel = cancel
             xy = self._xy_for_centering() if not simulated else None
             calibrated_center = xy.optical_center_px if xy else None
+            check_root = None if simulated else Path(self.main.runs_folder()) / "focusfield"
+            light = self._light_target(simulated) if purpose != "framing" else None
+            ring = self._led_ring(cancel.is_set) if light else None
             def preview():
+                nonlocal recipe
                 from focusfield.chart import register_capture, edge_rois, preview_marker_corners
                 try:
                     check_cancel(cancel)
                     camera.open()
                     check_cancel(cancel)
+                    light_note = ""
+                    if light is not None and hasattr(camera, "set_exposure"):
+                        lighting = adjust(camera, light, ring, check_abort=lambda: check_cancel(cancel),
+                                          on_frame=lambda c: self.worker.event.emit("frame", (c.metadata, c.pixels)))
+                        recipe = replace(recipe, exposure_us=lighting["exposure_us"])
+                        self.worker.event.emit("lighting", (lighting,))
+                        light_note = describe(lighting) + " "
                     camera.fresh()
                     check_cancel(cancel)
                     capture = camera.capture().validate()
@@ -1446,7 +1514,7 @@ class FocusFieldPanel(QWidget):
                     if purpose == "checkerboard":
                         corners = checkerboard_corners(capture, chart["checkerboard"])
                         check_cancel(cancel)
-                        return RunResult("COMPLETED", "", f"Detected {len(corners)} checkerboard corners.",
+                        return RunResult("COMPLETED", "", f"{light_note}Detected {len(corners)} checkerboard corners.",
                                          details={"setup_preview": {"checkerboard_corners_px": corners},
                                                   "image_size_px": (capture.pixels.shape[1], capture.pixels.shape[0])})
                     height, width = capture.pixels.shape[:2]
@@ -1464,6 +1532,7 @@ class FocusFieldPanel(QWidget):
                         registration, gray, _ = register_capture(capture, chart, recipe, optical_center_px=calibrated_center,
                                                                 refine_optical_corners=recipe.optical_refine_corners)
                     except ValueError as exc:
+                        saved = "" if simulated else _save_failed_check(check_root, capture, chart, recipe, str(exc))
                         verification = verify_working_distance(chart, recipe, None, registration_failure=str(exc), **comparison)
                         if not simulated and recipe.lens_calibration is None:
                             messages = [frame_info]
@@ -1493,7 +1562,7 @@ class FocusFieldPanel(QWidget):
                             if len(messages) > 1:
                                 return RunResult("FAILED", "", f"{frame_info}. {exc}\n" +
                                                  "\n".join(messages[1:]) + "\n" + _working_distance_message(verification))
-                        return RunResult("FAILED", "", f"{frame_info}. {exc}\n{_working_distance_message(verification)}")
+                        return RunResult("FAILED", "", f"{light_note}{frame_info}. {exc}{saved}\n{_working_distance_message(verification)}")
                     verification = verify_working_distance(chart, recipe, registration, **comparison)
                     h, error = registration.pop('homography'), registration['reprojection_rms_px']
                     project_chart = registration.pop("project_chart")
@@ -1504,7 +1573,7 @@ class FocusFieldPanel(QWidget):
                             local_count += len(edge_rois(gray, h, square, project_chart=project_chart))
                         except ValueError:
                             pass
-                    message = (f"All four chart markers detected; {local_count} local edges. "
+                    message = (f"{light_note}All four chart markers detected; {local_count} local edges. "
                                f"Marker reprojection RMS {error:.2f} sensor pixels. "
                                f"Lens correction {'on' if registration['lens_corrected'] else 'off'}. "
                                f"{frame_info}. "
@@ -1530,6 +1599,17 @@ class FocusFieldPanel(QWidget):
             self.status.append(f"FAILED · {exc}")
             self.update_controls()
             QMessageBox.warning(self, "Preview", str(exc))
+
+    def _light_target(self, simulated):
+        if simulated or not self.auto_light.isChecked():
+            return None
+        return LightTarget.from_settings(self.optical_settings().lighting)
+
+    def _led_ring(self, cancelled):
+        lighting = getattr(getattr(self.main, "photo", None), "lighting", None)
+        if lighting is None:
+            return None
+        return _LedRing(lighting, lambda pct, reply: self.worker.event.emit("led", (pct, reply)), cancelled)
 
     def _check_hardware_available(self):
         if self.main is not None:
@@ -1572,6 +1652,14 @@ class FocusFieldPanel(QWidget):
             self.progress.setRange(0, args[1])
             self.progress.setValue(args[0])
             self.progress.show()
+        elif kind == "led":
+            brightness, reply = args
+            lighting = self.main.photo.lighting
+            reply(lighting.use_setting(lighting.color, brightness, owner="camera"))
+        elif kind == "lighting":
+            # The chart check it belongs to stays valid: it was made with this exposure.
+            with QSignalBlocker(self.fields["exposure_us"]):
+                self.fields["exposure_us"].setValue(args[0]["exposure_us"])
         elif kind == "frame":
             record, array = args
             if record.get("camera_serial") and record["camera_serial"] != "SIMULATED":
@@ -1647,11 +1735,38 @@ class FocusFieldPanel(QWidget):
             self.status.append(f"Acquisition complete: {result.acquisition_complete}; analysis complete: "
                                f"{result.analysis_complete}; measurement valid: {result.measurement_valid}")
 
+        advice = result.details.get("focus_range") or {}
+        if advice.get("message"):
+            self.status.append(advice["message"])
         self.update_controls()
+        if advice.get("suggested_recipe") and not self.simulate.isChecked():
+            QTimer.singleShot(0, lambda: self.offer_range(advice))
         if (self.auto_review_calibration and result.state == "COMPLETED" and "lens_path" in result.details
                 and "preview_registration" in result.details and self.start_btn.isEnabled()):
             QTimer.singleShot(0, self.start_scan)
         self.after_task_finished(result)
+
+    def offer_range(self, advice):
+        """Ask whether to use the sweep proposed towards the sharper side. Nothing moves."""
+        if self.thread is not None:
+            return
+        if QMessageBox.question(self, "Sharper focus outside this sweep",
+                                f"{advice['message']}\n\nUse this sweep? Nothing moves yet. Do a motion-only dry run "
+                                "for the new range, then check the chart and review the scan.",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.Yes) == QMessageBox.Yes:
+            self.use_range(advice["suggested_recipe"])
+
+    def use_range(self, values):
+        old = self.scan_bounds()
+        self.manual_bounds.setChecked(True)
+        widgets = [self.fields[key] for key in ("wd_start_mm", "wd_end_mm", "step_mm")]
+        blockers = [QSignalBlocker(widget) for widget in widgets]
+        for key in ("wd_start_mm", "wd_end_mm", "step_mm"):
+            self.fields[key].setValue(values[key])
+        del blockers
+        if values["wd_start_mm"] < old[0] - 1e-6 or values["wd_end_mm"] > old[1] + 1e-6:
+            self.checks["collision_free_dry_run"].setChecked(False)      # it covered the old range
+        self.range_changed()
 
     def after_task_finished(self, result):
         """React to a result after the GUI-thread worker cleanup."""
@@ -1682,7 +1797,8 @@ class FocusFieldPanel(QWidget):
                 summary = analyze_run(path, allow_partial=partial, should_abort=cancel.is_set,
                                       on_progress=lambda *args: self.worker.event.emit("progress", args))
                 return RunResult("COMPLETED", path, f"{summary['valid_focus_fits']} valid focus fits",
-                                 summary['acquisition_complete'], summary['analysis_complete'], summary['measurement_valid'])
+                                 summary['acquisition_complete'], summary['analysis_complete'], summary['measurement_valid'],
+                                 dict(focus_range=summary.get("focus_range")))
             self._start_task(analyze)
             self.thread.start()
         except Exception as exc:

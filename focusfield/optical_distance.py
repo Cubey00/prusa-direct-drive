@@ -138,6 +138,8 @@ def verify_working_distance(chart, recipe, registration, *, printer_wd=None, pri
         return status("Absolute optical working distance is not calibrated. The physical lens offset is missing.")
     if simulated or not reference.matches(lens, chart, pixel_format or recipe.pixel_format, recipe.optical_refine_corners):
         return status("The optical reference does not match this camera, lens, chart or detection configuration.")
+    if not recipe.optical_refine_corners and registration.get("marker_corner_method") == "edge_lines":
+        return status("The markers were too soft for the corner detection the optical reference was validated with.")
     optical = pose.camera_center_axial_distance_mm - reference.offset_mm
     if optical <= 0:
         return status("The physical lens reference is at or beyond the fitted target intersection.")

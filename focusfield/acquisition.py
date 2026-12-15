@@ -1,5 +1,5 @@
 """Owned frames, explicit pixel metadata and a backend-neutral capture adapter."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 import itertools
 import threading
@@ -221,6 +221,12 @@ class CameraAdapter:
         """The backend declares that restart_acquisition frees the old stream (no queued frame
         survives) and starts the device frame counter over (macos_camera)."""
         return getattr(self.camera, "RESTART_RESETS_FRAME_IDS", False) is True
+
+    def set_exposure(self, exposure_us):
+        """Change the exposure of the open camera; call fresh() before the next capture."""
+        check_cancel(self.cancel)
+        self.camera.set_exposure(exposure_us)
+        self.recipe = replace(self.recipe, exposure_us=float(exposure_us))
 
     def capture_preview_rgb(self):
         return self.camera.snap()

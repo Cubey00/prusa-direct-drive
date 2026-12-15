@@ -79,6 +79,12 @@ class RunWriter:
                                  * recipe.frames_per_position), measurement_validated=False)
         self.update("PREFLIGHT")
 
+    def update_recipe(self, recipe):
+        """The exposure was adjusted before the first frame: keep config.json what was used."""
+        if self.manifest["frames"]:
+            raise RuntimeError("The recipe cannot change after the first saved frame")
+        atomic_json(self.path / "config.json", recipe.to_dict())
+
     def update(self, state, message=""):
         self.manifest.update(state=state, message=message, updated=datetime.now(timezone.utc).isoformat())
         atomic_json(self.path / "manifest.json", self.manifest)
