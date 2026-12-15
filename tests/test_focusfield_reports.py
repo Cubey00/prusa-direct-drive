@@ -94,7 +94,7 @@ def test_offline_reanalysis_has_no_hardware_dependency(optical_run, monkeypatch)
 
 def test_completed_acquisition_with_zero_usable_fits_is_not_a_valid_measurement(optical_run, monkeypatch):
     path, _ = optical_run
-    monkeypatch.setattr('focusfield.reports.fit_peak', lambda *args: dict(valid=False, reason='peak_not_bracketed'))
+    monkeypatch.setattr('focusfield.reports.fit_peak', lambda *args, **kw: dict(valid=False, reason='peak_not_bracketed'))
     summary = analyze_run(path)
     assert summary['acquisition_complete'] and summary['analysis_complete']
     assert not summary['qa_passed'] and not summary['measurement_valid']

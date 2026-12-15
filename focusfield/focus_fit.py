@@ -2,7 +2,13 @@
 import numpy as np
 
 
-def fit_peak(distances, metrics):
+# The slanted-edge MTF of an edge with no contrast left at the frequency still reads ~0.02 from
+# noise (simulated, 2026-12-15): a peak has to stand clear of that to be a focus peak.
+MIN_PEAK_MTF = 0.05
+MIN_PEAK_SPAN = 0.02
+
+
+def fit_peak(distances, metrics, *, min_peak=0.0, min_span=1e-5):
     x, y = np.asarray(distances, float), np.asarray(metrics, float)
     good = np.isfinite(x) & np.isfinite(y)
     x, y = x[good], y[good]
@@ -14,7 +20,9 @@ def fit_peak(distances, metrics):
     i = int(np.argmax(values))
     if i < 2 or i > len(unique) - 3:
         return {"valid": False, "reason": "peak_not_bracketed"}
-    if np.ptp(values) < 1e-5:
+    if values[i] < min_peak:
+        return {"valid": False, "reason": "peak_below_noise_floor"}
+    if np.ptp(values) < min_span:
         return {"valid": False, "reason": "flat_curve"}
     xx, yy = unique[i-2:i+3], values[i-2:i+3]
     origin = float(unique[i])

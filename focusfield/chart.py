@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import cv2
 import numpy as np
+from scipy.ndimage import map_coordinates
 
 from .lens import distort_points, rectification_maps
 
@@ -109,6 +110,80 @@ def preview_marker_corners(capture, chart, focal_mm, pixel_um, *, check_abort=la
     return best
 
 
+EDGE_SAMPLES = 25          # profiles along each marker edge
+EDGE_MIN_SAMPLES = 15      # usable ones needed for a line
+EDGE_MIN_CONTRAST = 0.05   # border to quiet zone, fraction of full scale
+SHRINK = (0.5, 0.35, 0.25)   # last attempts at decoding the tags
+MAX_PRINT_GROWTH_MM = 0.05 # ink spread per edge that is corrected; more is a wrong chart or layout
+
+
+def edge_line_corners(gray, chart, project_chart):
+    """Marker corners (chart mm) where lines fitted along the black border's edges cross.
+
+    Blur rounds a corner inwards but leaves a straight edge in place, so this holds
+    up on the soft outer markers of a lens with a curved focal plane, where the
+    detector's own corners drift by several pixels. Profiles run across each edge in
+    chart coordinates, from inside the border to the quiet zone. Returns None
+    when an edge has too little evidence."""
+    corners = []
+    for marker in chart["fiducials"]:
+        nominal = marker_corners_mm(marker)
+        module = marker["size_mm"] / 6          # 4 x 4 bits plus the border
+        across = np.linspace(-0.93*module, 0.9*min(module*1.35, chart.get("quiet_zone_mm", module)), 60)
+        along = np.linspace(0.2, 0.8, EDGE_SAMPLES)
+        lines = []
+        for k in range(4):
+            a, b = nominal[k], nominal[(k+1) % 4]
+            normal = (a + b)/2 - nominal.mean(axis=0)
+            normal /= np.linalg.norm(normal)
+            points = (a + along[:, None]*(b - a))[:, None] + across[None, :, None]*normal
+            pixels = project_chart(points.reshape(-1, 2))
+            if np.any(pixels < 0) or np.any(pixels > [gray.shape[1]-1, gray.shape[0]-1]):
+                return None
+            profiles = map_coordinates(gray, [pixels[:, 1], pixels[:, 0]], order=1).reshape(len(along), -1)
+            found = []
+            for t, profile in zip(along, profiles):
+                low, high = profile[:8].min(), profile[-8:].max()
+                if high - low < EDGE_MIN_CONTRAST:
+                    continue
+                middle = (low + high)/2
+                rising = np.flatnonzero((profile[:-1] < middle) & (profile[1:] >= middle))
+                if len(rising):
+                    i = rising[np.argmin(np.abs(across[rising]))]
+                    part = (middle - profile[i]) / (profile[i+1] - profile[i])
+                    found.append((t, across[i] + part*(across[i+1] - across[i])))
+            if len(found) < EDGE_MIN_SAMPLES:
+                return None
+            t, offset = np.array(found).T
+            fit = np.polyfit(t, offset, 1)
+            miss = np.abs(np.polyval(fit, t) - offset)
+            keep = miss <= max(3*np.median(miss), 1e-3)
+            if keep.sum() < EDGE_MIN_SAMPLES:
+                return None
+            fit = np.polyfit(t[keep], offset[keep], 1)
+            lines.append(np.cross([*(a + normal*np.polyval(fit, 0)), 1], [*(b + normal*np.polyval(fit, 1)), 1]))
+        for k in range(4):
+            crossing = np.cross(lines[k-1], lines[k])
+            corners.append(crossing[:2] / crossing[2])
+    return np.array(corners)
+
+
+def print_growth(drawn, measured):
+    """How far (mm) every marker edge lies outside the drawn one, the same for all four tags:
+    ink spreads on paper. Solved together with the small homography that places the chart, so a
+    scale, tilt or shift of the sheet is not taken for growth. Positive = printed larger."""
+    centre = drawn.mean(axis=0)
+    x, y = (drawn - centre).T / 10
+    tags = drawn.reshape(-1, 4, 2)
+    outward = np.sign(tags - tags.mean(axis=1, keepdims=True)).reshape(-1, 2)
+    one, zero = np.ones_like(x), np.zeros_like(x)
+    along_x = np.column_stack([x, y, one, zero, zero, zero, x*x, x*y, outward[:, 0]])
+    along_y = np.column_stack([zero, zero, zero, x, y, one, x*y, y*y, outward[:, 1]])
+    offset = measured - drawn
+    fit = np.linalg.lstsq(np.vstack([along_x, along_y]), np.r_[offset[:, 0], offset[:, 1]], rcond=None)[0]
+    return float(fit[-1]), outward
+
+
 def register_chart(gray, chart, *, optical_center_px=None, sensor_pitch=1.0,
                    max_reprojection_rms_px=3.0, lens_calibration=None, sensor_offset=(0, 0),
                    refine_optical_corners=False):
@@ -121,6 +196,7 @@ def register_chart(gray, chart, *, optical_center_px=None, sensor_pitch=1.0,
     rectified_matrix = None
     detection_image = image
     detection_params = None
+    detection_scale = 1.        # of the image the tags were decoded in
     if _missing_markers(detected_ids, expected_ids):
         # Fallbacks in order: the rectified image (lens loaded), then a looser
         # threshold (uneven light can break a marker contour) on the raw image
@@ -129,18 +205,23 @@ def register_chart(gray, chart, *, optical_center_px=None, sensor_pitch=1.0,
         # tag at ~2000 px radius on a 19-11 photo was found raw only).
         params = cv2.aruco.DetectorParameters()
         params.adaptiveThreshConstant += 2
-        attempts = [(image, params, False)]
+        attempts = [(image, params, False, 1.)]
         if lens_calibration is not None:
             rectified, maps = rectification_maps(
                 lens_calibration, sensor_pitch, sensor_offset, (image.shape[1], image.shape[0]))
             rectified_image = cv2.remap(image, *maps, cv2.INTER_LINEAR)
-            attempts = [(rectified_image, None, True), (image, params, False), (rectified_image, params, True)]
-        for attempt_image, attempt_params, is_rectified in attempts:
+            attempts = [(rectified_image, None, True, 1.), (image, params, False, 1.), (rectified_image, params, True, 1.)]
+        # Last, shrunk copies: soft tags in the dim corners of a correctly exposed frame. Shrinking
+        # averages the paper texture and noise and steepens the blurred border. At full size any one
+        # threshold finds them only by luck (2026-12-15: tag 1 missed in 4 of 4 photos).
+        attempts += [(cv2.resize(image, None, fx=scale, fy=scale, interpolation=cv2.INTER_AREA), None, False, scale)
+                     for scale in SHRINK if min(image.shape) * scale >= 200]
+        for attempt_image, attempt_params, is_rectified, scale in attempts:
             attempt = detector if attempt_params is None else cv2.aruco.ArucoDetector(dictionary, attempt_params)
             attempt_corners, ids, _ = attempt.detectMarkers(attempt_image)
             attempt_ids = ids.ravel().tolist() if ids is not None else []
             if sorted(attempt_ids) == expected_ids:
-                corners, detected_ids = attempt_corners, attempt_ids
+                corners, detected_ids, detection_scale = attempt_corners, attempt_ids, scale
                 detection_image, detection_params = attempt_image, attempt_params
                 rectified_matrix = rectified if is_rectified else None
                 break
@@ -155,7 +236,8 @@ def register_chart(gray, chart, *, optical_center_px=None, sensor_pitch=1.0,
         )
     def ordered_corners(ids, corners):
         found = dict(zip(ids, corners))
-        return np.asarray([found[f["id"]].reshape(4, 2) for f in chart["fiducials"]], dtype=float).reshape(-1, 2)
+        points = np.asarray([found[f["id"]].reshape(4, 2) for f in chart["fiducials"]], dtype=float).reshape(-1, 2)
+        return points if detection_scale == 1 else (points + 0.5) / detection_scale - 0.5
 
     def native_markers(points):
         native = points.reshape(-1, 4, 2)*sensor_pitch + sensor_offset
@@ -189,13 +271,47 @@ def register_chart(gray, chart, *, optical_center_px=None, sensor_pitch=1.0,
 
     mapped = project_chart(source)
     error_px = float(np.sqrt(np.mean(np.sum((mapped - observed)**2, axis=1)))) * sensor_pitch
+    corner_method, growth = "detector", None
+    if error_px > max_reprojection_rms_px and lens_calibration is not None:
+        # Soft markers: the outer ones cannot all be sharp with a curved focal plane.
+        detector_fit = h, ideal_matrix
+        h = raw_matrix @ np.linalg.inv(ideal_matrix) @ h
+        ideal_matrix = raw_matrix               # project_chart reads both
+        try:
+            for _ in range(3):
+                on_chart = edge_line_corners(gray, chart, project_chart)
+                if on_chart is None:
+                    break
+                growth, outward = print_growth(source, on_chart)
+                if abs(growth) > MAX_PRINT_GROWTH_MM:
+                    on_chart = None
+                    break
+                # The corners as they would lie without the ink spread.
+                edge_observed = project_chart(on_chart - growth*outward)
+                h, _ = cv2.findHomography(source, lens_calibration.undistort(edge_observed, raw_matrix), 0)
+                if h is None:
+                    on_chart = None
+                    break
+            if on_chart is not None:
+                edge_mapped = project_chart(source)
+                edge_error = float(np.sqrt(np.mean(np.sum((edge_mapped - edge_observed)**2, axis=1)))) * sensor_pitch
+        except (ValueError, cv2.error, np.linalg.LinAlgError):
+            on_chart = None
+        if on_chart is not None and edge_error < error_px:
+            observed, mapped, error_px, corner_method = edge_observed, edge_mapped, edge_error, "edge_lines"
+        else:
+            h, ideal_matrix = detector_fit
+            growth = None
     # Reject excessive distortion rather than asserting a homography corrects it.
     if error_px > max_reprojection_rms_px:
         suggestion = ("Verify the lens profile matches this camera setup."
                       if lens_calibration is not None else "For a distorted lens, load a measured lens calibration.")
+        per_marker = np.sqrt(np.mean(np.sum((mapped - observed)**2, axis=1).reshape(-1, 4), axis=1)) * sensor_pitch
+        per_marker = ", ".join(f"{f['id']}: {e:.1f}" for f, e in zip(chart["fiducials"], per_marker))
         raise ValueError(
             f"All four ArUco markers decoded. Marker reprojection RMS {error_px:.3f} sensor pixels "
-            f"exceeds the {max_reprojection_rms_px:g} sensor-pixel limit. "
+            f"exceeds the {max_reprojection_rms_px:g} sensor-pixel limit "
+            f"(per marker {per_marker}). "
             f"Check the printed layout and chart flatness. {suggestion}"
         )
     f = chart["visible_field"]
@@ -217,6 +333,7 @@ def register_chart(gray, chart, *, optical_center_px=None, sensor_pitch=1.0,
     marker_corners = native_markers(observed)
     registration = dict(homography=h, project_chart=project_chart, reprojection_rms_px=error_px,
                         lens_corrected=lens_calibration is not None,
+                        marker_corner_method=corner_method, marker_print_growth_mm=growth,
                         rectified_marker_detection=rectified_matrix is not None,
                         marker_corners_px=marker_corners,
                         marker_centers_px={k: np.mean(v, axis=0).tolist() for k, v in marker_corners.items()},
@@ -233,7 +350,7 @@ def register_chart(gray, chart, *, optical_center_px=None, sensor_pitch=1.0,
             if ids is not None and sorted(ids.ravel()) == expected_ids:
                 points = ordered_corners(ids.ravel(), refined)
                 if rectified_matrix is not None:
-                    points = distort_points(points, ideal_matrix, raw_matrix, coeffs, model=lens_calibration.model)
+                    points = distort_points(points, rectified_matrix, raw_matrix, coeffs, model=lens_calibration.model)
                 if np.isfinite(points).all():
                     registration["refined_marker_corners_px"] = native_markers(points)
         except cv2.error:
@@ -320,17 +437,29 @@ def edge_rois(gray, h, square, *, project_chart=None):
         raise ValueError("Square too small for reliable edge analysis")
     patch = gray[y0:y1, x0:x1]
     low, high = np.percentile(patch, [10, 90])
-    mask = np.uint8(patch < (low+high)/2) * 255
-    contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
-    candidates = []
-    for contour in contours:
-        polygon = cv2.approxPolyDP(contour, 0.025 * cv2.arcLength(contour, True), True)
-        if len(polygon) != 4 or not cv2.isContourConvex(polygon):
-            continue
-        if not 0.4*scale**2 <= cv2.contourArea(polygon) <= 1.8*scale**2:
-            continue
-        vertices = polygon.reshape(4, 2) + [x0, y0]
-        candidates.append(vertices)
+    def squares(image, tolerance):
+        mask = np.uint8(image < (low+high)/2) * 255
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        found = []
+        for contour in contours:
+            polygon = cv2.approxPolyDP(contour, tolerance * cv2.arcLength(contour, True), True)
+            if len(polygon) != 4 or not cv2.isContourConvex(polygon):
+                continue
+            if not 0.4*scale**2 <= cv2.contourArea(polygon) <= 1.8*scale**2:
+                continue
+            found.append(polygon.reshape(4, 2) + [x0, y0])
+        return found
+
+    candidates = squares(patch, 0.025)
+    if not candidates:
+        # Blur rounds the outer squares' corners and noise frays their outline: locate them on
+        # a smoothed copy with a looser corner tolerance. The returned edges stay original samples.
+        smooth = cv2.GaussianBlur(patch, (0, 0), 2)
+        low, high = np.percentile(smooth, [10, 90])
+        for tolerance in (0.025, 0.04, 0.06, 0.08):
+            candidates = squares(smooth, tolerance)
+            if candidates:
+                break
     if not candidates:
         raise ValueError("Local slanted square not found")
     vertices = min(candidates, key=lambda v: np.linalg.norm(v.mean(axis=0)-predicted[0]))
