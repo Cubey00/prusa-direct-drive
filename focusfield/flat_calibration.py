@@ -12,7 +12,7 @@ from scipy.optimize import least_squares
 from .acquisition import analysis_plane
 from .chart import load_chart, register_capture
 from .controller import RunResult, ScanController
-from .data import atomic_json
+from .data import atomic_json, write_photo
 from .lens import LensCalibration, distort_points
 
 
@@ -492,9 +492,7 @@ class FlatCalibrationController(StationaryCalibrationController):
                      device_frame_id=capture.metadata.get("device_frame_id"))
         self._diagnostics["samples"].append(entry)
         try:
-            import tifffile
-            tifffile.imwrite(self.attempt_dir / image, capture.pixels,
-                             photometric="rgb" if capture.pixels.ndim == 3 else "minisblack")
+            write_photo(self.attempt_dir / image, capture.pixels)
         except Exception as exc:      # noqa: BLE001 - a diagnostics photo never stops the calibration
             entry["image"], entry["image_error"] = None, f"{type(exc).__name__}: {exc}"
         self._write_samples()

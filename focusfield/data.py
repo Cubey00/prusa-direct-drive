@@ -32,6 +32,12 @@ def storage_preflight(root, frames, frame_bytes):
     return dict(required_bytes=required, free_bytes=free, frames=frames, frame_bytes=frame_bytes)
 
 
+def write_photo(path, pixels):
+    """Lossless TIFF (Deflate, about 3/4 of the size): every pixel reads back identical."""
+    tifffile.imwrite(path, pixels, photometric="rgb" if pixels.ndim == 3 else "minisblack",
+                     compression="zlib", compressionargs={"level": 1})
+
+
 def atomic_json(path, data):
     path = Path(path)
     tmp = path.with_suffix(path.suffix + ".tmp")
@@ -96,7 +102,7 @@ class RunWriter:
         relative = f"images/frame_{image_id:06d}.tiff"
         target = self.path / relative
         temp = target.with_suffix(".tmp.tiff")
-        tifffile.imwrite(temp, capture.pixels, photometric="rgb" if capture.pixels.ndim == 3 else "minisblack")
+        write_photo(temp, capture.pixels)
         temp.replace(target)
         record = dict(run_id=self.run_id, image_id=image_id, image=relative,
                       analysis_version=__version__, **capture.metadata, **position)
