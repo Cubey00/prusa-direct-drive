@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Focus-Field results</title><style>{{STYLE}}</style></head><body>
+<h1>Focus-Field / MTF</h1>
+{{NOTICE}}
+<section><h2>Run status</h2>{{STATUS}}{{REASONS}}</section>
+{{NEXT}}
+<section><h2>Fit coverage</h2>{{COVERAGE}}{{FIT_REASONS}}</section>
+<section class="needs-js"><h2>Explore a region</h2>
+<p>Sharpness (MTF) at {{FREQUENCY}} cycles per original sensor pixel against printer-derived working distance (WD).
+Higher is sharper. Each point is the mean of the valid frames at one distance; gaps are distances without a valid sample.</p>
+<div class="controls">
+<label>Region <select id="region"></select></label>
+<label>Edge <select id="edge"></select></label></div>
+<div class="columns">
+<div><div id="region-map"></div><p class="note">Chart view: the chart as printed, seen from above. Click a square to choose it.
+Color: accepted fits out of all edges and sweeps of that region.</p></div>
+<div><div class="legend" id="region-legend"></div><div id="region-curve"></div><div id="region-detail" aria-live="polite"></div></div>
+</div></section>
+<section class="static-only"><h2>Plots</h2><p>These images hold the main results without the interactive charts.</p>{{PLOTS}}</section>
+<section><h2>Diagnostics</h2>
+{{EDGE_REASONS}}{{FRAME_REASONS}}
+<h3>All focus fits</h3>
+<div class="controls needs-js"><label>Filter <input id="filter" type="search" placeholder="r2_c3 or peak_not_bracketed"></label>
+<label>Show <select id="filter-fit"><option value="">all fits</option><option>accepted</option><option>rejected</option></select></label>
+<span id="filter-count" role="status"></span></div>
+<div class="long">{{FIT_TABLE}}</div>
+{{DISTANCES}}</section>
+<section><h2>Method and limits</h2>
+<p>Frequency: {{FREQUENCY}} cycles per original sensor pixel. RGB8 uses the green channel; BayerRG uses one green sublattice with
+pitch 2 sensor pixels (Nyquist 0.25 cycles/sensor pixel). No demosaicing or geometric resampling in SFR. Gaussian-reference tested
+algorithm; ISO conformance is not established.</p>
+<p>Best-focus variation includes chart/bed tilt, target flatness, alignment, lens and sensor effects; it is an apparent variation of
+the whole system, not intrinsic Petzval curvature of the lens.</p>
+<p>Three separate uncertainties: the fit uncertainty is statistical only; the difference between sweeps shows repeatability; the
+absolute working distance also carries the calibration uncertainty of ±{{WD_UNCERTAINTY}} mm. Command precision and reported position
+do not establish physical stage accuracy.</p></section>
+<section><h2>Files</h2><p>Numbers on this page are rounded; the files hold full precision.</p>
+<p><a href="analysis.json">Analysis</a> · <a href="frames.csv">Frames</a> · <a href="chart_detection.csv">Chart detections</a> ·
+<a href="sfr_results.csv">Per-edge SFR</a> · <a href="focus_results.csv">Focus fits</a> · <a href="manifest.json">Manifest</a></p>
+<p>Images: <a href="through_focus_curves.png">through-focus curves</a> · <a href="focus_distance_map.png">best-focus distance</a> ·
+<a href="mtf_20mm_map.png">MTF at nominal {{NOMINAL}} mm</a> · <a href="best_mtf_map.png">best fitted MTF</a> ·
+<a href="apparent_tilt_residual_map.png">apparent tilt residual</a></p></section>
+<div id="tip" hidden></div>
+<script type="application/json" id="data">{{DATA}}</script>
+<script>{{SCRIPT}}</script>
+</body></html>

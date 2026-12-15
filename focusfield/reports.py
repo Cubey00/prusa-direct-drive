@@ -1,7 +1,6 @@
 """Offline reanalysis of preserved images; CSV, field plots and static HTML."""
 import csv
 import hashlib
-import html
 import json
 from pathlib import Path
 
@@ -18,6 +17,7 @@ from .focus_range import closest_visible_wd, propose_range
 from .focus_fit import MIN_PEAK_MTF, MIN_PEAK_SPAN, apparent_plane, fit_peak
 from .optical_distance import verify_working_distance
 from .sfr import edge_width, slanted_edge
+from .report_page import write_page
 from .quality import assess_field, required_regions, usable_edges
 
 
@@ -286,7 +286,8 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
         raise InterruptedError("Analysis stopped")
     _plots(path, fits, results, recipe.nominal_wd_mm)
     atomic_json(path / "analysis.json", summary)
-    _html(path, summary, recipe, fits)
+    write_page(path, summary, recipe, chart, results, fits, detection,
+               manifest["wd_calibration"]["wd_uncertainty_mm"])
     # Keep online and offline status consistent without touching acquired originals.
     manifest.update({k: summary[k] for k in ("acquisition_complete", "analysis_complete", "qa_passed", "qa_rejection_reasons", "measurement_valid", "measurement_validated",
                                            "requested_nominal_wd_mm", "nominal_plane_measured", "nominal_plane_qa_passed", "separate_nominal_plane_required",
@@ -346,49 +347,3 @@ def _plots(path, fits, rows, nominal):
     ax.set(xlabel="Nominal working distance (mm)", ylabel="Fixed-frequency MTF", title="Regional through-focus curves")
     ax.legend()
     fig.savefig(path / "through_focus_curves.png", dpi=140)
-
-
-def _html(path, summary, recipe, fits):
-    status = "SIMULATED" if summary["simulated"] else "PROVISIONAL — hardware/processing validation required"
-    rows = "".join("<tr>" + "".join(f"<td>{html.escape(str(f.get(k, '')))}</td>" for k in
-                   ("region", "edge", "repetition", "valid", "best_wd_mm", "fit_uncertainty_mm", "reason")) + "</tr>" for f in fits)
-    plots = "".join(f'<figure><img width="950" src="{f}"><figcaption>{label}</figcaption></figure>' for f, label in
-                    (("focus_distance_map.png", "Apparent best focus distance; not intrinsic Petzval curvature"),
-                     ("mtf_20mm_map.png", f"Fixed nominal {recipe.nominal_wd_mm:g} mm plane"),
-                     ("best_mtf_map.png", "Best attainable fitted regional metric"),
-                     ("apparent_tilt_residual_map.png", "Residual after separately fitted apparent plane"),
-                     ("through_focus_curves.png", "Through-focus curves; orientations and repeats preserved in CSV")))
-    distance_summary = ""
-    if verification := summary.get("working_distance_verification"):
-        distance_summary = (
-            "<h2>Working-distance verification</h2>"
-            f"<p>{verification['validated_frames']} / {verification['total_frames']} frames have validated optical WD. "
-            f"{verification['compared_frames']} frames have a comparable printer WD; "
-            f"{verification['warning_frames']} exceed the discrepancy threshold.</p>"
-            '<p>Focus curves use printer-derived WD. See <a href="working_distance.csv">per-frame printer WD, '
-            'optical WD, difference and pose quality</a>.</p>')
-    report = f'''<!doctype html><html lang="en"><meta charset="utf-8"><title>Focus-Field results</title>
-<style>body{{font:16px system-ui;max-width:1100px;margin:40px auto}}td,th{{padding:6px;border:1px solid #ccc}}
-table{{border-collapse:collapse}}img{{max-width:100%}}.notice{{background:#fff1c2;padding:16px}}</style>
-<h1>Focus-Field / MTF</h1><p class="notice">{status}. Partial analysis: {summary['partial']}.</p>
-<p>Acquisition complete: {summary['acquisition_complete']}. Analysis complete: {summary['analysis_complete']}.
-Data QA passed: {summary['qa_passed']}. Measurement valid: {summary['measurement_valid']}.</p>
-<p>Requested nominal WD: {recipe.nominal_wd_mm:g} mm. Nominal-plane command acquired: {summary['nominal_plane_measured']}.
-Separate nominal-plane measurement required: {summary['separate_nominal_plane_required']}.
-Absolute physical WD retains the fixture calibration uncertainty.</p>
-<ul>{''.join('<li>' + html.escape(r) + '</li>' for r in summary['measurement_rejection_reasons'])}</ul>
-<p>{html.escape(summary.get('focus_range', {}).get('message', ''))}</p>
-<p>Valid focus fits: {summary['valid_focus_fits']} / {summary['total_focus_fits']}.
-Valid chart frames: {summary['valid_frames']} / {summary['total_frames']}.</p>
-<p>Frequency: {recipe.fixed_frequency_cpp:g} cycles per original sensor pixel. RGB8 uses the green channel;
-BayerRG uses one green sublattice with pitch 2 sensor pixels (Nyquist 0.25 cycles/sensor pixel).
-No demosaicing or geometric resampling in SFR. Gaussian-reference tested algorithm; ISO conformance is not established.</p>
-<p>Best-focus variation includes chart/bed tilt, target flatness, alignment, lens and sensor effects.
-Fit uncertainty is statistical only; WD calibration uncertainty and repeatability are separate CSV columns.
-Command precision and reported position do not establish physical stage accuracy.</p>
-<p><a href="frames.csv">Frames</a> · <a href="chart_detection.csv">Chart detections</a> ·
-<a href="sfr_results.csv">Per-edge SFR</a> · <a href="focus_results.csv">Focus fits</a> ·
-<a href="manifest.json">Manifest</a></p>{distance_summary}{plots}<table><tr>
-<th>Region</th><th>Edge</th><th>Repeat</th><th>Valid</th><th>Best WD (mm)</th><th>Fit uncertainty (mm)</th><th>Reason</th>
-</tr>{rows}</table></html>'''
-    (path / "report.html").write_text(report, encoding="utf-8")
