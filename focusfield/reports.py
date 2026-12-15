@@ -15,6 +15,7 @@ from .config import Recipe
 from .data import atomic_json
 from .focus_range import closest_visible_wd, propose_range
 from .focus_fit import MIN_PEAK_MTF, MIN_PEAK_SPAN, apparent_plane, fit_peak
+from .objectives import focus_objectives
 from .optical_distance import verify_working_distance
 from .sfr import edge_width, slanted_edge
 from .report_page import write_page
@@ -112,12 +113,14 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
     chart = load_chart(path / "chart_layout.json")
     validate_run(path, manifest, recipe, allow_partial=allow_partial, acquisition_complete=acquisition_complete)
     results, detection, distances = [], [], []
+    frame_size = (recipe.expected_width_px, recipe.expected_height_px)
     widths, nearest = {}, None      # for the proposed range: edge widths, (WD, markers) of the closest frame
     for index, frame in enumerate(manifest["frames"]):
         if should_abort():
             raise InterruptedError("Analysis stopped")
         pixels = tifffile.imread(path / frame["image"])
         capture = Capture(pixels, frame).validate()
+        frame_size = pixels.shape[1], pixels.shape[0]
         base = dict(image_id=frame["image_id"], repetition=frame["repetition"],
                     wd_mm=frame["nominal_working_distance_mm"],
                     commanded_wd_mm=(manifest['wd_calibration']['reference_wd_mm']
@@ -282,6 +285,8 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
         manifest["optical_distance_potentially_invalid"] = bool(warnings)
     if qa_reasons:
         summary["focus_range"] = _focus_range(chart, recipe, manifest["wd_calibration"], widths, nearest)
+    summary["focus_objectives"] = focus_objectives(
+        results, detection, recipe, chart, manifest.get("settings"), frame_size=frame_size, context=_run_checks(summary))
     if should_abort():
         raise InterruptedError("Analysis stopped")
     _plots(path, fits, results, recipe.nominal_wd_mm)
@@ -294,6 +299,21 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
                                            "measurement_rejection_reasons")})
     atomic_json(path / "manifest.json", manifest)
     return summary
+
+
+def _run_checks(summary):
+    """The run's own checks, shown beside the objectives' evidence; they are not influenced by it."""
+    return [
+        ("acquisition", "The run is complete", not summary["partial"], "Every planned frame was taken."
+         if not summary["partial"] else "The run stopped early."),
+        ("real_data", "Real photos", not summary["simulated"], "Photos of the real chart." if not summary["simulated"]
+         else "Simulated data say nothing about the real camera."),
+        ("nominal", "Nominal-plane QA passed", summary["nominal_plane_qa_passed"],
+         f"The requested {summary['requested_nominal_wd_mm']:g} mm plane."),
+        ("field_qa", "Full-field QA passed", summary["qa_passed"], "Center and corner peaks in every sweep."),
+        ("physical", "Physical validation passed", summary["measurement_valid"],
+         "Fixture, camera, timing and independent reference checks, together with the QA."),
+    ]
 
 
 def _focus_range(chart, recipe, calibration, widths, nearest):
