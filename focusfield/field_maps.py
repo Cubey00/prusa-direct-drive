@@ -48,8 +48,8 @@ def references(positions, nominal):
 
 def field_distribution(rows, frames, recipe, chart, frame_size, *, steady_in=None):
     """`rows`: sfr_results, `frames`: chart_detection. Lists run over positions, then over regions;
-    `correlation` first over `references` (indices into the positions). `steady_in`: {sweep index: regions that may
-    count as steady}, to compare with another analysis over the same regions."""
+    `correlation` first over `references` (indices into the positions). `steady_in`: {sweep index: {region: edges}}
+    fixes the exact edge selection for comparison with the raw field."""
     positions = sorted({key(f["commanded_wd_mm"]) for f in frames})
     index = {p: i for i, p in enumerate(positions)}
     regions = [f"r{s['row']}_c{s['col']}" for s in chart["slanted_squares"]]
@@ -70,19 +70,29 @@ def field_distribution(rows, frames, recipe, chart, frame_size, *, steady_in=Non
         acquired = [i for i in range(len(positions)) if (s, i) in taken]
         always = {(region, edge) for region in regions for edge in (*HORIZONTAL, *VERTICAL)
                   if acquired and all(values[s, i, region, edge] for i in acquired)}
-        grid, state, steady = [], [], []
+        grid, state, steady_edges = [], [], {}
         for region in regions:
-            fixed = [[e for e in names if (region, e) in always] for names in (HORIZONTAL, VERTICAL)]
-            if all(fixed) and (steady_in is None or region in steady_in.get(s, ())):
-                steady.append(region)
+            edges = [e for e in (*HORIZONTAL, *VERTICAL) if (region, e) in always]
+            if steady_in is not None:
+                # Shortening the sweep can make previously excluded edges look complete.
+                required = steady_in.get(s, {}).get(region, [])
+                if not set(required).issubset(edges):
+                    continue
+                edges = required
+            if any(e in edges for e in HORIZONTAL) and any(e in edges for e in VERTICAL):
+                steady_edges[region] = edges
+        steady = list(steady_edges)
+        # A gap can make a raw steady region partial after correction. Do not substitute other edges.
+        selected = steady_edges if steady_in is None else steady_in.get(s, {})
         for i in range(len(positions)):
             line, states = [], []
             for region in regions:
                 # A steady region always uses the same edges, so a lost edge cannot look like a change.
                 groups = [[float(np.mean(values[s, i, region, e])) for e in names
-                           if values[s, i, region, e] and (region not in steady or (region, e) in always)]
+                           if values[s, i, region, e] and (region not in selected or e in selected[region])]
                           for names in (HORIZONTAL, VERTICAL)]
-                value = float(np.mean([np.mean(g) for g in groups])) if all(groups) else None
+                complete = region not in selected or sum(map(len, groups)) == len(selected[region])
+                value = float(np.mean([np.mean(g) for g in groups])) if complete and all(groups) else None
                 line.append(value)
                 states.append("steady" if region in steady and value is not None else "partial" if value is not None
                               else "invalid" if (s, i, region) in seen else "missing")
@@ -102,7 +112,8 @@ def field_distribution(rows, frames, recipe, chart, frame_size, *, steady_in=Non
             sharpest.append(dict(region=region, mtf50_cpp=max(p), x_px=float(where[0]), y_px=float(where[1]),
                                  dx_px=float(where[0] - middle[0]), dy_px=float(where[1] - middle[1])))
         sweeps.append(dict(
-            sweep=s + 1, steady_regions=steady, mtf50_cpp=grid, state=state, field_mean_cpp=mean, relative_sd=deviation,
+            sweep=s + 1, steady_regions=steady, steady_edges=steady_edges, mtf50_cpp=grid, state=state,
+            field_mean_cpp=mean, relative_sd=deviation,
             correlation=[[None if patterns[a] is None or b is None else correlation(patterns[a], b) for b in patterns]
                          for a in chosen],
             sharpest=sharpest))

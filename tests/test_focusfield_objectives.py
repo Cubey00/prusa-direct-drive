@@ -233,6 +233,19 @@ def test_a_partial_run_is_scored_on_what_was_completed_and_names_the_rest():
     assert not empty["curves"] and not any(o["available"] for o in empty["objectives"].values())
 
 
+def test_partial_position_cannot_supply_a_fifth_distance_for_an_edge_width_vote():
+    rec = recipe(repetitions=1)
+    rows, frames = make(rec, peak(20), width=lambda i, wd: 5 + 2*(wd - 20))
+    # Two frames per position. Four complete positions and one extra frame.
+    frames = frames[:9]
+    rows = [r for r in rows if r["image_id"] <= frames[-1]["image_id"]]
+    section = run(rows, frames, rec)
+    assert len(section["curves"][0]["commanded_wd_mm"]) == 4
+    for vote in section["edge_width_votes"].values():
+        assert vote["edges"] > 0
+        assert vote["closer"] == vote["farther"] == vote["inside"] == 0
+
+
 def test_zero_valid_edges_like_the_overexposed_run_gives_reasons_and_no_numbers():
     """Synthetic stand-in for run 20261215T124800_a6cb7919f8 (deleted): clipped edges, some frames unregistered."""
     rec = recipe()

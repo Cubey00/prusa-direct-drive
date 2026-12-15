@@ -270,9 +270,12 @@ def _votes(rows, names, sweeps, positions):
     """Edge-width trends of these edges, judged like the full-field range proposal."""
     votes = dict(edges=len(names), closer=0, farther=0, inside=0)
     widths = defaultdict(list)
+    compared_positions = set(positions)
     for r in rows:
-        if (r["region"], r["edge"]) in names and r["repetition"] in sweeps and r.get("edge_width_px") is not None:
-            widths[r["region"], r["edge"]].append((round(key(r["commanded_wd_mm"]), 3), r["edge_width_px"]))
+        p = key(r["commanded_wd_mm"])
+        if (p in compared_positions and r["repetition"] in sweeps and (r["region"], r["edge"]) in names
+                and r.get("edge_width_px") is not None):
+            widths[r["region"], r["edge"]].append((round(p, 3), r["edge_width_px"]))
     for samples in widths.values():
         if trend := edge_trend(*zip(*samples)):
             votes[trend] += 1

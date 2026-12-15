@@ -200,6 +200,26 @@ def test_the_page_shows_the_numbers_of_the_csv_and_json_and_never_recommends(two
     assert 'SIMULATED' in text
 
 
+def test_report_hides_unsupported_residuals_per_direction_and_keeps_raw_csv(optical_run, monkeypatch):
+    from focusfield.alignment import focal_tilt
+    path, _ = optical_run
+
+    def horizontal_only(fits, *args):
+        return focal_tilt([f for f in fits if f["edge"] in ("top", "bottom")], *args)
+
+    monkeypatch.setattr("focusfield.reports.focal_tilt", horizontal_only)
+    analyze_run(path)
+    _, data = _embedded(path)
+    directions = data["modes"]["focal"]["directions"]
+    assert directions["horizontal"]["available"] and not directions["vertical"]["available"]
+    assert any(r["maps"]["horizontal"]["tilt_um"][0] is not None for r in data["regions"])
+    assert all(r["maps"]["vertical"]["tilt_um"][0] is None for r in data["regions"])
+    assert all(r["edges"][edge]["fits"][0]["tilt_residual_mm"] is None
+               for r in data["regions"] for edge in ("left", "right"))
+    with (path / "focus_results.csv").open() as raw:
+        assert any(f["apparent_plane_residual_mm"] for f in csv.DictReader(raw) if f["orientation"] == "vertical")
+
+
 def test_stored_circle_is_used_not_the_live_settings(optical_run):
     path, _ = optical_run
     manifest = json.loads((path / 'manifest.json').read_text())

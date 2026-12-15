@@ -63,14 +63,14 @@ function ticks(lo, hi, count) {
 
 // curves: [{sweep, y: [per position]}]; marks: [{wd, y, sweep, label}] fitted peaks; band: {sweep, low, high}
 // y: {name, low, high, floor: draw the minimum for an edge's peak, zero: line at this value}
-function curveChart(node, {curves, marks = [], band = null, label, recommended = null, tip = null, y: axis = {}}) {
+function curveChart(node, {curves, marks = [], band = null, label, recommended = null, tip = null, shift = 0, y: axis = {}}) {
   node.replaceChildren();
   const W = Math.max(300, node.clientWidth || 560), H = axis.height || 320, L = 52, R = 14, T = 34, B = 44;
   const known = D.sweeps.flatMap(s => s.wd_mm).filter(v => v !== null);
   const svg = add(node, "svg", {viewBox: `0 0 ${W} ${H}`, role: "img", "aria-label": label});
   if (!known.length) { add(svg, "text", {x: W / 2, y: H / 2, "text-anchor": "middle"}, "No frames"); return; }
-  const shifts = [0, ...curves.map(c => c.shift || 0)];
-  let x0 = Math.min(...known) + Math.min(...shifts), x1 = Math.max(...known) + Math.max(...shifts);
+  const plotted = curves.map(c => ({...c, wd: D.sweeps[c.sweep].wd_mm.map(v => v === null ? null : v + shift)}));
+  let x0 = Math.min(...known) + Math.min(0, shift), x1 = Math.max(...known) + Math.max(0, shift);
   const pad = (x1 - x0 || 1) * 0.03; x0 -= pad; x1 += pad;
   const values = [...curves.flatMap(c => c.y), ...marks.map(m => m.y), ...(band ? band.high : [])].filter(v => v !== null);
   const floor = axis.floor !== false;
@@ -82,7 +82,8 @@ function curveChart(node, {curves, marks = [], band = null, label, recommended =
     add(svg, "text", {x: L - 7, y: Y(v) + 4, "text-anchor": "end"}, v.toFixed(yt.digits));
   }
   for (const v of xt.out) add(svg, "text", {x: X(v), y: H - B + 18, "text-anchor": "middle"}, v.toFixed(xt.digits));
-  add(svg, "text", {x: (L + W - R) / 2, y: H - 6, "text-anchor": "middle"}, "Printer-derived working distance (mm)");
+  add(svg, "text", {x: (L + W - R) / 2, y: H - 6, "text-anchor": "middle"},
+    shift ? "Local working distance (mm)" : "Printer-derived working distance (mm)");
   add(svg, "text", {x: 4, y: 12}, axis.name || `MTF at ${D.frequency_cpp} cycles/px`);
   if (axis.zero !== undefined) add(svg, "line", {x1: L, x2: W - R, y1: Y(axis.zero), y2: Y(axis.zero), stroke: "#999"});
   if (floor) add(svg, "line", {x1: L, x2: W - R, y1: Y(D.peak_minimum), y2: Y(D.peak_minimum), stroke: "#777", "stroke-width": 1.5, "stroke-dasharray": "6 4"});
@@ -101,7 +102,9 @@ function curveChart(node, {curves, marks = [], band = null, label, recommended =
   const chosen = add(svg, "g");
   const choose = () => {
     chosen.replaceChildren();
-    const x = X(D.positions[state.position]);
+    const active = plotted.find(c => c.sweep === state.sweep && c.wd[state.position] !== null)
+      || plotted.find(c => c.wd[state.position] !== null);
+    const x = X(active ? active.wd[state.position] : D.positions[state.position] + shift);
     add(chosen, "line", {x1: x, x2: x, y1: T, y2: H - B, stroke: "#6a4ce2", "stroke-width": 2, opacity: .6});
     add(chosen, "path", {d: `M${x - 6} ${H - B}h12l-6 -8z`, fill: "#6a4ce2"});
   };
@@ -118,8 +121,8 @@ function curveChart(node, {curves, marks = [], band = null, label, recommended =
     add(svg, "path", {d: "M" + run.map(i => `${X(wd[i])} ${Y(band.high[i])}`).join("L") + "L"
       + [...run].reverse().map(i => `${X(wd[i])} ${Y(band.low[i])}`).join("L") + "Z", fill: `var(--sweep-${Math.min(band.sweep, 2)})`, opacity: .16});
   }
-  for (const c of curves) {
-    const wd = D.sweeps[c.sweep].wd_mm.map(v => v === null ? null : v + (c.shift || 0));
+  for (const c of plotted) {
+    const wd = c.wd;
     for (const run of runs(c.y, wd)) add(svg, "path", {d: "M" + run.map(i => `${X(wd[i])} ${Y(c.y[i])}`).join("L"),
       fill: "none", "stroke-width": 2, "stroke-linejoin": "round", ...(c.style || sweepStyle(c.sweep))});
     c.y.forEach((v, i) => { if (v !== null && wd[i] !== null) add(svg, "circle", {cx: X(wd[i]), cy: Y(v), r: 2.6, fill: (c.style || sweepStyle(c.sweep)).stroke}); });
@@ -133,16 +136,27 @@ function curveChart(node, {curves, marks = [], band = null, label, recommended =
   const area = add(svg, "rect", {x: L, y: T, width: W - L - R, height: H - T - B, fill: "transparent"});
   const nearest = event => {
     const box = svg.getBoundingClientRect(), wd = x0 + ((event.clientX - box.left) / box.width * W - L) / (W - L - R) * (x1 - x0);
-    return D.positions.reduce((best, p, i) => Math.abs(p - wd) < Math.abs(D.positions[best] - wd) ? i : best, 0);
+    // Keep the command index even when the displayed point has moved by several steps.
+    let best = null;
+    for (const c of plotted) c.wd.forEach((value, i) => {
+      if (value !== null && (!best || Math.abs(value - wd) < Math.abs(best.value - wd))) best = {i, value};
+    });
+    return best;
   };
   area.addEventListener("pointermove", event => {
-    const i = nearest(event), x = X(D.positions[i]);
+    const point = nearest(event);
+    if (!point) return;
+    const {i, value} = point, x = X(value);
     hair.setAttribute("x1", x); hair.setAttribute("x2", x); hair.setAttribute("visibility", "visible");
-    showTip(event, [`${D.positions[i].toFixed(3)} mm commanded`, ...curves.map(c => `${num(c.y[i], axis.digits ?? 4)}  ${c.name || sweepName(c.sweep)}`), ...(tip ? tip(i) : [])]);
+    showTip(event, [`${D.positions[i].toFixed(3)} mm commanded`, ...(shift ? [`${num(value)} mm local`] : []),
+      ...curves.map(c => `${num(c.y[i], axis.digits ?? 4)}  ${c.name || sweepName(c.sweep)}`), ...(tip ? tip(i) : [])]);
   });
   area.addEventListener("pointerleave", () => { hair.setAttribute("visibility", "hidden"); hideTip(); });
   area.style.cursor = "pointer";
-  area.addEventListener("click", event => selectPosition(nearest(event)));
+  area.addEventListener("click", event => {
+    const point = nearest(event);
+    if (point) selectPosition(point.i);
+  });
 }
 // Index runs without a gap, so a line never bridges a missing sample.
 function runs(y, wd) {
@@ -179,14 +193,16 @@ function regionDetail() {
   const r = D.regions.find(x => x.id === state.region), e = r.edges[state.edge];
   const shift = state.analysis === "geometric" && D.modes.geometric.available ? r.depth_um / 1000 : 0;
   const marks = e.fits.flatMap((f, i) => f.valid ? [{wd: f.best_wd_mm + shift, y: f.best_mtf, sweep: i, label: num(f.best_wd_mm + shift)}] : []);
-  curveChart($("region-curve"), {curves: e.mtf.map((y, i) => ({sweep: i, y, shift})), marks,
+  curveChart($("region-curve"), {curves: e.mtf.map((y, i) => ({sweep: i, y})), marks, shift,
     label: `Sharpness of region ${r.id}, ${state.edge} edge, against working distance`,
     tip: i => e.valid_frames.map((n, s) => `${n[i]} of ${D.sweeps[s].frames[i]} frames valid in sweep ${D.sweeps[s].number}`)});
   const box = $("region-detail");
   box.replaceChildren();
   add(box, "p", {}, marks.length ? "Diamonds mark the fitted peak of each sweep." : "No accepted peak for this edge.");
   if (shift) add(box, "p", {}, `Moved by ${shift > 0 ? "+" : ""}${num(shift)} mm: this region lies ${num(Math.abs(shift))} mm ${shift > 0 ? "farther from" : "closer to"} the lens than the chart center. The measured values are unchanged; the table shows raw values.`);
-  if (state.analysis === "focal") add(box, "p", {}, e.fits.some(f => f.tilt_residual_mm !== null) ? "Best focus minus the fitted plane: "
+  const direction = D.modes.focal.directions[["top", "bottom"].includes(state.edge) ? "horizontal" : "vertical"];
+  if (state.analysis === "focal" && !direction.available) add(box, "p", {}, direction.reason);
+  else if (state.analysis === "focal") add(box, "p", {}, e.fits.some(f => f.tilt_residual_mm !== null) ? "Best focus minus the fitted plane: "
     + e.fits.map((f, i) => `sweep ${i + 1}: ${f.tilt_residual_mm === null ? "–" : num(1000 * f.tilt_residual_mm, 0) + " µm"}`).join(", ") + "." : "No accepted peak, so nothing to compare with the fitted plane.");
   if (e.repeat_difference_mm !== null) add(box, "p", {}, `The sweeps' fitted peaks lie ${num(e.repeat_difference_mm)} mm apart.`);
   const table = add(add(box, "div", {class: "scroll"}), "table"), head = add(add(table, "thead"), "tr"), body = add(table, "tbody");
@@ -336,18 +352,25 @@ function readout() {
 function maps() {
   const q = QUANTITIES[state.quantity], reach = q.scale === "count" ? 2 : D.scales[q.scale];
   const digits = q.scale === "mtf" ? 3 : 0;
-  for (const side of ["horizontal", "vertical"]) fieldMap($(`map-${side}`), {view: state.view,
-    label: `${q.label}, ${side} edges. Values are also in the files and in the region table.`,
-    cell: r => {
-      const fixed = state.analysis === "geometric" && (q.at || state.quantity === "offset");
-      const m = fixed ? {...r.maps[side], ...r.corrected[side]} : r.maps[side], v = q.at ? m.mtf[state.sweep][state.position] : m[q.key][state.sweep];
-      const measured = q.at || state.quantity === "nominal" ? m.state[state.sweep][q.at ? state.position : D.nominal_index] || "missing" : "rejected";
-      const text = v === null ? "" : q.scale === "count" ? `${v}/2` : v.toFixed(digits);
-      const names = side === "horizontal" ? ["top", "bottom"] : ["left", "right"];
-      const left = names.filter(e => O.excluded[`${r.id}/${e}`]).map(e => `${e}: not scored, ${O.excluded[`${r.id}/${e}`]}`);
-      return {state: v === null ? measured : "value", text, color: v === null ? "" : q.signed ? diverging(v, reach) : sequential(v, 0, reach),
-        tip: [v === null ? ({missing: "no measurement", outside: "would need a photo outside the sweep"}[measured] || "rejected") : q.signed ? `${text} µm` : q.scale === "count" ? `${v} of 2 edges` : num(v, 4), r.id + (r.role ? ` (${r.role})` : ""), ...left]};
-    }});
+  for (const side of ["horizontal", "vertical"]) {
+    const node = $(`map-${side}`), direction = D.modes.focal.directions[side];
+    if (state.quantity === "tilt" && !direction.available) {
+      node.textContent = direction.reason;
+      continue;
+    }
+    fieldMap(node, {view: state.view,
+      label: `${q.label}, ${side} edges. Values are also in the files and in the region table.`,
+      cell: r => {
+        const fixed = state.analysis === "geometric" && (q.at || state.quantity === "offset");
+        const m = fixed ? {...r.maps[side], ...r.corrected[side]} : r.maps[side], v = q.at ? m.mtf[state.sweep][state.position] : m[q.key][state.sweep];
+        const measured = q.at || state.quantity === "nominal" ? m.state[state.sweep][q.at ? state.position : D.nominal_index] || "missing" : "rejected";
+        const text = v === null ? "" : q.scale === "count" ? `${v}/2` : v.toFixed(digits);
+        const names = side === "horizontal" ? ["top", "bottom"] : ["left", "right"];
+        const left = names.filter(e => O.excluded[`${r.id}/${e}`]).map(e => `${e}: not scored, ${O.excluded[`${r.id}/${e}`]}`);
+        return {state: v === null ? measured : "value", text, color: v === null ? "" : q.signed ? diverging(v, reach) : sequential(v, 0, reach),
+          tip: [v === null ? ({missing: "no measurement", outside: "would need a photo outside the sweep"}[measured] || "rejected") : q.signed ? `${text} µm` : q.scale === "count" ? `${v} of 2 edges` : num(v, 4), r.id + (r.role ? ` (${r.role})` : ""), ...left]};
+      }});
+  }
   const name = state.analysis === "geometric" && q.at ? q.label.replace("measured", "interpolated") : q.label;
   $("map-title").textContent = `${name}${q.at ? `: ${D.positions[state.position].toFixed(3)} mm` : ""}, ${sweepName(state.sweep).toLowerCase()}.`
     + (q.signed ? " Negative is closer to the lens, positive is farther." : "")
@@ -562,7 +585,8 @@ function start() {
   options($("edge"), ["top", "bottom", "left", "right"].map(e => [e, e]), state.edge);
   options($("objective"), Object.entries(O.entries).map(([k, e]) => [k, e.label + (e.available ? "" : " (not available)")]), state.objective);
   options($("sweep"), D.sweeps.map((s, i) => [i, sweepName(i)]), state.sweep);
-  options($("quantity"), Object.entries(QUANTITIES).map(([k, q]) => [k, q.label, k === "nominal" && D.nominal_index === null]), state.quantity);
+  options($("quantity"), Object.entries(QUANTITIES).map(([k, q]) => [k, q.label,
+    (k === "nominal" && D.nominal_index === null) || (k === "tilt" && !D.modes.focal.available)]), state.quantity);
   options($("field-sweep"), D.sweeps.map((s, i) => [i, sweepName(i)]), state.sweep);
   options($("analysis"), Object.entries(ANALYSES).map(([k, [label]]) => [k, label + (k === "raw" || D.modes[k].available ? "" : " (not available)"), k !== "raw" && !D.modes[k].available]), "raw");
   for (const k of ["geometric", "focal"]) if (D.modes[k].reasons.length) add($("analysis-reasons"), "li", {}, `${ANALYSES[k][0]}${D.modes[k].available ? ", partly" : ""} not available: ${D.modes[k].reasons.join(" ")}`);

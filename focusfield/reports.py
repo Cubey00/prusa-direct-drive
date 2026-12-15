@@ -307,9 +307,14 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
         (path / "compensated_results.csv").unlink(missing_ok=True)      # of an earlier analysis
     if should_abort():
         raise InterruptedError("Analysis stopped")
-    _plots(path, fits, results, recipe.nominal_wd_mm)
+    # Preserve the raw plane fits in the CSV. Only supported directions belong in the plots and page.
+    directions = summary["focal_tilt"]["directions"]
+    display_fits = [dict(f, apparent_plane_residual_mm=None)
+                    if f.get("apparent_plane_residual_mm") is not None and not directions[f["orientation"]]["available"]
+                    else f for f in fits]
+    _plots(path, display_fits, results, recipe.nominal_wd_mm)
     atomic_json(path / "analysis.json", summary)
-    write_page(path, summary, recipe, chart, results, fits, detection,
+    write_page(path, summary, recipe, chart, results, display_fits, detection,
                manifest["wd_calibration"]["wd_uncertainty_mm"], compensated)
     # Keep online and offline status consistent without touching acquired originals.
     manifest.update({k: summary[k] for k in ("acquisition_complete", "analysis_complete", "qa_passed", "qa_rejection_reasons", "measurement_valid", "measurement_validated",

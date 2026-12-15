@@ -239,6 +239,8 @@ def compensated_rows(rows, frames, recipe, offsets_mm):
     """Every edge re-read at the common distances: at distance W a region that lies `offset` farther than the chart
     center was really at W in the photo taken at W - offset. One row per edge, sweep and distance."""
     positions = sorted({key(f["commanded_wd_mm"]) for f in frames})
+    # A scheduled position can be missing from every sweep. Never bridge that gap.
+    planned = [key(p) for p in recipe.distances()]
     expected = defaultdict(set)
     for f in frames:
         expected[f["repetition"], key(f["commanded_wd_mm"])].add(f["image_id"])
@@ -267,14 +269,15 @@ def compensated_rows(rows, frames, recipe, offsets_mm):
                     if not positions[0] - 1e-6 <= source <= positions[-1] + 1e-6:
                         row["reason"] = "outside the measured range"
                         continue
-                    above = min(int(np.searchsorted(positions, source - 1e-6)), len(positions) - 1)
-                    below = above if abs(positions[above] - source) <= 1e-6 else above - 1
-                    row.update(source_below_mm=positions[below], source_above_mm=positions[above])
-                    a, b = (samples.get((region, edge, s, positions[i])) for i in (below, above))
+                    index = min(int(np.searchsorted(planned, source - 1e-6)), len(planned) - 1)
+                    above = planned[index]
+                    below = above if abs(above - source) <= 1e-6 else planned[index - 1]
+                    row.update(source_below_mm=below, source_above_mm=above)
+                    a, b = (samples.get((region, edge, s, wd)) for wd in (below, above))
                     if a is None or b is None:
                         row["reason"] = "no valid sample next to this distance"
                         continue
-                    w = 0.0 if above == below else (source - positions[below]) / (positions[above] - positions[below])
+                    w = 0.0 if above == below else (source - below) / (above - below)
                     row.update(valid=True, reason="", complete=a["complete"] and b["complete"], weight_above=w,
                                **{c: None if a[c] is None or b[c] is None else (1 - w)*a[c] + w*b[c] for c in columns})
     return positions, result
@@ -341,7 +344,7 @@ def tilt_compensation(rows, frames, recipe, chart, section, raw, settings, *, fr
     if shared:
         made, own = stand_in(shared)
         result["field"] = field_distribution(own, made, _plan(recipe, shared, 1), chart, frame_size,
-                                             steady_in={x["sweep"] - 1: x["steady_regions"] for x in raw_field["sweeps"]})
+                                             steady_in={x["sweep"] - 1: x["steady_edges"] for x in raw_field["sweeps"]})
     else:
         result["reasons"].append("Field maps: no distance can be read for every steady region inside the sweep."
                                  if steady else "Field maps: no region was measured at every distance.")

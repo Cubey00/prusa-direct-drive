@@ -117,6 +117,38 @@ def test_values_are_interpolated_inside_the_sweep_only_and_never_across_a_gap():
     assert al.shared_positions(positions, {"a": 0.25, "b": -0.25}, ["a", "b"]) == pytest.approx(positions[3:-3])
 
 
+def test_missing_scheduled_distance_is_not_bridged_even_when_absent_from_every_sweep():
+    rec = recipe(wd_start_mm=19.8, wd_end_mm=20.2, step_mm=0.05)
+    rows, frames, *_ = scan((0, 0, 0), rec)
+    frames = [f for f in frames if f["commanded_wd_mm"] != 19.95]
+    rows = [r for r in rows if r["commanded_wd_mm"] != 19.95]
+    offsets = dict(zip(NAMES, [0.05, 0.025, 0.075, -0.025]))
+    positions, derived = al.compensated_rows(rows, frames, rec, offsets)
+    assert 19.95 not in positions
+    for r in derived:
+        if r["commanded_wd_mm"] == 20.0:
+            assert r["valid"] == r["complete"] == (r["region"] == NAMES[3])
+            if not r["valid"]:
+                assert 19.95 in (r["source_below_mm"], r["source_above_mm"])
+
+
+def test_compensated_field_keeps_the_raw_edges_per_sweep():
+    rec = recipe()
+    rows, frames, poses, _ = scan((0.02, -0.03, 0.01), rec, sharp=lambda wd: 0.4)
+    center = al.required_regions(CHART)[0]
+    for row in rows:
+        if row["region"] == center and row["edge"] == "top":
+            row["mtf50_cpp"] = 0.3
+            if row["repetition"] == 0 and row["commanded_wd_mm"] == rec.wd_start_mm:
+                row["valid"] = False
+    _, raw, _, result, _ = analyze(rows, frames, poses, rec)
+    corrected = result["field"]
+    assert corrected["commanded_wd_mm"][0] > rec.wd_start_mm
+    for field in (raw, corrected):
+        i, j = field["commanded_wd_mm"].index(20.0), field["regions"].index(center)
+        assert [s["mtf50_cpp"][i][j] for s in field["sweeps"]] == pytest.approx([0.1, 0.15])
+
+
 def test_compensation_is_refused_with_a_reason():
     rec = recipe(step_mm=0.5)
     straight = analyze(*scan((0.0005, 0, 0), rec, noise=0.7)[:3], rec)[3]

@@ -69,6 +69,20 @@ def test_missing_rejected_and_partly_measured_regions_stay_apart_and_out_of_the_
     assert all(line[0] is None for line in draw["difference"][3])   # but never compared between distances
 
 
+def test_missing_required_edge_cannot_be_replaced_in_a_partial_compensated_region():
+    rec = recipe(repetitions=1)
+    rows, frames = make(rec, lambda *a: 0.3)
+    for r in rows:
+        r["mtf50_cpp"] = 0.3 if r["edge"] == "bottom" else 0.1
+        if r["edge"] == "top" and r["commanded_wd_mm"] == rec.wd_start_mm:
+            r["valid"] = False
+    selected = {0: {"r0_c0": ["top", "left"]}}
+    sweep = field_distribution(rows, frames, rec, chart(), SIZE, steady_in=selected)["sweeps"][0]
+    assert sweep["mtf50_cpp"][0][0] is None
+    assert sweep["mtf50_cpp"][1][0] == pytest.approx(0.1)
+    assert sweep["state"][1][0] == "partial" and not sweep["steady_regions"]
+
+
 def test_sweeps_are_compared_and_never_pooled():
     noise = np.random.default_rng(2).uniform(0.01, 0.02, (2, 9))
     section, _ = run(lambda i, wd, s: noise[s][i])
