@@ -63,6 +63,12 @@ def _mean(values):
     return float(np.mean(values)) if values else None
 
 
+def _nearest(located):
+    """Fill the distances where a square was not found with its place at the nearest one (drawing only)."""
+    known = [i for i, p in enumerate(located) if p is not None]
+    return [located[min(known, key=lambda k: abs(k - i))] if known else None for i in range(len(located))]
+
+
 def build_data(summary, recipe, chart, rows, fits, frames):
     """Everything the page's script shows, as plain JSON values. `frames`: the chart_detection rows."""
     sweeps = list(range(recipe.repetitions))
@@ -106,6 +112,10 @@ def build_data(summary, recipe, chart, rows, fits, frames):
             peak = [_mean([f["best_wd_mm"] for f in pair]) for pair in good]
             tilt = [_mean([f["tilt_residual_mm"] for f in pair]) for pair in good]
             maps[orientation] = dict(
+                # Why a cell has no value: the edges were found but rejected, or there is nothing to judge.
+                state=[["value" if any(edges[e]["valid_frames"][s][i] for e in names) else
+                        "rejected" if any(groups[name, e, s, p] for e in names) else "missing"
+                        for i, p in enumerate(positions)] for s in sweeps],
                 accepted=[len(pair) for pair in good],
                 mtf=[[_mean([edges[e]["mtf"][s][i] for e in names]) for i in range(len(positions))] for s in sweeps],
                 nominal=[_mean([f["nominal_mtf"] for f in pair]) for pair in fitted],
@@ -119,24 +129,108 @@ def build_data(summary, recipe, chart, rows, fits, frames):
                       if r.get("x_px") is not None]
             located.append(np.mean(points, axis=0).tolist() if points else None)
         regions.append(dict(id=name, x_mm=square["center_mm"][0], y_mm=square["center_mm"][1],
-                            side_mm=square["side_mm"], edges=edges, maps=maps, px=located,
+                            side_mm=square["side_mm"], edges=edges, maps=maps, px=_nearest(located),
                             role="center" if name == center else "corner" if name in corners else ""))
     mtf_values = [v for r in regions for m in r["maps"].values()
                   for v in (*(x for sweep in m["mtf"] for x in sweep), *m["nominal"], *m["best"]) if v is not None]
     spread = {key: max((abs(v) for r in regions for m in r["maps"].values() for v in m[key] if v is not None),
                        default=0) for key in ("offset_um", "tilt_um")}
     field = chart["visible_field"]
+    objectives = summary["focus_objectives"]
+    recommended = objectives["objectives"][objectives["default_objective"]]["decision"]["recommended_wd_mm"]
+    start = at.get(position(recommended)) if recommended is not None else at.get(position(recipe.nominal_wd_mm))
+    places = [r["px"][0] for r in regions if positions and r["px"][0] is not None]
+    gaps = [np.hypot(a[0] - b[0], a[1] - b[1]) for i, a in enumerate(places) for b in places[:i]]
     return dict(
+        objectives=_objectives(objectives, at, recipe, len(positions)), start_index=start or 0,
+        offsets_um=[1000 * (p - recipe.nominal_wd_mm) for p in positions], cell_px=0.9 * float(min(gaps, default=300)),
         frequency_cpp=recipe.fixed_frequency_cpp, nominal_wd_mm=recipe.nominal_wd_mm,
         nominal_index=at.get(position(recipe.nominal_wd_mm)), peak_minimum=MIN_PEAK_MTF,
         frames_per_position=recipe.frames_per_position,
         sweeps=[dict(number=s + 1, direction="reverse" if recipe.reverse_alternate and s % 2 else "forward",
                      wd_mm=[_mean([f["wd_mm"] for f in taken[s, p]]) for p in positions],
                      frames=[len(taken[s, p]) for p in positions]) for s in sweeps],
-        positions=positions, sensor=dict(width=recipe.expected_width_px, height=recipe.expected_height_px),
+        positions=positions, sensor=dict(zip(("width", "height"), (objectives["roi"] or {}).get(
+            "frame_px", (recipe.expected_width_px, recipe.expected_height_px)))),
         chart=dict(field=field, markers=[dict(id=m["id"], x=m["center_mm"][0], y=m["center_mm"][1],
                                               size=m["size_mm"]) for m in chart["fiducials"]]),
         regions=regions, scales=dict(mtf=max(mtf_values, default=0) or 1, **spread))
+
+
+def _objectives(section, at, recipe, count):
+    """The objectives for the script: curves put on the page's list of distances, None where not compared."""
+    curves = []
+    for curve in section["curves"]:
+        spots = [at.get(position(p)) for p in curve["commanded_wd_mm"]]
+        placed = dict(sweep=curve["sweep"] - 1)
+        for name in ("roi_mean", "center", "roi_p10", "p90", "spread", "balanced"):
+            if name in curve:
+                line = [None] * count
+                for spot, value in zip(spots, curve[name]):
+                    line[spot] = value
+                placed[name] = line
+        curves.append(placed)
+    entries = {}
+    for name, entry in section["objectives"].items():
+        found, recommended = entry["candidate"], entry["decision"]["recommended_wd_mm"]
+        entries[name] = dict(
+            label=entry["label"], formula=entry["formula"], use=entry["use"], available=entry["available"],
+            checks=entry["checks"], decision=entry["decision"],
+            offset_um=None if recommended is None else 1000 * (recommended - recipe.nominal_wd_mm),
+            recommended_index=None if recommended is None else at[position(recommended)],
+            max_index=at[position(found["sampled_max_wd_mm"])] if found else None,
+            peaks=[dict(sweep=s["sweep"] - 1, wd_mm=s["fit"]["best_wd_mm"], mtf=s["fit"]["best_metric"])
+                   for s in found["per_sweep"] if s["fit"]["valid"]] if found else [])
+    return dict(default=section["default_objective"], entries=entries, curves=curves, regions=section["regions"],
+                roi=section["roi"], excluded={f"{e['region']}/{e['edge']}": e["reason"] for e in section["edges"]
+                                              if not e["used"]})
+
+
+RESULTS = dict(**{"pass": ("ok", "✓", "yes")}, fail=("no", "✗", "no"), not_calibrated=("open", "?", "limit not calibrated"))
+
+
+def _decision(entry):
+    """The default objective's outcome, for readers without JavaScript; the script redraws it."""
+    reasons = "".join(f"<li>{_e(r)}</li>" for r in entry["decision"]["reasons"])
+    return (f"<h3 class='headline'>{_e(entry['decision']['headline'])}</h3><p>{_e(entry['label'])}: "
+            f"{_e(entry['formula'])}.</p><ul>{reasons}</ul>" + _table(("Evidence", "Result", "Detail"), [
+                (c["label"], f"{RESULTS[c['result']][1]} {RESULTS[c['result']][2]}", c["detail"]) for c in entry["checks"]]))
+
+
+def _comparison(section):
+    rows = []
+    for entry in section["objectives"].values():
+        found = entry["candidate"]
+        if not found:
+            rows.append((entry["label"], entry["formula"], "not available", "–", "–", entry["decision"]["reasons"][0]))
+            continue
+        rows.append((
+            entry["label"], entry["formula"],
+            "; ".join(f"{s['sampled_max_wd_mm']:.3f} mm ({s['sampled_max']:.4f})" for s in found["per_sweep"]),
+            "; ".join(f"{s['fit']['best_wd_mm']:.3f} ± {s['fit']['fit_uncertainty_mm']:.3f} mm" if s["fit"]["valid"]
+                      else s["fit"]["reason"].replace("_", " ") for s in found["per_sweep"]),
+            f"{found['sampled_max_wd_mm']:.3f} mm ({found['sampled_max']:.4f})", entry["decision"]["headline"]))
+    return _table(("Objective", "Score", "Highest sample per sweep (exploratory)", "Fitted peak per sweep",
+                   "Highest mean over the sweeps (exploratory)", "Outcome"), rows)
+
+
+def _circle(section):
+    roi, counts = section["roi"], section["counts"]
+    text = (f"<p>Sensor circle saved with the run: centre ({roi['centre_px'][0]:.0f}, {roi['centre_px'][1]:.0f}) px, radius "
+            f"{roi['radius_px']:.0f} px in a {roi['frame_px'][0]} × {roi['frame_px'][1]} px photo.</p>" if roi else
+            f"<p>{_e(section['roi_problem'])} ROI scores are not available.</p>")
+    text += (f"<p>Scored: {counts['regions']} of {counts['chart_regions']} regions with {counts['edges']} of "
+             f"{counts['chart_edges']} edges. {_e(section['inclusion_rule'])}</p>")
+    if counts["excluded_edges"]:
+        text += _table(("Edges left out", "Reason"), [(c["count"], c["reason"]) for c in counts["excluded_edges"]])
+    inside = section["center"]["inside_circle"]
+    where = "inside" if inside else "not completely inside" if inside is False else "at an unknown place relative to"
+    text += f"<p>The chart's center region {_e(section['center']['region'])} lies {where} the circle.</p>"
+    for gap in section["missing_positions"]:
+        use = "" if gap["compared"] else " This sweep is not compared."
+        text += (f"<p class='notice'>Sweep {gap['sweep']} misses {len(gap['wd_mm'])} planned distances: "
+                 f"{_e(', '.join(f'{p:g}' for p in gap['wd_mm'][:12]))}{' …' if len(gap['wd_mm']) > 12 else ''} mm.{use}</p>")
+    return text
 
 
 def embed(data):
@@ -232,6 +326,7 @@ def _distances(summary):
 
 def write_page(path, summary, recipe, chart, rows, fits, frames, wd_uncertainty_mm):
     data = build_data(summary, recipe, chart, rows, fits, frames)
+    section = summary["focus_objectives"]
     notices = []
     if summary["simulated"]:
         notices.append("SIMULATED data: this is not a measurement of the real camera.")
@@ -255,7 +350,8 @@ def write_page(path, summary, recipe, chart, rows, fits, frames, wd_uncertainty_
     page = (ASSETS / "page.html").read_text(encoding="utf-8")
     parts = dict(
         STYLE=(ASSETS / "report.css").read_text(encoding="utf-8"), NOTICE=notice,
-        STATUS=_status(summary, recipe),
+        RESULT=_decision(section["objectives"][section["default_objective"]]), COMPARISON=_comparison(section),
+        CIRCLE=_circle(section), STATUS=_status(summary, recipe),
         REASONS=f"<details><summary>Why this is not a valid measurement ({len(summary['measurement_rejection_reasons'])} "
                 f"reasons)</summary><ul>{reasons}</ul></details>" if reasons else "",
         NEXT=_next_step(summary), COVERAGE=_coverage(data, summary, fits),
