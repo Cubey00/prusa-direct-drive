@@ -31,6 +31,7 @@ from focusfield.controller import OperatorChecks, RunResult, ScanController
 from focusfield.hardware import SimCamera, SimStage, ZStage
 from focusfield.optical_distance import verify_working_distance
 from focusfield.reports import analyze_run
+from focusfield.alignment import describe_tilt
 from focusfield.setup import CenteringLimits, SetupController, simulation_xy_calibration
 from focusfield.xy_calibration import XYMappingController
 from ..guided_focusfield import motion_identity, reference_identity
@@ -78,7 +79,7 @@ def _save_failed_check(root, capture, chart, recipe, reason):
     return f"\nPhoto: {folder}"
 
 
-def _working_distance_message(result):
+def _working_distance_message(result, chart=None):
     printer = result["printer_working_distance_mm"]
     optical = result["optical_working_distance_mm"]
     lines = ["Working-distance verification",
@@ -94,7 +95,8 @@ def _working_distance_message(result):
     if pose:
         if optical is None:
             lines.append(f"Camera projection centre to target along optical axis: {pose['camera_center_axial_distance_mm']:.2f} mm")
-        lines.extend((f"Target tilt: {pose['tilt_deg']:.2f}°",
+        # Before a scan is the moment to straighten the chart: the report can only calculate with the tilt.
+        lines.extend(("Target tilt: " + (describe_tilt(pose["rotation_vector_rad"], chart) if chart else f"{pose['tilt_deg']:.2f}°"),
                       f"Pose reprojection error: {pose['reprojection_rms_px']:.2f} px"))
     lines.append(f"Status: {result['optical_distance_status']} · {result['optical_distance_reason']}")
     return "\n".join(lines)
@@ -1623,7 +1625,7 @@ class FocusFieldPanel(QWidget):
                                f"{frame_info}. "
                                f"Chart-center error {registration['center_error_px']} sensor pixels "
                                f"relative to {'calibrated optical center' if calibrated_center else 'image midpoint (diagnostic only)'}. "
-                               f"\n\n{_working_distance_message(verification)}")
+                               f"\n\n{_working_distance_message(verification, chart)}")
                     check_cancel(cancel)
                     return RunResult("COMPLETED", "", message, details=dict(preview_registration=registration,
                         optical_distance=verification,

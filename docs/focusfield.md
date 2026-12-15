@@ -935,6 +935,46 @@ lens, chart, bed and alignment together. With strong blur MTF50 comes close to t
 edge window (at most ±32 analysis samples, so at least 0.0078 cycles per sensor pixel for Bayer frames); the
 report warns when that is the case.
 
+### Alignment and tilt compensation
+
+`focusfield/alignment.py` calculates, for every photo with a lens profile, how the chart lies relative to the
+camera. It uses the marker corners and `estimate_chart_pose`, so the result does not depend on sharpness. The report
+shows the total tilt, its horizontal and vertical part (positive: right or bottom of the photo farther away), an arrow
+to the farther side, each region's distance compared with the chart center, the variation over the sampled field and over the scored
+regions, the offset of the chart center from the principal point, and the tilt and reprojection error during the sweeps.
+`analysis.json` holds `alignment`, `alignment.csv` one row per photo. **Check chart** names the farther sides before a scan.
+
+The uncertainty is the scatter of the marker fit combined with the largest change when one marker is left out. The small
+difference between photos is not used as the uncertainty: a steady error in the corners, the print or the lens profile is
+the same in every photo. An error of the profile's principal point is not included, because its size is not recorded;
+the report shows what 10 px would do.
+
+There are three analysis modes. Raw is the default, and status, QA and validity always rest on the raw measurements.
+
+1. **Raw measurements.**
+2. **Geometric tilt compensation.** A region that lies `d` farther than the chart center is read at distance `W` from the
+   photo taken at `W − d`, by linear interpolation between two neighbouring samples of the same edge and sweep. Nothing
+   is read outside the sweep or across a missing sample. Distances then refer to the chart center, as if the chart were
+   square to the camera. The scores use exactly the edges of the raw scores, at the distances where every one of
+   them can be read (at least 5), and are shown beside the raw scores at those same distances. Interpolation also averages
+   the noise of two samples a little. Results: `tilt_compensation` in `analysis.json` and `compensated_results.csv`,
+   with the source distance, both samples and the weight of every value.
+3. **Apparent tilt removal.** Takes the plane of `apparent_plane()` off the best-focus distances and plots what is left
+   against the distance from the chart center. It changes best-focus distances only. It needs accepted peaks in the
+   center and in the number of corner regions the full-field QA asks for.
+
+Geometric chart tilt and the apparent tilt of the focal surface are different. The second also contains the lens, the
+sensor and the mounting. Chart tilt alone gives a focal slope of the opposite sign; the report lists the fitted slope, the part the
+chart explains and what is left.
+
+Compensation is off, with the reason shown, when a pose is found in too few photos (the recipe's
+`min_valid_frame_fraction`), or when the tilt is less than twice its uncertainty or less than twice its change during the
+run. The factor two is provisional. To validate it, scan the same chart straight and with a known tilt (for example a shim of known
+thickness under one side), and check that the compensated results agree.
+
+Straightening the chart is better than compensating: compensation costs range at both ends of the sweep and
+cannot repair a sweep that does not reach best focus.
+
 ## Files and offline review
 
 Opt-in scans include an `optical_distance` record for each frame in

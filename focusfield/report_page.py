@@ -70,7 +70,7 @@ def _nearest(located):
     return [located[min(known, key=lambda k: abs(k - i))] if known else None for i in range(len(located))]
 
 
-def build_data(summary, recipe, chart, rows, fits, frames):
+def build_data(summary, recipe, chart, rows, fits, frames, compensated=()):
     """Everything the page's script shows, as plain JSON values. `frames`: the chart_detection rows."""
     sweeps = list(range(recipe.repetitions))
     positions = sorted({position(f["commanded_wd_mm"]) for f in frames})
@@ -85,6 +85,8 @@ def build_data(summary, recipe, chart, rows, fits, frames):
     for row in rows:
         if not row["valid"]:
             rejected[row["region"], row["edge"]].append(row)
+    shifted = {(r["region"], r["edge"], r["repetition"], position(r["commanded_wd_mm"])): r for r in compensated}
+    depth = {r["region"]: r["depth_offset_um"] for r in summary["alignment"].get("regions", [])} if compensated else {}
     by_fit = {(f["region"], f["edge"], f["repetition"]): f for f in fits}
     center, *corners = required_regions(chart)
     regions = []
@@ -123,6 +125,15 @@ def build_data(summary, recipe, chart, rows, fits, frames):
                 best=[_mean([f["best_mtf"] for f in pair]) for pair in good],
                 offset_um=[None if v is None else 1000 * (v - recipe.nominal_wd_mm) for v in peak],
                 tilt_um=[None if v is None else 1000 * v for v in tilt])
+        corrected = {}
+        if depth:
+            for orientation, names in ORIENTATIONS.items():
+                own = [[[shifted[name, e, s, p] for e in names] for p in positions] for s in sweeps]
+                corrected[orientation] = dict(
+                    mtf=[[_mean([r["fixed_mtf"] for r in pair if r["valid"]]) for pair in line] for line in own],
+                    state=[["value" if any(r["valid"] for r in pair) else
+                            "outside" if pair[0]["reason"].startswith("outside") else "rejected" for pair in line] for line in own],
+                    offset_um=[None if v is None else v + depth[name] for v in maps[orientation]["offset_um"]])
         # Where the square lies in the photo: its edges' midpoints, at each distance (it moves with WD).
         located = []
         for p in positions:
@@ -130,20 +141,37 @@ def build_data(summary, recipe, chart, rows, fits, frames):
                       if r.get("x_px") is not None]
             located.append(np.mean(points, axis=0).tolist() if points else None)
         regions.append(dict(id=name, x_mm=square["center_mm"][0], y_mm=square["center_mm"][1],
-                            side_mm=square["side_mm"], edges=edges, maps=maps, px=_nearest(located),
+                            side_mm=square["side_mm"], edges=edges, maps=maps, corrected=corrected,
+                            depth_um=depth.get(name), px=_nearest(located),
                             role="center" if name == center else "corner" if name in corners else ""))
     mtf_values = [v for r in regions for m in r["maps"].values()
                   for v in (*(x for sweep in m["mtf"] for x in sweep), *m["nominal"], *m["best"]) if v is not None]
     spread = {key: max((abs(v) for r in regions for m in r["maps"].values() for v in m[key] if v is not None),
                        default=0) for key in ("offset_um", "tilt_um")}
+    spread["offset_um"] = max([spread["offset_um"], *(abs(v) for r in regions for c in r["corrected"].values()
+                                                      for v in c["offset_um"] if v is not None)])
     field = chart["visible_field"]
     objectives = summary["focus_objectives"]
     recommended = objectives["objectives"][objectives["default_objective"]]["decision"]["recommended_wd_mm"]
     start = at.get(position(recommended)) if recommended is not None else at.get(position(recipe.nominal_wd_mm))
     places = [r["px"][0] for r in regions if positions and r["px"][0] is not None]
     gaps = [np.hypot(a[0] - b[0], a[1] - b[1]) for i, a in enumerate(places) for b in places[:i]]
+    correction = summary["tilt_compensation"]
+    raw = dict(objectives=_objectives(objectives, at, recipe, len(positions)),
+               field=_compact(display(summary["field_distribution"])))
+    view = correction["field"] and _compact(_spread_field(display(correction["field"]), correction["field"], at, len(positions)))
+    if view:        # one color scale, so switching the mode only shows a change in the values
+        ours, theirs = raw["field"]["scales"], view["scales"]
+        joint = {k: max(ours[k], theirs[k]) for k in ours if k != "mtf50"}
+        joint["mtf50"] = [min(ours["mtf50"][0], theirs["mtf50"][0]), max(ours["mtf50"][1], theirs["mtf50"][1])]
+        raw["field"]["scales"] = view["scales"] = joint
     return dict(
-        field=_compact(display(summary["field_distribution"])), objectives=_objectives(objectives, at, recipe, len(positions)), start_index=start or 0,
+        modes=dict(raw=raw, geometric=dict(
+            available=correction["available"], reasons=correction["reasons"],
+            objectives=correction["objectives"] and _objectives(correction["objectives"], at, recipe, len(positions), objectives),
+            field=view),
+            focal=summary["focal_tilt"]),
+        alignment=_compact(summary["alignment"]), start_index=start or 0,
         offsets_um=[1000 * (p - recipe.nominal_wd_mm) for p in positions], cell_px=0.9 * float(min(gaps, default=300)),
         frequency_cpp=recipe.fixed_frequency_cpp, nominal_wd_mm=recipe.nominal_wd_mm,
         nominal_index=at.get(position(recipe.nominal_wd_mm)), peak_minimum=MIN_PEAK_MTF,
@@ -167,8 +195,31 @@ def _compact(value):
     return float(f"{value:.6g}") if isinstance(value, float) else value
 
 
-def _objectives(section, at, recipe, count):
-    """The objectives for the script: curves put on the page's list of distances, None where not compared."""
+def _spread_field(shown, section, at, count):
+    """A field view of fewer distances put on the page's whole list: the others hold no value."""
+    spots = [at[position(p)] for p in section["commanded_wd_mm"]]
+    none = [None] * len(section["regions"])
+    def whole(values, empty=None):
+        line = [empty] * count
+        for spot, value in zip(spots, values):
+            line[spot] = value
+        return line
+    for sweep in shown["sweeps"]:
+        for name in ("mean", "relative_sd", "sharpest", "dx", "dy"):
+            sweep[name] = whole(sweep[name])
+        for name in ("mtf50", "relative"):
+            sweep[name] = whole(sweep[name], none)
+        sweep["state"] = whole(sweep["state"], ["outside"] * len(none))
+        sweep["correlation"] = [whole(line) for line in sweep["correlation"]]
+        sweep["difference"] = [whole(grid, none) for grid in sweep["difference"]]
+    for pair in shown["between"]:
+        pair["y"] = whole(pair["y"])
+    return dict(shown, references=[spots[i] for i in shown["references"]], default_reference=spots[shown["default_reference"]])
+
+
+def _objectives(section, at, recipe, count, chosen=None):
+    """The objectives for the script: curves put on the page's list of distances, None where not compared.
+    `chosen`: the section whose edge list was used, when this one has none of its own."""
     curves = []
     for curve in section["curves"]:
         spots = [at.get(position(p)) for p in curve["commanded_wd_mm"]]
@@ -192,7 +243,7 @@ def _objectives(section, at, recipe, count):
             peaks=[dict(sweep=s["sweep"] - 1, wd_mm=s["fit"]["best_wd_mm"], mtf=s["fit"]["best_metric"])
                    for s in found["per_sweep"] if s["fit"]["valid"]] if found else [])
     return dict(default=section["default_objective"], entries=entries, curves=curves, regions=section["regions"],
-                roi=section["roi"], excluded={f"{e['region']}/{e['edge']}": e["reason"] for e in section["edges"]
+                roi=section["roi"], excluded={f"{e['region']}/{e['edge']}": e["reason"] for e in (chosen or section)["edges"]
                                               if not e["used"]})
 
 
@@ -222,6 +273,76 @@ def _comparison(section):
             f"{found['sampled_max_wd_mm']:.3f} mm ({found['sampled_max']:.4f})", entry["decision"]["headline"]))
     return _table(("Objective", "Score", "Highest sample per sweep (exploratory)", "Fitted peak per sweep",
                    "Highest mean over the sweeps (exploratory)", "Outcome"), rows)
+
+
+def _mode_comparison(summary):
+    """Raw and compensated scores side by side, over the same edges and distances."""
+    correction = summary["tilt_compensation"]
+    if correction["objectives"] is None:
+        return ("<h3>Raw against tilt-compensated</h3><p>Not available.</p><ul>"
+                + "".join(f"<li>{_e(r)}</li>" for r in correction["reasons"]) + "</ul>")
+    sections = (summary["focus_objectives"], correction["raw_same_distances"], correction["objectives"])
+    def best(entry):
+        found = entry["candidate"]
+        return f"{found['sampled_max_wd_mm']:.3f} mm ({found['sampled_max']:.4f})" if found else "–"
+    rows = [(entry["label"], *(best(part["objectives"][name]) for part in sections),
+             sections[2]["objectives"][name]["decision"]["headline"]) for name, entry in sections[0]["objectives"].items()]
+    shared = correction["objectives"]["curves"][0]["commanded_wd_mm"]
+    return ("<h3>Raw against tilt-compensated</h3>"
+            + _table(("Objective", "Raw, whole sweep", "Raw, shared distances", "Compensated, shared distances", "Outcome, compensated"), rows)
+            + f"<p class='note'>Highest mean score over the sweeps, exploratory. Shared distances: {shared[0]:g} to {shared[-1]:g} mm, "
+            "where every scored region can still be read inside the sweep. Both columns use the same edges, so the difference comes from the "
+            "correction alone. Reading between two samples also averages their noise a little.</p>")
+
+
+def _side(value, positive, negative):
+    return f"{abs(value):.2f}°, {positive if value > 0 else negative} side farther from the lens"
+
+
+def _alignment(summary):
+    section, focal = summary["alignment"], summary["focal_tilt"]
+    if not section["available"]:
+        return f"<p class='notice'>Not available. {_e(section['reason'])}</p>"
+    tilt, doubt, depth, center = section["tilt"], section["uncertainty"], section["depth_variation"], section["center"]
+    weak = max(doubt["without_marker"], key=lambda m: m["change_deg"])
+    roi = (f"{depth['roi_mm']:.2f} mm over {depth['roi_regions']} scored regions" if depth["roi_mm"] is not None else
+           "– (no region is scored)")
+    errors, fitted = section["reprojection"], section["lens"]["validation_rms_px"]
+    text = _table(("Alignment of the chart", "Value"), [
+        ("Total tilt", f"{tilt['total_deg']:.2f}° ± {doubt['tilt_uncertainty_deg']:.2f}°"),
+        ("Horizontal part", _side(tilt["horizontal_deg"], "right", "left")),
+        ("Vertical part", _side(tilt["vertical_deg"], "bottom", "top")),
+        ("Depth variation, sampled field", f"{depth['field_mm']:.2f} mm over {depth['field_regions']} regions"),
+        ("Depth variation, sensor circle", roi),
+        ("Chart center from the principal point", f"{center['offset_px'][0]:+.0f} px in x, {center['offset_px'][1]:+.0f} px in y"),
+        ("Optical axis from the chart center", "{:+.2f} mm in chart X, {:+.2f} mm in chart Y".format(*center["axis_from_chart_center_mm"])),
+        ("Largest change of the tilt during the sweeps", f"{section['stability']['largest_change_deg']:.2f}°"),
+        ("Marker reprojection error", f"{errors['mean_rms_px']:.2f} px RMS on average, {errors['worst_rms_px']:.2f} px at worst "
+                                      f"(limit {errors['limit_rms_px']:g} px)"),
+        ("Photos with a pose", f"{section['pose_frames']} of {section['total_frames']}")])
+    text += (f"<h3>How reliable is this?</h3><p>The uncertainty combines the scatter of the marker fit ({doubt['fit_scatter_deg']:.2f}°) "
+             f"and the largest change when one marker is left out ({weak['change_deg']:.2f}°, marker {weak['marker']}). Photos agree to within "
+             f"{section['stability']['frame_sd_deg']:.2f}°, but that does not show a steady error. The lens profile counts too: if its "
+             f"principal point were {doubt['principal_point_sensitivity']['step_px']:g} px off, the tilt would change by up to "
+             f"{doubt['principal_point_sensitivity']['change_deg']:.2f}°. Its real error is not recorded, so it is not part of the ± value."
+             + (f" The profile's own check photos fitted to {min(fitted):.1f} to {max(fitted):.1f} px." if fitted else "") + "</p>")
+    text += "<h3>Chart tilt and focal tilt are different things</h3><p>" + _e(focal["note"]) + "</p>"
+    rows = []
+    pair = lambda v: "{:+.1f} / {:+.1f}".format(*v)
+    for name, entry in focal["directions"].items():
+        if entry["available"]:
+            rows.append((f"{name.capitalize()} edges", pair(entry["slope_um_per_mm"]), pair(entry["expected_from_chart_um_per_mm"]),
+                         pair(entry["remaining_um_per_mm"])))
+    if rows:
+        text += _table(("Slope in µm per mm (chart X / Y)", "Fitted to best focus", "Explained by chart tilt", "Left over"), rows)
+    if focal["reasons"]:
+        text += ("<p>The focal tilt cannot be fitted reliably here:</p><ul>" + "".join(f"<li>{_e(r)}</li>" for r in focal["reasons"]) + "</ul>")
+    return text
+
+
+def _depth_table(summary):
+    return _table(("Region", "Distance from the chart center's (µm)", "Uncertainty (± µm)"), [
+        (r["region"], f"{r['depth_offset_um']:+.0f}", f"{r['uncertainty_um']:.0f}") for r in summary["alignment"].get("regions", [])])
 
 
 def _circle(section):
@@ -350,8 +471,8 @@ def _distances(summary):
             'optical WD, difference and pose quality</a>.</p>')
 
 
-def write_page(path, summary, recipe, chart, rows, fits, frames, wd_uncertainty_mm):
-    data = build_data(summary, recipe, chart, rows, fits, frames)
+def write_page(path, summary, recipe, chart, rows, fits, frames, wd_uncertainty_mm, compensated=()):
+    data = build_data(summary, recipe, chart, rows, fits, frames, compensated)
     section = summary["focus_objectives"]
     notices = []
     if summary["simulated"]:
@@ -377,6 +498,8 @@ def write_page(path, summary, recipe, chart, rows, fits, frames, wd_uncertainty_
     parts = dict(
         STYLE=(ASSETS / "report.css").read_text(encoding="utf-8"), NOTICE=notice,
         RESULT=_decision(section["objectives"][section["default_objective"]]), COMPARISON=_comparison(section),
+        MODE_COMPARISON=_mode_comparison(summary), ALIGNMENT=_alignment(summary), DEPTH_TABLE=_depth_table(summary),
+        COMPENSATED_LINK=' · <a href="compensated_results.csv">Tilt-compensated values</a>' if compensated else "",
         CIRCLE=_circle(section), FIELD_NOTE=_field_note(summary, recipe), STATUS=_status(summary, recipe),
         REASONS=f"<details><summary>Why this is not a valid measurement ({len(summary['measurement_rejection_reasons'])} "
                 f"reasons)</summary><ul>{reasons}</ul></details>" if reasons else "",

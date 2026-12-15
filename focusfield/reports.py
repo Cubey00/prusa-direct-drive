@@ -10,6 +10,8 @@ from machine_settings import FocusFixture
 
 from . import __version__
 from .acquisition import Capture, FrameGuard, stream_epoch_change
+from .alignment import (COMPENSATED_FIELDS, FRAME_FIELDS, alignment, focal_tilt, frame_alignment,
+                        tilt_compensation)
 from .chart import edge_rois, load_chart, register_capture
 from .config import Recipe
 from .data import atomic_json
@@ -113,7 +115,7 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
     recipe = Recipe(**json.loads((path / "config.json").read_text(encoding="utf-8")))
     chart = load_chart(path / "chart_layout.json")
     validate_run(path, manifest, recipe, allow_partial=allow_partial, acquisition_complete=acquisition_complete)
-    results, detection, distances = [], [], []
+    results, detection, distances, poses = [], [], [], []
     frame_size = (recipe.expected_width_px, recipe.expected_height_px)
     widths, nearest = {}, None      # for the proposed range: edge widths, (WD, markers) of the closest frame
     for index, frame in enumerate(manifest["frames"]):
@@ -147,6 +149,8 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
             distances.append(dict(image_id=frame["image_id"], **verification,
                 camera_center_axial_distance_mm=pose.get("camera_center_axial_distance_mm"),
                 camera_center_perpendicular_distance_mm=pose.get("camera_center_perpendicular_distance_mm")))
+        poses.append(dict(base, **(frame_alignment(chart, registration, recipe) if registration is not None
+                                   else dict(valid=False, reason=failure))))
         if registration is None:
             continue
         if nearest is None or base["commanded_wd_mm"] < nearest[0]:
@@ -289,12 +293,24 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
     summary["focus_objectives"] = focus_objectives(
         results, detection, recipe, chart, manifest.get("settings"), frame_size=frame_size, context=_run_checks(summary))
     summary["field_distribution"] = field_distribution(results, detection, recipe, chart, frame_size)
+    # Beside the raw results, never in their place; QA and validity above do not know about it.
+    objectives = summary["focus_objectives"]
+    summary["alignment"] = alignment(poses, chart, recipe, objectives["regions"])
+    summary["tilt_compensation"], compensated = tilt_compensation(
+        results, detection, recipe, chart, summary["alignment"], objectives, manifest.get("settings"), frame_size=frame_size,
+        raw_field=summary["field_distribution"], context=_run_checks(summary))
+    summary["focal_tilt"] = focal_tilt(fits, chart, recipe, summary["alignment"])
+    _csv(path / "alignment.csv", poses, FRAME_FIELDS)
+    if compensated:
+        _csv(path / "compensated_results.csv", compensated, COMPENSATED_FIELDS)
+    else:
+        (path / "compensated_results.csv").unlink(missing_ok=True)      # of an earlier analysis
     if should_abort():
         raise InterruptedError("Analysis stopped")
     _plots(path, fits, results, recipe.nominal_wd_mm)
     atomic_json(path / "analysis.json", summary)
     write_page(path, summary, recipe, chart, results, fits, detection,
-               manifest["wd_calibration"]["wd_uncertainty_mm"])
+               manifest["wd_calibration"]["wd_uncertainty_mm"], compensated)
     # Keep online and offline status consistent without touching acquired originals.
     manifest.update({k: summary[k] for k in ("acquisition_complete", "analysis_complete", "qa_passed", "qa_rejection_reasons", "measurement_valid", "measurement_validated",
                                            "requested_nominal_wd_mm", "nominal_plane_measured", "nominal_plane_qa_passed", "separate_nominal_plane_required",

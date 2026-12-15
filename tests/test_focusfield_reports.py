@@ -182,9 +182,9 @@ def test_the_page_shows_the_numbers_of_the_csv_and_json_and_never_recommends(two
     assert region['edges']['top']['mtf'][1][k] == pytest.approx(np.mean(own))
     section, distribution = summary['focus_objectives'], summary['field_distribution']
     assert section['schema_version'] == 1 and distribution['schema_version'] == 1
-    assert data['objectives']['curves'][0]['roi_mean'] == section['curves'][0]['roi_mean']
+    assert data['modes']['raw']['objectives']['curves'][0]['roi_mean'] == section['curves'][0]['roi_mean']
     for s, sweep in enumerate(distribution['sweeps']):
-        for shown, saved in zip(data['field']['sweeps'][s]['mtf50'], sweep['mtf50_cpp']):
+        for shown, saved in zip(data['modes']['raw']['field']['sweeps'][s]['mtf50'], sweep['mtf50_cpp']):
             assert [v is None for v in shown] == [v is None for v in saved]
             assert [v for v in shown if v is not None] == pytest.approx([v for v in saved if v is not None], rel=1e-5)
     # Identical sweeps of a known focus surface: the candidate is found, the recommendation stays off.
@@ -192,6 +192,10 @@ def test_the_page_shows_the_numbers_of_the_csv_and_json_and_never_recommends(two
         assert entry['available'] and entry['decision']['recommended_wd_mm'] is None
         assert abs(entry['candidate']['sampled_max_wd_mm'] - 20) <= 0.1 + 1e-9
     assert distribution['between_sweeps'][0]['correlation'] == pytest.approx([1]*len(data['positions']))
+    # No lens profile in the simulation: no pose, so nothing is compensated and the page says why.
+    assert not summary['alignment']['available'] and not data['modes']['geometric']['available']
+    assert 'no lens profile' in text and not (path / 'compensated_results.csv').exists()
+    assert len(list(csv.DictReader((path / 'alignment.csv').open()))) == summary['total_frames']
     assert 'Recommended working distance' not in text
     assert 'SIMULATED' in text
 
@@ -236,3 +240,14 @@ def test_embedded_text_cannot_leave_its_element(optical_run):
     assert '<img' not in _table((nasty,), [(nasty,)], caption=nasty)
     grouped = count_reasons([dict(valid=False, reason=f'Edge angle {a} degrees outside configured limits') for a in (1.61, 1.7, 26)])
     assert grouped[0]['count'] == 3 and grouped[0]['explanation']
+
+
+def test_alignment_and_compensation_do_not_touch_qa_or_raw_results(optical_run, monkeypatch):
+    path, _ = optical_run
+    before = analyze_run(path)
+    raw = {name: (path / name).read_bytes() for name in ('sfr_results.csv', 'focus_results.csv', 'chart_detection.csv')}
+    monkeypatch.setattr('focusfield.reports.alignment', lambda *a: dict(schema_version=1, available=False, reason='Broken'))
+    after = analyze_run(path)
+    assert raw == {name: (path / name).read_bytes() for name in raw}
+    own = {'alignment', 'tilt_compensation', 'focal_tilt'}
+    assert {k: v for k, v in before.items() if k not in own} == {k: v for k, v in after.items() if k not in own}

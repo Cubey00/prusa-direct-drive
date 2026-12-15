@@ -911,7 +911,10 @@ sensor circle. Choose an objective (ROI average, center, weak regions, balanced)
 maps follow. **No reliable optimum** means the scan does not support an answer, and the reasons are listed. The report never
 recommends a distance yet: its decision limits still have to be calibrated. **How sharpness moves over the photo** plays the
 MTF50 of every region through the sweep: absolute, relative to the field average, or as the difference from a reference distance.
-Below it are the pattern's correlation, its relative standard deviation and the sharpest region against distance. For a scan analyzed before, click
+Below it are the pattern's correlation, its relative standard deviation and the sharpest region against distance. **How straight does the chart lie?** shows
+the chart's tilt and which side is farther from the lens (a loaded lens profile is needed); **Check chart** gives the same before a scan, so the
+chart can be straightened first. With **Analysis mode** at the top, the results can be shown raw (default), compensated for the
+chart's tilt, or with the apparent tilt taken off the best-focus distances. The saved measurements never change. For a scan analyzed before, click
 **Analyze saved run** to get the new report. Method: [docs/focusfield.md](docs/focusfield.md#choosing-one-working-distance).
 
 **Storage**: the scan summary shows how much space a scan needs and how much is free. **Free up

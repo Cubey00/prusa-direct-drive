@@ -5,6 +5,7 @@ One value per region, its MTF50 (cycles per original sensor pixel); nothing betw
 filled in. Sweeps are never pooled: whether two sweeps show the same pattern is the check on noise.
 """
 from collections import defaultdict
+import math
 
 import numpy as np
 
@@ -31,8 +32,9 @@ def correlation(a, b):
     if len(a) < MIN_REGIONS:
         return None
     a, b = a - a.mean(), b - b.mean()
-    size = float(np.sqrt((a @ a) * (b @ b)))
-    return float(np.clip(a @ b / size, -1, 1)) if size > 1e-15 else None
+    # Exact sums: a BLAS product can differ in its last digit between two runs on the same data.
+    size = math.sqrt(math.fsum(a * a) * math.fsum(b * b))
+    return min(1.0, max(-1.0, math.fsum(a * b) / size)) if size > 1e-15 else None
 
 
 def references(positions, nominal):
@@ -44,9 +46,10 @@ def references(positions, nominal):
     return sorted(chosen | ({nominal} if nominal is not None else set()))
 
 
-def field_distribution(rows, frames, recipe, chart, frame_size):
+def field_distribution(rows, frames, recipe, chart, frame_size, *, steady_in=None):
     """`rows`: sfr_results, `frames`: chart_detection. Lists run over positions, then over regions;
-    `correlation` first over `references` (indices into the positions)."""
+    `correlation` first over `references` (indices into the positions). `steady_in`: {sweep index: regions that may
+    count as steady}, to compare with another analysis over the same regions."""
     positions = sorted({key(f["commanded_wd_mm"]) for f in frames})
     index = {p: i for i, p in enumerate(positions)}
     regions = [f"r{s['row']}_c{s['col']}" for s in chart["slanted_squares"]]
@@ -70,7 +73,7 @@ def field_distribution(rows, frames, recipe, chart, frame_size):
         grid, state, steady = [], [], []
         for region in regions:
             fixed = [[e for e in names if (region, e) in always] for names in (HORIZONTAL, VERTICAL)]
-            if all(fixed):
+            if all(fixed) and (steady_in is None or region in steady_in.get(s, ())):
                 steady.append(region)
         for i in range(len(positions)):
             line, states = [], []
