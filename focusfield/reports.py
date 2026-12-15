@@ -1,7 +1,6 @@
 """Offline reanalysis of preserved images; CSV, field plots and static HTML."""
 import csv
 import hashlib
-import html
 import json
 from pathlib import Path
 
@@ -11,13 +10,18 @@ from machine_settings import FocusFixture
 
 from . import __version__
 from .acquisition import Capture, FrameGuard, stream_epoch_change
+from .alignment import (COMPENSATED_FIELDS, FRAME_FIELDS, alignment, focal_tilt, frame_alignment,
+                        tilt_compensation)
 from .chart import edge_rois, load_chart, register_capture
 from .config import Recipe
 from .data import atomic_json
+from .field_maps import field_distribution
 from .focus_range import closest_visible_wd, propose_range
 from .focus_fit import MIN_PEAK_MTF, MIN_PEAK_SPAN, apparent_plane, fit_peak
+from .objectives import focus_objectives
 from .optical_distance import verify_working_distance
 from .sfr import edge_width, slanted_edge
+from .report_page import write_page
 from .quality import assess_field, required_regions, usable_edges
 
 
@@ -111,13 +115,15 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
     recipe = Recipe(**json.loads((path / "config.json").read_text(encoding="utf-8")))
     chart = load_chart(path / "chart_layout.json")
     validate_run(path, manifest, recipe, allow_partial=allow_partial, acquisition_complete=acquisition_complete)
-    results, detection, distances = [], [], []
+    results, detection, distances, poses = [], [], [], []
+    frame_size = (recipe.expected_width_px, recipe.expected_height_px)
     widths, nearest = {}, None      # for the proposed range: edge widths, (WD, markers) of the closest frame
     for index, frame in enumerate(manifest["frames"]):
         if should_abort():
             raise InterruptedError("Analysis stopped")
         pixels = tifffile.imread(path / frame["image"])
         capture = Capture(pixels, frame).validate()
+        frame_size = pixels.shape[1], pixels.shape[0]
         base = dict(image_id=frame["image_id"], repetition=frame["repetition"],
                     wd_mm=frame["nominal_working_distance_mm"],
                     commanded_wd_mm=(manifest['wd_calibration']['reference_wd_mm']
@@ -143,6 +149,8 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
             distances.append(dict(image_id=frame["image_id"], **verification,
                 camera_center_axial_distance_mm=pose.get("camera_center_axial_distance_mm"),
                 camera_center_perpendicular_distance_mm=pose.get("camera_center_perpendicular_distance_mm")))
+        poses.append(dict(base, **(frame_alignment(chart, registration, recipe) if registration is not None
+                                   else dict(valid=False, reason=failure))))
         if registration is None:
             continue
         if nearest is None or base["commanded_wd_mm"] < nearest[0]:
@@ -282,17 +290,48 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
         manifest["optical_distance_potentially_invalid"] = bool(warnings)
     if qa_reasons:
         summary["focus_range"] = _focus_range(chart, recipe, manifest["wd_calibration"], widths, nearest)
+    summary["focus_objectives"] = focus_objectives(
+        results, detection, recipe, chart, manifest.get("settings"), frame_size=frame_size, context=_run_checks(summary))
+    summary["field_distribution"] = field_distribution(results, detection, recipe, chart, frame_size)
+    # Beside the raw results, never in their place; QA and validity above do not know about it.
+    objectives = summary["focus_objectives"]
+    summary["alignment"] = alignment(poses, chart, recipe, objectives["regions"])
+    summary["tilt_compensation"], compensated = tilt_compensation(
+        results, detection, recipe, chart, summary["alignment"], objectives, manifest.get("settings"), frame_size=frame_size,
+        raw_field=summary["field_distribution"], context=_run_checks(summary))
+    summary["focal_tilt"] = focal_tilt(fits, chart, recipe, summary["alignment"])
+    _csv(path / "alignment.csv", poses, FRAME_FIELDS)
+    if compensated:
+        _csv(path / "compensated_results.csv", compensated, COMPENSATED_FIELDS)
+    else:
+        (path / "compensated_results.csv").unlink(missing_ok=True)      # of an earlier analysis
     if should_abort():
         raise InterruptedError("Analysis stopped")
     _plots(path, fits, results, recipe.nominal_wd_mm)
     atomic_json(path / "analysis.json", summary)
-    _html(path, summary, recipe, fits)
+    write_page(path, summary, recipe, chart, results, fits, detection,
+               manifest["wd_calibration"]["wd_uncertainty_mm"], compensated)
     # Keep online and offline status consistent without touching acquired originals.
     manifest.update({k: summary[k] for k in ("acquisition_complete", "analysis_complete", "qa_passed", "qa_rejection_reasons", "measurement_valid", "measurement_validated",
                                            "requested_nominal_wd_mm", "nominal_plane_measured", "nominal_plane_qa_passed", "separate_nominal_plane_required",
                                            "measurement_rejection_reasons")})
     atomic_json(path / "manifest.json", manifest)
     return summary
+
+
+def _run_checks(summary):
+    """The run's own checks, shown beside the objectives' evidence; they are not influenced by it."""
+    return [
+        ("acquisition", "The run is complete", not summary["partial"], "Every planned frame was taken."
+         if not summary["partial"] else "The run stopped early."),
+        ("real_data", "Real photos", not summary["simulated"], "Photos of the real chart." if not summary["simulated"]
+         else "Simulated data say nothing about the real camera."),
+        ("nominal", "Nominal-plane QA passed", summary["nominal_plane_qa_passed"],
+         f"The requested {summary['requested_nominal_wd_mm']:g} mm plane."),
+        ("field_qa", "Full-field QA passed", summary["qa_passed"], "Center and corner peaks in every sweep."),
+        ("physical", "Physical validation passed", summary["measurement_valid"],
+         "Fixture, camera, timing and independent reference checks, together with the QA."),
+    ]
 
 
 def _focus_range(chart, recipe, calibration, widths, nearest):
@@ -346,49 +385,3 @@ def _plots(path, fits, rows, nominal):
     ax.set(xlabel="Nominal working distance (mm)", ylabel="Fixed-frequency MTF", title="Regional through-focus curves")
     ax.legend()
     fig.savefig(path / "through_focus_curves.png", dpi=140)
-
-
-def _html(path, summary, recipe, fits):
-    status = "SIMULATED" if summary["simulated"] else "PROVISIONAL — hardware/processing validation required"
-    rows = "".join("<tr>" + "".join(f"<td>{html.escape(str(f.get(k, '')))}</td>" for k in
-                   ("region", "edge", "repetition", "valid", "best_wd_mm", "fit_uncertainty_mm", "reason")) + "</tr>" for f in fits)
-    plots = "".join(f'<figure><img width="950" src="{f}"><figcaption>{label}</figcaption></figure>' for f, label in
-                    (("focus_distance_map.png", "Apparent best focus distance; not intrinsic Petzval curvature"),
-                     ("mtf_20mm_map.png", f"Fixed nominal {recipe.nominal_wd_mm:g} mm plane"),
-                     ("best_mtf_map.png", "Best attainable fitted regional metric"),
-                     ("apparent_tilt_residual_map.png", "Residual after separately fitted apparent plane"),
-                     ("through_focus_curves.png", "Through-focus curves; orientations and repeats preserved in CSV")))
-    distance_summary = ""
-    if verification := summary.get("working_distance_verification"):
-        distance_summary = (
-            "<h2>Working-distance verification</h2>"
-            f"<p>{verification['validated_frames']} / {verification['total_frames']} frames have validated optical WD. "
-            f"{verification['compared_frames']} frames have a comparable printer WD; "
-            f"{verification['warning_frames']} exceed the discrepancy threshold.</p>"
-            '<p>Focus curves use printer-derived WD. See <a href="working_distance.csv">per-frame printer WD, '
-            'optical WD, difference and pose quality</a>.</p>')
-    report = f'''<!doctype html><html lang="en"><meta charset="utf-8"><title>Focus-Field results</title>
-<style>body{{font:16px system-ui;max-width:1100px;margin:40px auto}}td,th{{padding:6px;border:1px solid #ccc}}
-table{{border-collapse:collapse}}img{{max-width:100%}}.notice{{background:#fff1c2;padding:16px}}</style>
-<h1>Focus-Field / MTF</h1><p class="notice">{status}. Partial analysis: {summary['partial']}.</p>
-<p>Acquisition complete: {summary['acquisition_complete']}. Analysis complete: {summary['analysis_complete']}.
-Data QA passed: {summary['qa_passed']}. Measurement valid: {summary['measurement_valid']}.</p>
-<p>Requested nominal WD: {recipe.nominal_wd_mm:g} mm. Nominal-plane command acquired: {summary['nominal_plane_measured']}.
-Separate nominal-plane measurement required: {summary['separate_nominal_plane_required']}.
-Absolute physical WD retains the fixture calibration uncertainty.</p>
-<ul>{''.join('<li>' + html.escape(r) + '</li>' for r in summary['measurement_rejection_reasons'])}</ul>
-<p>{html.escape(summary.get('focus_range', {}).get('message', ''))}</p>
-<p>Valid focus fits: {summary['valid_focus_fits']} / {summary['total_focus_fits']}.
-Valid chart frames: {summary['valid_frames']} / {summary['total_frames']}.</p>
-<p>Frequency: {recipe.fixed_frequency_cpp:g} cycles per original sensor pixel. RGB8 uses the green channel;
-BayerRG uses one green sublattice with pitch 2 sensor pixels (Nyquist 0.25 cycles/sensor pixel).
-No demosaicing or geometric resampling in SFR. Gaussian-reference tested algorithm; ISO conformance is not established.</p>
-<p>Best-focus variation includes chart/bed tilt, target flatness, alignment, lens and sensor effects.
-Fit uncertainty is statistical only; WD calibration uncertainty and repeatability are separate CSV columns.
-Command precision and reported position do not establish physical stage accuracy.</p>
-<p><a href="frames.csv">Frames</a> · <a href="chart_detection.csv">Chart detections</a> ·
-<a href="sfr_results.csv">Per-edge SFR</a> · <a href="focus_results.csv">Focus fits</a> ·
-<a href="manifest.json">Manifest</a></p>{distance_summary}{plots}<table><tr>
-<th>Region</th><th>Edge</th><th>Repeat</th><th>Valid</th><th>Best WD (mm)</th><th>Fit uncertainty (mm)</th><th>Reason</th>
-</tr>{rows}</table></html>'''
-    (path / "report.html").write_text(report, encoding="utf-8")
