@@ -108,6 +108,15 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         self.clearance_check.toggled.connect(self.update_controls)
         self.after_run_btn = QPushButton("Review another scan")
         self.after_run_btn.clicked.connect(self.review_another)
+        self.proposal = None        # sweep proposed by the last scan
+        self.proposal_btn = QPushButton()
+        self.proposal_btn.clicked.connect(lambda: self.use_range(self.proposal))
+        self.change_sweep_btns = []
+        for _ in (Step.MOTION, Step.REVIEW, Step.RESULTS):
+            button = QPushButton("Change sweep…")
+            button.setToolTip("Go to the working distance, range and step.")
+            button.clicked.connect(lambda: self.change_sweep())
+            self.change_sweep_btns.append(button)
         self.placement_btn = QPushButton("Target moved")
         self.placement_btn.clicked.connect(lambda: self.reset_target_setup())
         self.focus_changed_btn = QPushButton("Lens focus changed")
@@ -120,13 +129,14 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         self._page(Step.REFERENCE, self.reference_note, self.reference_ok, self.serial_btn, self.wd_btn)
         self._page(Step.SWEEP, self.plan_group)
         self._page(Step.TARGET, self.chart_group, self.target_preview_btn, self.target_ok)
-        self._page(Step.MOTION, self.check_group, self.motion_note, self.dry_run_btn, self.motion_ok)
+        self._page(Step.MOTION, self.check_group, self.motion_note, self.dry_run_btn, self.motion_ok,
+                   self.change_sweep_btns[0])
         self._page(Step.LENS, self.lens_controls, self.calibration_path, self.checkerboard_btn,
                    self.clearance_check, self.xy_controls, self.flat_controls)
         self._page(Step.CHART, self.chart_check_group, self.placement_btn,
                    self.focus_changed_btn, self.alignment_box)
-        self._page(Step.REVIEW, self.review_group)
-        self._page(Step.RESULTS, self.results, self.after_run_btn)
+        self._page(Step.REVIEW, self.review_group, self.change_sweep_btns[1])
+        self._page(Step.RESULTS, self.proposal_btn, self.change_sweep_btns[2], self.after_run_btn, self.results)
         legacy_layout.hide()
         legacy_layout.deleteLater()
         self._guided_ready = True
@@ -343,6 +353,10 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         self.placement_btn.setVisible(not self.simulate.isChecked())
         self.focus_changed_btn.setVisible(not self.simulate.isChecked())
         self.start_btn.setEnabled(not busy and not reason and self.step is Step.REVIEW)
+        self.proposal_btn.setVisible(self.proposal is not None)
+        if self.proposal:
+            self.proposal_btn.setText(f"Use proposed sweep: {self.proposal['wd_start_mm']:g}–"
+                                      f"{self.proposal['wd_end_mm']:g} mm")
 
     def _motion_summary(self):
         try:
@@ -622,8 +636,31 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
                 return
             super().start_scan(use_scout=bool(selected))
             if self.thread is not None:
+                self.proposal = None
                 self.report_path = None
                 self.report_btn.setEnabled(False)
+
+    def change_sweep(self):
+        if not self.thread:
+            self._show_step(Step.SWEEP)
+
+    def offer_range(self, advice):
+        self.proposal = advice["suggested_recipe"]
+        self.update_controls()
+        super().offer_range(advice)
+
+    def use_range(self, values):
+        """Fill in the sweep and go straight to what it needs next: the motion check, or the chart
+        check when the completed motion check already covers it."""
+        if self.thread or not values:
+            return
+        super().use_range(values)
+        self._scout_selected = None
+        covered = self._motion_check_covers() and self.motion_ok.isChecked()
+        sweep = f"{values['wd_start_mm']:g}–{values['wd_end_mm']:g} mm, step {values['step_mm']:g} mm"
+        self._setup_note = (f"Sweep set to {sweep}. Check the chart again before scanning." if covered else
+                            f"Sweep set to {sweep}. Run the motion-only check for this range.")
+        self._show_step(Step.CHART if covered or self.simulate.isChecked() else Step.MOTION)
 
     def review_another(self):
         if not self.thread:

@@ -901,8 +901,16 @@ default), **Check chart**, **Check checkerboard** and every scan first set the e
 bright but not clipped. The LED ring changes only when the exposure is not enough; click **Apply** on
 it once in Photo control so the app knows its setting. When a scan did not reach best focus and the
 edges get sharper towards one end, the app proposes a sweep that way, inside the measured safe range.
-Accepting only fills in the sweep: do a motion-only dry run for the new range first. A failed
+Accepting fills in the sweep and goes to the motion-only check for the new range; **Use proposed sweep**
+stays on the Results page, and **Change sweep…** there, on the motion check and on the review page goes
+to the sweep settings. A failed
 **Check chart** keeps its photo in `runs/focusfield/check-<time>/`.
+
+**Storage**: the scan summary shows how much space a scan needs and how much is free. **Free up
+space…** deletes, after asking, the photos of failed chart checks, XY mappings, lens calibrations, centering and
+scouting, and simulated runs. Their results stay, and the newest XY mapping and lens calibration keep
+their photos. Scans are measurements and are never removed, whatever their result. Photos are saved with lossless
+compression.
 
 **Sensor profiles** (both Focus-Field tabs, real mode): once the WD reference (both measured Z/WD
 pairs), the fixture settings and the sweep distances are entered for a sensor/camera setup,

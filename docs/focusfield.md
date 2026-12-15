@@ -497,7 +497,8 @@ When a scan fails its quality checks and most edges with a clear trend get sharp
 the app proposes a coarse sweep of at most 6 mm that way. It stays inside the measured safe Z and
 minimum working distance, and keeps every square in view when a lens profile is loaded. The trend
 uses the 20–80% edge width (`edge_width_px` in `sfr_results.csv`). Accepting fills in the sweep only:
-do a motion-only dry run for the new range, then check the chart and review the scan.
+do a motion-only dry run for the new range, then check the chart and review the scan. The guided tab
+goes to that motion check by itself.
 
 An optical XY profile is a separate JSON measurement, loaded with **Load measured optical
 XY mapping…**. It must map small **printer XY changes to image-center changes**, including

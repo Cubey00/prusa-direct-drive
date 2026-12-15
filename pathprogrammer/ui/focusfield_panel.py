@@ -22,6 +22,7 @@ from focusfield.chart import load_chart
 from focusfield.config import (DEFAULT_RECIPE, centered_scan_bounds, load_recipe, nominal_on_grid,
                                simulation_fixture)
 from focusfield.data import storage_required
+from focusfield import storage
 from focusfield.exposure import LightTarget, adjust, describe
 from focusfield.calibration import XYCalibration, reference_settings, save_reference, validate_reference
 from focusfield.lens import LensCalibration, nominal_field_of_view_mm
@@ -64,13 +65,11 @@ def _preview_printer_wd(fixture, camera_serial, cancel):
 
 def _save_failed_check(root, capture, chart, recipe, reason):
     """Keep the photo of a failed chart check; returns the text that names its folder."""
-    import tifffile
-    from focusfield.data import atomic_json
+    from focusfield.data import atomic_json, write_photo
     try:
         folder = root / f"check-{datetime.now():%Y%m%dT%H%M%S_%f}"
         folder.mkdir(parents=True)
-        tifffile.imwrite(folder / "chart.tiff", capture.pixels,
-                         photometric="rgb" if capture.pixels.ndim == 3 else "minisblack")
+        write_photo(folder / "chart.tiff", capture.pixels)
         atomic_json(folder / "check.json", dict(reason=reason, metadata=capture.metadata, chart=chart,
                                                 lens_calibration=asdict(recipe.lens_calibration)
                                                 if recipe.lens_calibration else None))
@@ -467,6 +466,11 @@ class FocusFieldPanel(QWidget):
         self.plan_note = QLabel()
         self.plan_note.setWordWrap(True)
         review_layout.addWidget(self.plan_note)
+        self.space_btn = QPushButton("Free up space…")
+        self.space_btn.setToolTip("Removes photos of chart checks, XY mappings, lens calibrations and simulated runs. "
+                                  "Their results stay. Scans are measurements and are never removed.")
+        self.space_btn.clicked.connect(lambda: self.free_up_space())
+        review_layout.addWidget(self.space_btn)
         self.start_btn = QPushButton("Review scan…")
         action_button(self.start_btn, ACCENT, ACCENT_DARK)
         self.stop_btn = QPushButton("STOP")
@@ -751,8 +755,47 @@ class FocusFieldPanel(QWidget):
         count = f"{positions} positions"
         if recipe.repetitions > 1:
             count += f" ({per_sweep} per sweep)"
-        return (f"{recipe.wd_start_mm:g}–{recipe.wd_end_mm:g} mm · {count} · "
+        text = (f"{recipe.wd_start_mm:g}–{recipe.wd_end_mm:g} mm · {count} · "
                 f"{frames} frames · about {space:.2f} GB free disk required")
+        if frames and self.main is not None:
+            free = storage.free_bytes(self._runs_root()) / 1e9
+            text += f", {free:.2f} GB free"
+            if free < space:
+                text += f". NOT ENOUGH SPACE: {space - free:.2f} GB short, see Free up space"
+        return text
+
+    def _runs_root(self):
+        return Path(self.main.runs_folder()) / "focusfield"
+
+    def free_up_space(self):
+        """Offer to delete setup and test photos. Measurements are never offered."""
+        if self.thread is not None or self.main is None:
+            return
+        items = storage.removable(self._runs_root())
+        free = storage.free_bytes(self._runs_root()) / 1e9
+        if not items:
+            QMessageBox.information(self, "Free up space", f"No setup or test photos to remove. {free:.2f} GB is free.\n\n"
+                                    "Scans are measurements and are never removed here. To make room, move scans to another "
+                                    "disk, or choose a runs folder on another disk.")
+            return
+        lines = []
+        for kind, label in storage.KINDS.items():
+            group = [item for item in items if item.kind == kind]
+            if group:
+                lines.append(f"{label}: {len(group)} × photos, {sum(i.size for i in group) / 1e9:.2f} GB")
+        total = sum(item.size for item in items) / 1e9
+        if QMessageBox.question(self, "Free up space",
+                                f"Permanently delete these setup and test photos ({total:.2f} GB)?\n\n" + "\n".join(lines)
+                                + "\n\nTheir results (JSON) stay, and the newest XY mapping and lens calibration keep their "
+                                "photos. Scans are measurements and are not touched.",
+                                QMessageBox.Yes | QMessageBox.No, QMessageBox.No) != QMessageBox.Yes:
+            return
+        try:
+            freed = storage.remove(items)
+            self.status.append(f"Freed {freed / 1e9:.2f} GB of setup and test photos. No scan was touched.")
+        except OSError as exc:
+            QMessageBox.warning(self, "Free up space", f"Not everything could be removed: {exc}")
+        self.update_controls()
 
     def _number_sections(self, mode):
         """Number the steps in the order they are done, skipping the hidden ones
@@ -811,6 +854,7 @@ class FocusFieldPanel(QWidget):
         self.xy_controls.setVisible(not simulated)
         self.update_visible_field()
         self.alignment_box.setVisible(not dry_run or self.scout_proposal is not None)
+        self.space_btn.setEnabled(idle)
         self.start_btn.setText("Run dry run…" if dry_run else "Run scan" if simulated else "Review scan…")
         self.preview_btn.setEnabled(idle and not dry_run)
         self.check_group.setVisible(not simulated)

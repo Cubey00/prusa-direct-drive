@@ -10,7 +10,7 @@ import numpy as np
 from .calibration import XYCalibration
 from .chart import load_chart
 from .controller import RunResult
-from .data import atomic_json
+from .data import atomic_json, write_photo
 from .flat_calibration import StationaryCalibrationController, checkerboard_center, checkerboard_corners
 
 
@@ -108,9 +108,7 @@ class XYMappingController(StationaryCalibrationController):
                      host_monotonic_ns=frame.metadata.get("host_monotonic_ns"))
         self._samples.append(entry)
         try:
-            import tifffile
-            tifffile.imwrite(self.attempt_dir / image, frame.pixels,
-                             photometric="rgb" if frame.pixels.ndim == 3 else "minisblack")
+            write_photo(self.attempt_dir / image, frame.pixels)
         except Exception as exc:      # noqa: BLE001 - a diagnostics photo never stops the mapping
             entry["image"], entry["image_error"] = None, f"{type(exc).__name__}: {exc}"
         self._write_samples()
