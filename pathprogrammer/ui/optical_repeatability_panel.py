@@ -7,20 +7,24 @@ from queue import Queue
 from threading import Event
 
 from PySide6.QtCore import QThread, Qt, QUrl, Signal
-from PySide6.QtGui import QDesktopServices
+from PySide6.QtGui import QDesktopServices, QImage, QPixmap
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QDoubleSpinBox, QFileDialog, QFormLayout,
                                QGroupBox, QHBoxLayout, QLabel, QLineEdit, QMessageBox, QPushButton,
                                QPlainTextEdit, QScrollArea, QSpinBox, QVBoxLayout, QWidget)
 
+import dock
 import machine_settings
-from ..optical_repeatability import Mount, OpticalPlan, OpticalRun, save_paper_targets
+from ..optical_repeatability import (Mount, OpticalPlan, OpticalRun, PrintUnconfirmed,
+                                     quality_text, save_paper_targets)
 from ..repeatability import dial_value
+from .dock_question import save_place
 from .style import ACCENT, ACCENT_DARK, STOP, STOP_DARK, action_button
 
 
 class OpticalWorker(QThread):
     progress = Signal(str)
     waiting = Signal(str, bool)
+    preview = Signal(object)
 
     def __init__(self, plan, settings, folder, link, parent=None):
         super().__init__(parent)
@@ -30,6 +34,8 @@ class OpticalWorker(QThread):
         self.session = None
         self.path = None
         self.result = ""
+        self.complete_data = True
+        self.print_unconfirmed = False
 
     def checkpoint(self, text, *, request_pitch=False):
         if self.plan.simulate:
@@ -52,11 +58,18 @@ class OpticalWorker(QThread):
     def run(self):
         try:
             self.session = OpticalRun(self.plan, self.settings, self.folder, self.cancel,
-                                      self.progress.emit, self.checkpoint, link=self.link)
+                                      self.progress.emit, self.checkpoint, link=self.link,
+                                      preview=self.preview.emit)
             self.path = self.session.files.path
             self.session.run()
-            self.result = "Camera XY finished."
+            quality = self.session.files.manifest["measurement_quality"]
+            self.complete_data = quality["status"] == "complete"
+            self.result = f"Camera XY sequence finished. {quality_text(quality)}."
+            if self.session.mounted and not self.plan.simulate:
+                self.result += " The sensor assembly is still on the head."
         except Exception as exc:
+            self.complete_data = False
+            self.print_unconfirmed = isinstance(exc, PrintUnconfirmed)
             self.result = f"{'Stopped' if self.cancel.is_set() else 'Camera XY failed'}: {exc}"
 
 
@@ -68,7 +81,8 @@ class OpticalRepeatabilityPanel(QWidget):
         self.prepare_run, self.printer_link = prepare_run, printer_link
         self.worker = None
         self.run_path = None
-        self.session_folder = Path(runs_folder) / "repeatability" / "camera_xy"
+        self.runs_folder = runs_folder if callable(runs_folder) else lambda: runs_folder
+        self.print_unconfirmed = False      # the last run was stopped, its print maybe not
         self.settings_widget = QWidget()
         fields = QVBoxLayout(self.settings_widget)
 
@@ -152,6 +166,9 @@ class OpticalRepeatabilityPanel(QWidget):
         self.status = QLabel()
         self.status.setTextFormat(Qt.PlainText)
         self.status.setWordWrap(True)
+        self.preview = QLabel()
+        self.preview.setAlignment(Qt.AlignCenter)
+        self.preview.hide()
         self.summary = QPlainTextEdit()
         self.summary.setReadOnly(True)
         self.summary.setMaximumHeight(140)
@@ -179,6 +196,7 @@ class OpticalRepeatabilityPanel(QWidget):
         buttons.addStretch()
         layout = QVBoxLayout(self)
         layout.addWidget(scroll, 1)
+        layout.addWidget(self.preview)
         layout.addWidget(self.status)
         layout.addWidget(self.measured_pitch)
         layout.addWidget(self.summary)
@@ -238,15 +256,17 @@ class OpticalRepeatabilityPanel(QWidget):
         self.filament.setEnabled(not paper)
         self.approach.setEnabled(mode == "backlash")
         self.trial_speeds.setEnabled(mode == "baseline")
-        self.assembled_offset.setEnabled(mode != "backlash")
-        self.assembled_z.setEnabled(mode != "backlash")
+        self.assembled_offset.setEnabled(mode == "protocol")
+        self.assembled_z.setEnabled(mode == "protocol")
         self.remounts.setEnabled(mode == "protocol")
         self.remount_cycles.setEnabled(mode == "protocol")
         target_hint = ("Save the paper targets, print the A4 PDF at Actual Size (100%), and trim it to the marked size. "
                        "Reuse the layout JSON that was saved with your PDF. " if paper else
                        "Leave the layout field empty to generate a 3D-printed plate. ")
         mode_hint = {"backlash": "Backlash compares opposite approaches to M along each axis.",
-                     "baseline": "Speed trials share a reference and keep the same XY home."}.get(mode, "")
+                     "baseline": "Speed trials share a reference and keep the same XY home.",
+                     "protocol": ("C and D home X/Y with the sensor assembly on the head. For the first run on the "
+                                  "printer use 2 cycles, 1 remount and 2 cycles per remount, and stay at STOP.")}.get(mode, "")
         self.hint.setText(target_hint + "Measure the pitch between the four squares at M before a real run. "
                           "A larger Z lowers the bed. " + mode_hint)
 
@@ -258,7 +278,7 @@ class OpticalRepeatabilityPanel(QWidget):
         try:
             first = self._pair(self.first_offset, "the first mount offset", (0, 0))
             offsets = (first,)
-            if self.mode.currentData() != "backlash":
+            if self.mode.currentData() == "protocol":
                 offsets += (self._pair(self.assembled_offset, "the C/D offset", (0, 0)),)
             manifest = save_paper_targets(output, machine_settings.load(), offsets)
         except (OSError, ValueError, RuntimeError) as error:
@@ -281,7 +301,7 @@ class OpticalRepeatabilityPanel(QWidget):
 
         first = Mount(self._pair(self.first_offset, "the first mount offset", (0, 0) if simulate else None),
                       z(self.first_z, "first mount measurement Z", 60))
-        assembled = first if mode == "backlash" else Mount(
+        assembled = first if mode != "protocol" else Mount(
             self._pair(self.assembled_offset, "the C/D offset", (0, 0) if simulate else None),
             z(self.assembled_z, "C/D measurement Z", 60))
         # When generating the plate its geometry is measured at the post-print checkpoint.
@@ -306,6 +326,8 @@ class OpticalRepeatabilityPanel(QWidget):
             plan = self._plan()
             settings = machine_settings.load()
             points = plan.validate(settings)["targets"]
+            folder = Path(self.runs_folder()) / "repeatability" / "camera_xy"
+            storage = plan.check_storage(folder)
             link = None if plan.simulate else self.printer_link()
             if not plan.simulate and link is None:
                 raise ValueError("Configure PrusaLink in Printer settings before running Camera XY")
@@ -324,29 +346,53 @@ class OpticalRepeatabilityPanel(QWidget):
             route = (f"M {points['M']} · {plan.approach_mm:g} mm approach along each axis"
                      if plan.mode == "backlash" else
                      f"P {points['P']} · Q {points['Q']} · {dist(points['P'], points['Q']):.1f} mm diagonal")
-            message = (f"{print_note}\n\n{route}\n"
-                       f"XY {plan.speed_mm_s:g} mm/s · clearance Z {plan.clearance_z:g} mm")
+            place = dock.state()
+            doubt = {dock.ON_HEAD: " (the app thinks it is still on the head: hang it back by hand first)",
+                     dock.UNKNOWN: " (the app does not know where it is: look and make sure)"}.get(place, "")
+            message = (f"{print_note}\n\nConfirm before anything prints or moves:\n"
+                       f"- The tactile sensor hangs in its holder, NOT on the head{doubt}.\n"
+                       f"- The head is right of the holder (X > {settings.dock.keepout_x[1]:g}). Homing moves Y "
+                       "towards the door first, and in front of the holder the head would hit it.\n\n"
+                       f"{route}\nXY {plan.speed_mm_s:g} mm/s · clearance Z {plan.clearance_z:g} mm\n"
+                       f"{storage['frames']} photos · about {storage['required_bytes'] / 1e9:.2f} GB needed, "
+                       f"{storage['free_bytes'] / 1e9:.2f} GB free in {folder}")
+            if plan.mode == "protocol":
+                message += ("\n\nPhases C and D home X/Y with the sensor assembly on the head. Watch the first "
+                            "mounted homing and keep STOP within reach.")
             if plan.trial_speeds:
                 message += "\nConfirm the trial speeds are safe: " + ", ".join(
                     f"{speed:g}" for speed in plan.trial_speeds) + " mm/s."
             if QMessageBox.question(self, "Start Camera XY", message) != QMessageBox.Yes:
                 return
-        problem = self.prepare_run(plan.simulate)
+            if place != dock.IN_HOLDER and not save_place(self, dock.IN_HOLDER,
+                                                          "confirmed in the holder before Camera XY"):
+                return
+        problem = self.prepare_run(plan.simulate)       # after the question: other work may have started
         if problem:
             self.status.setText(problem)
             return
-        self.worker = OpticalWorker(plan, settings, self.session_folder, link, self)
+        self.worker = OpticalWorker(plan, settings, folder, link, self)
         self.worker.progress.connect(self.status.setText)
         self.worker.waiting.connect(self._waiting)
+        self.worker.preview.connect(self._show_preview)
         self.worker.finished.connect(self._finished)
         self.settings_widget.setEnabled(False)
         self.start.setEnabled(False)
         self.stop.setEnabled(True)
         self.open_results.setEnabled(False)
         self.summary.hide()
+        self.preview.hide()
+        self.print_unconfirmed = False
+        self.status.setStyleSheet("")
         self.status.setText("Starting Camera XY…")
         self.activeChanged.emit(True)
         self.worker.start()
+
+    def _show_preview(self, gray):
+        height, width = gray.shape
+        image = QImage(gray.tobytes(), width, height, width, QImage.Format_Grayscale8)
+        self.preview.setPixmap(QPixmap.fromImage(image))
+        self.preview.show()
 
     def _waiting(self, text, request_pitch):
         if self.worker is not None and not self.worker.cancel.is_set():
@@ -385,6 +431,8 @@ class OpticalRepeatabilityPanel(QWidget):
     def _finished(self):
         worker, self.worker = self.worker, None
         self.run_path = worker.path
+        self.print_unconfirmed = worker.print_unconfirmed
+        self.status.setStyleSheet("" if worker.complete_data else "color: #b45309;")
         self.status.setText(worker.result + (f"\n{worker.path}" if worker.path else ""))
         self.resume.hide()
         self.measured_pitch.hide()

@@ -139,11 +139,33 @@ class RunLog:
         self.stream.flush()
 
 
+def sensor_refusal(mounted):
+    """Why X/Y must not be homed now, or None: the record of where the sensor is has to match the
+    phase (mounted: on the head, otherwise in its holder). Unknown is always refused."""
+    import dock
+
+    state, reason = dock.read_state()
+    if not mounted:
+        return dock.homing_refusal()
+    if state == dock.ON_HEAD:
+        return None
+    if state == dock.UNKNOWN:
+        return dock.unknown_text(reason, "homing is refused")
+    return "The app has the sensor in its holder, but this phase needs the sensor assembly on the head."
+
+
 class PrinterMotion:
     """Use existing gantry commands with cancellation between every leg of a move."""
 
-    def __init__(self, cancel, *, xy_speed_mm_s=None):
+    def __init__(self, cancel, *, xy_speed_mm_s=None, dock=None, mounted=False, hold=False):
+        """dock ([dock] settings): from the second homing on, drive right of the sensor holder first.
+        mounted: the sensor assembly is on the head, so homing follows dock.rehome_plan (bed down to
+        at least the pickup height, head right of the holder). hold: the motors stay on after
+        close(), so the head keeps its place while someone works on it."""
+        self.mounted, self.hold = mounted, hold
         self.cancel = cancel
+        self.dock = dock
+        self.homed = False              # X/Y homed on this connection: the reported position is real
         self.xy_speed_mm_s = xy_speed_mm_s
         self.opened = False
         self.xy = None
@@ -161,9 +183,25 @@ class PrinterMotion:
         import gantry_controls as gc
 
         if step.action == HOME:
+            refusal = sensor_refusal(self.mounted)  # before the bed moves, not after it
+            if refusal:
+                raise gc.PrinterError(refusal)
+            if self.mounted:
+                clearance_z = max(clearance_z, self.dock.pickup[2])
             gc.move_absolute(z=clearance_z, cancel=self.cancel)
-            gc.home_xy(cancel=self.cancel)
+            if self.homed:
+                self.park()
+            elif self.mounted and self.position()[0] <= self.dock.keepout_x[1]:
+                raise gc.PrinterError("The head is not right of the sensor holder: homing with the sensor "
+                                      "assembly on it is refused.")
+            if self.mounted:
+                gc.home_xy(cancel=self.cancel, sensor_ok=True)
+            else:
+                gc.home_xy(cancel=self.cancel)
+            self.homed = True
             self.xy = None
+            if self.dock is not None:               # away from the door before any move along it
+                gc.move_absolute(y=self.dock.lineup_y, cancel=self.cancel)
             return
         x, y, z = target
         if self.xy == (x, y):
@@ -176,6 +214,23 @@ class PrinterMotion:
         if z != clearance_z:
             gc.move_absolute(z=z, Zfeed=config.APPROACH_SPEED * 60, cancel=self.cancel)
         self.xy = x, y
+
+    def position(self):
+        import gantry_controls as gc
+
+        return gc.read_position(cancel=self.cancel)
+
+    def park(self):
+        """Along the door to the right of the sensor holder, at the current Z. The firmware homes Y
+        towards the door first at whatever X the head is, and in front of the holder it would hit it."""
+        import gantry_controls as gc
+
+        if self.dock is None:
+            return
+        if self.position()[1] < self.dock.lineup_y:
+            gc.move_absolute(y=self.dock.lineup_y, cancel=self.cancel)
+        gc.move_absolute(x=self.dock.park[0], cancel=self.cancel)
+        self.xy = None
 
     def interrupt(self):
         import gantry_controls as gc
@@ -194,6 +249,6 @@ class PrinterMotion:
         try:
             if abort:
                 gc.motionstop()
-            gc.send_gcode("M84 S120", timeout=2)
+            gc.send_gcode(f"M84 S{gc.XY_HOLD_S if self.hold else 120}", timeout=2)
         finally:
             gc.disconnect()

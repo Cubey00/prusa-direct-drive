@@ -951,11 +951,30 @@ sheet is 200 × 153 mm. Tape it flat and square to the bed axes at the coordinat
 sheet. Measure the working distance to the paper surface. At the setup prompt for either target
 type, enter the measured centre-to-centre pitch of the squares around the centre cross.
 
+Before a real run the app asks you to confirm that the tactile sensor hangs in its holder and that
+the head is right of the holder, and shows how many photos the run takes and the space they need in
+the current runs folder. It does not start without enough space, while Print and measure, Home and
+measure or a calibration is under way, or when the sensor is not in its holder. During the run the
+tab shows the latest view of each target and counts readings without a usable detection.
+
 Run the **Pilot** first to verify clearance, contrast, image detection and settling. **Complete
-A–D protocol** compares XY homing and camera remounts at one XY speed. In **Speed trial (A only)**,
+A–D protocol** compares XY homing and camera remounts at one XY speed. Only this mode uses the
+**C/D** offset and Z. Phases C and D home X/Y with the sensor assembly on the head: the bed goes down
+and the head moves right of the holder first, as after a sensor pickup. This has **not been tried on
+the printer with the camera assembly yet**, so do a first run with 2 cycles, 1 remount and 2 cycles
+per remount, and keep STOP within reach. The app pauses when you must mount the assembly or
+reinstall the camera. The motors then stay on for 30 minutes: do not move the head or bed, and do not
+home from the printer's screen. If you stop during such a pause the app no longer knows where the
+sensor is and asks before the next homing. After the run the assembly is still on the head; hang it
+back by hand. In **Speed trial (A only)**,
 enter a comma-separated list of verified speeds. The run measures a common reference at **XY speed**,
 then repeats the same diagonal at each listed speed. It records the firmware travel acceleration
 when available. A run folder contains the target layout, captured images, CSV logs and comparisons.
+
+A finished sequence is not the same as a usable measurement: the status, `report.md` and
+`measurement_quality` in `session.json` give the valid and planned readings and name what is missing.
+A stopped run keeps the readings it has. After **STOP** during a target print the app waits up to 30 s
+for the printer to confirm. If it says the print may still be running, check the printer.
 
 **Backlash (X and Y)** uses the first camera mount. It homes XY before the run, then approaches the
 same centre cross from both sides along one machine axis at a time, with no homing between readings.
