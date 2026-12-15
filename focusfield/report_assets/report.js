@@ -9,7 +9,7 @@ const O = D.objectives;
 const COOL = ["#cce3fd","#9dc8f7","#6aabf1","#338ced","#1b64be","#0f4a96"], WARM = ["#fbd5d3","#f7b3b1","#f38f8e","#ec6b6b","#dc3c3d","#a82526"];
 const MARK = {pass: ["ok", "✓", "yes"], fail: ["no", "✗", "no"], not_calibrated: ["open", "?", "limit not calibrated"]};
 const state = {region: D.regions.find(r => r.role === "center").id, edge: "top", objective: O.default, position: D.start_index,
-  sweep: O.curves.length ? O.curves[0].sweep : 0, quantity: "selected", view: "sensor", band: false};
+  sweep: O.curves.length ? O.curves[0].sweep : 0, quantity: "selected", view: "sensor", band: false, mode: "mtf50", reference: D.field.default_reference};
 
 function add(parent, tag, attributes = {}, text) {
   const svg = parent.namespaceURI.endsWith("svg") || tag === "svg";
@@ -92,6 +92,11 @@ function curveChart(node, {curves, marks = [], band = null, label, recommended =
     add(svg, "path", {d: `M${x - 5} ${T - 10}h10l-5 7z`, fill: "#191919"});
     add(svg, "text", {x, y: T - 14, "text-anchor": "middle"}, "nominal");
   } else add(svg, "text", {x: W - R, y: 12, "text-anchor": "end"}, `Nominal ${D.nominal_wd_mm} mm lies outside this sweep`);
+  if (axis.reference !== undefined) {
+    const x = X(D.positions[axis.reference]);
+    add(svg, "line", {x1: x, x2: x, y1: T, y2: H - B, stroke: "#191919", "stroke-width": 1});
+    add(svg, "text", {x: x + 4, y: H - B - 6}, "reference");
+  }
   const chosen = add(svg, "g");
   const choose = () => {
     chosen.replaceChildren();
@@ -115,8 +120,8 @@ function curveChart(node, {curves, marks = [], band = null, label, recommended =
   for (const c of curves) {
     const wd = D.sweeps[c.sweep].wd_mm;
     for (const run of runs(c.y, wd)) add(svg, "path", {d: "M" + run.map(i => `${X(wd[i])} ${Y(c.y[i])}`).join("L"),
-      fill: "none", "stroke-width": 2, "stroke-linejoin": "round", ...sweepStyle(c.sweep)});
-    c.y.forEach((v, i) => { if (v !== null && wd[i] !== null) add(svg, "circle", {cx: X(wd[i]), cy: Y(v), r: 2.6, fill: sweepStyle(c.sweep).stroke}); });
+      fill: "none", "stroke-width": 2, "stroke-linejoin": "round", ...(c.style || sweepStyle(c.sweep))});
+    c.y.forEach((v, i) => { if (v !== null && wd[i] !== null) add(svg, "circle", {cx: X(wd[i]), cy: Y(v), r: 2.6, fill: (c.style || sweepStyle(c.sweep)).stroke}); });
   }
   for (const m of marks) {
     const x = X(m.wd), y = Y(m.y);
@@ -132,7 +137,7 @@ function curveChart(node, {curves, marks = [], band = null, label, recommended =
   area.addEventListener("pointermove", event => {
     const i = nearest(event), x = X(D.positions[i]);
     hair.setAttribute("x1", x); hair.setAttribute("x2", x); hair.setAttribute("visibility", "visible");
-    showTip(event, [`${D.positions[i].toFixed(3)} mm commanded`, ...curves.map(c => `${num(c.y[i], 4)}  ${sweepName(c.sweep)}`), ...(tip ? tip(i) : [])]);
+    showTip(event, [`${D.positions[i].toFixed(3)} mm commanded`, ...curves.map(c => `${num(c.y[i], axis.digits ?? 4)}  ${c.name || sweepName(c.sweep)}`), ...(tip ? tip(i) : [])]);
   });
   area.addEventListener("pointerleave", () => { hair.setAttribute("visibility", "hidden"); hideTip(); });
   area.style.cursor = "pointer";
@@ -179,7 +184,7 @@ function regionDetail() {
   box.replaceChildren();
   add(box, "p", {}, marks.length ? "Diamonds mark the fitted peak of each sweep." : "No accepted peak for this edge.");
   if (e.repeat_difference_mm !== null) add(box, "p", {}, `The sweeps' fitted peaks lie ${num(e.repeat_difference_mm)} mm apart.`);
-  const table = add(box, "table"), head = add(add(table, "thead"), "tr"), body = add(table, "tbody");
+  const table = add(add(box, "div", {class: "scroll"}), "table"), head = add(add(table, "thead"), "tr"), body = add(table, "tbody");
   for (const t of ["Sweep", "Peak (fitted)", "Best MTF (fitted)", "MTF at nominal (measured)", "MTF at chosen distance (measured)", "Result"]) add(head, "th", {scope: "col"}, t);
   e.fits.forEach((f, i) => {
     const row = add(body, "tr");
@@ -217,7 +222,7 @@ function hatch(svg) {
   return `url(#${id})`;
 }
 // One square per region, never interpolated. cell(region) -> {state, value, text, color, tip: [lines], mark}
-function fieldMap(node, {view, label, cell, title}) {
+function fieldMap(node, {view, label, cell}) {
   node.replaceChildren();
   const sensor = view === "sensor", f = D.chart.field, W = 560;
   const box = sensor ? {left: 0, top: 0, width: D.sensor.width, height: D.sensor.height}
@@ -234,35 +239,41 @@ function fieldMap(node, {view, label, cell, title}) {
     const at = sensor ? r.px[state.position] : [r.x_mm, r.y_mm];
     if (!at) continue;
     const x = (at[0] - box.left) * k, y = (at[1] - box.top) * k, c = cell(r), g = add(svg, "g", {class: "region"});
-    const scored = O.regions.includes(r.id);
+    const scored = c.steady ?? O.regions.includes(r.id);
     const look = c.state === "value" ? {fill: c.color} : c.state === "rejected" ? {fill: gap} : {fill: "#fff"};
     add(g, "rect", {x: x - size / 2, y: y - size / 2, width: size, height: size, rx: 3, ...look,
       stroke: r.id === state.region ? "#191919" : c.state === "value" && scored ? "none" : "#777",
       "stroke-width": r.id === state.region ? 3 : 1, "stroke-dasharray": scored || r.id === state.region ? "" : "4 3"});
     if (c.state === "value") add(g, "text", {x, y: y + 4, "text-anchor": "middle", style: `font-size:${Math.min(12, size / 3.6)}px;fill:${dark(c.color) ? "#fff" : "#191919"}`}, c.text);
     else if (c.state === "missing") add(g, "text", {x, y: y + 4, "text-anchor": "middle"}, "none");
+    else if (c.state === "other") add(g, "text", {x, y: y + 4, "text-anchor": "middle"}, "n/a");
     if (c.mark) add(g, "circle", {cx: x, cy: y, r: size * .62, fill: "none", stroke: "#191919", "stroke-width": 2.5});
     g.addEventListener("click", () => { state.region = r.id; render(); });
     g.addEventListener("pointermove", e => showTip(e, c.tip));
     g.addEventListener("pointerleave", hideTip);
   }
   if (sensor && O.roi) add(svg, "circle", {cx: O.roi.centre_px[0] * k, cy: O.roi.centre_px[1] * k, r: O.roi.radius_px * k, fill: "none",
-    stroke: "#191919", "stroke-width": 2, "stroke-dasharray": "8 4", "pointer-events": "none"});
+    stroke: "#191919", "stroke-width": 1.5, opacity: .6, "stroke-dasharray": "8 4", "pointer-events": "none"});
   const lost = D.regions.filter(r => sensor && !r.px[state.position]).map(r => r.id);
   if (lost.length) add(node, "p", {class: "note"}, `Never found in a photo, so not on this map: ${lost.join(", ")}.`);
 }
 // One color scale with its ends named, and what the other marks mean.
-function scaleLegend(node, {colors, low, high, middle = "", view}) {
+function scaleLegend(node, {colors, low, high, middle = "", view, field = false}) {
   node.replaceChildren();
   const row = add(node, "div", {class: "scale"});
   add(row, "span", {}, low);
   const ramp = add(row, "span", {class: "ramp", "aria-hidden": "true"});
   for (const c of colors) add(ramp, "i", {style: `background:${c}`});
   add(row, "span", {}, high + (middle ? ` (${middle})` : ""));
-  const key = (draw, text) => { const s = add(row, "svg", {viewBox: "0 0 22 22", "aria-hidden": "true"}); draw(s); add(row, "span", {}, text); };
+  const key = (draw, text) => {
+    const item = add(row, "span", {class: "key"}), s = add(item, "svg", {viewBox: "0 0 22 22", "aria-hidden": "true"});
+    draw(s);
+    add(item, "span", {}, text);
+  };
   key(s => add(s, "rect", {x: 2, y: 2, width: 18, height: 18, fill: hatch(s), stroke: "#777"}), "measured but rejected");
   key(s => add(s, "rect", {x: 2, y: 2, width: 18, height: 18, fill: "#fff", stroke: "#777"}), "no measurement");
-  key(s => add(s, "rect", {x: 2, y: 2, width: 18, height: 18, fill: "#fff", stroke: "#777", "stroke-dasharray": "4 3"}), "dashed edge: not in the ROI score");
+  key(s => add(s, "rect", {x: 2, y: 2, width: 18, height: 18, fill: "#fff", stroke: "#777", "stroke-dasharray": "4 3"}), field ? "dashed edge: not measured at every distance" : "dashed edge: not in the ROI score");
+  if (field) key(s => { add(s, "rect", {x: 7, y: 7, width: 8, height: 8, fill: RAMP[6]}); add(s, "circle", {cx: 11, cy: 11, r: 9, fill: "none", stroke: "#191919", "stroke-width": 2}); }, "sharpest region");
   if (view === "sensor") key(s => add(s, "circle", {cx: 11, cy: 11, r: 8, fill: "none", stroke: "#191919", "stroke-width": 2, "stroke-dasharray": "5 3"}),
     O.roi ? "sensor circle" : "sensor circle not saved with this run");
 }
@@ -334,15 +345,104 @@ function maps() {
   scaleLegend($("map-legend"), {view: state.view, colors: q.signed ? SIGNED : RAMP, low: q.signed ? `−${num(reach, 0)}${unit}` : "0",
     high: q.signed ? `+${num(reach, 0)}${unit}` : num(reach, digits), middle: q.signed ? "grey = 0" : "same scale for both edge directions"});
 }
+// --- How sharpness moves over the photo -------------------------------------------------------
+const F = D.field;
+const MODES = {
+  mtf50: {text: v => v.toFixed(4), unit: " cycles/px", color: v => sequential(v, ...F.scales.mtf50)},
+  relative: {text: v => `×${v.toFixed(2)}`, unit: " the field average", color: v => diverging(Math.log2(v), F.scales.relative)},
+  difference: {text: v => `${v > 0 ? "+" : ""}${v.toFixed(4)}`, unit: " cycles/px", color: v => diverging(v, F.scales.difference)},
+};
+function fieldValues() {
+  const s = F.sweeps[state.sweep], i = state.position;
+  return state.mode === "difference" ? s.difference[F.references.indexOf(state.reference)][i] : s[state.mode][i];
+}
+function fieldView() {
+  const s = F.sweeps[state.sweep], i = state.position, mode = MODES[state.mode], values = fieldValues(), peak = s.sharpest[i];
+  const at = `${D.positions[i].toFixed(3)} mm`, reference = `${D.positions[state.reference].toFixed(3)} mm`;
+  const why = {invalid: "measured but rejected", missing: "no measurement"};
+  $("field-position").value = i;
+  $("field-position").setAttribute("aria-valuetext", at);
+  $("field-position-text").textContent = at;
+  fieldMap($("field-map"), {view: "sensor", label: `Sharpness over the photo at ${at}. The values are in the table beside the map.`, cell: r => {
+    const k = F.regions.indexOf(r.id), v = values[k], kind = s.state[i][k];
+    const partial = kind === "partial" ? "not measured at every distance, so not in the average" : "";
+    return {state: v !== null ? "value" : kind === "missing" ? "missing" : kind === "invalid" ? "rejected" : "other", text: v === null ? "" : mode.text(v), color: v === null ? "" : mode.color(v),
+      steady: kind === "steady", mark: peak && peak.region === r.id,
+      tip: [v === null ? why[kind] || "cannot be compared with the reference" : mode.text(v) + mode.unit, r.id, ...(partial ? [partial] : []), ...(peak && peak.region === r.id ? ["sharpest region"] : [])]};
+  }});
+  const ends = {mtf50: [RAMP, F.scales.mtf50[0].toFixed(4), `${F.scales.mtf50[1].toFixed(4)} cycles/px`, "same scale at every distance"],
+    relative: [SIGNED, `×${(2 ** -F.scales.relative).toFixed(2)} less sharp`, `×${(2 ** F.scales.relative).toFixed(2)} sharper`, "grey = field average"],
+    difference: [SIGNED, `−${F.scales.difference.toFixed(4)} loss`, `+${F.scales.difference.toFixed(4)} gain`, "grey = no change; n/a = not measured at every distance"]}[state.mode];
+  scaleLegend($("field-legend"), {view: "sensor", colors: ends[0], low: ends[1], high: ends[2], middle: ends[3], field: true});
+  const box = $("field-readout");
+  box.replaceChildren();
+  add(box, "h3", {}, `${at}, ${sweepName(state.sweep).toLowerCase()}`);
+  const between = F.between.find(b => b.sweeps.includes(state.sweep + 1));
+  const lines = [["Sharpest region", peak ? `${peak.region}, ${Math.abs(peak.dx_px).toFixed(0)} px ${peak.dx_px < 0 ? "left" : "right"} and ${Math.abs(peak.dy_px).toFixed(0)} px ${peak.dy_px < 0 ? "above" : "below"} the middle of the photo` : "–"],
+    ["Field average", s.mean[i] === null ? "–" : `${num(s.mean[i], 4)} cycles/px over ${s.steady} regions`],
+    ["Relative standard deviation", s.relative_sd[i] === null ? "–" : `${(100 * s.relative_sd[i]).toFixed(1)}%`],
+    [`Correlation with ${reference}`, num(s.correlation[F.references.indexOf(state.reference)][i])],
+    ...(between ? [[`Correlation between sweeps ${between.sweeps.join(" and ")}`, `${num(between.y[i])} over ${between.regions} regions`]] : [])];
+  const table = add(add(box, "table"), "tbody");
+  for (const [name, value] of lines) { const row = add(table, "tr"); add(row, "th", {scope: "row"}, name); add(row, "td", {}, value); }
+  const all = $("field-table");
+  all.replaceChildren();
+  const full = add(all, "table"), head = add(add(full, "thead"), "tr"), body = add(full, "tbody");
+  for (const t of ["Region", "MTF50", "Relative", `Change from ${reference}`, "Measurement"]) add(head, "th", {scope: "col"}, t);
+  F.regions.forEach((name, k) => {
+    const row = add(body, "tr"), d = s.difference[F.references.indexOf(state.reference)][i][k];
+    const kind = {steady: "at every distance", partial: "not at every distance", invalid: "rejected", missing: "none"}[s.state[i][k]];
+    for (const t of [name, num(s.mtf50[i][k], 4), num(s.relative[i][k], 2), num(d, 4), kind]) add(row, "td", {}, t);
+  });
+}
+function fieldCurves() {
+  const box = $("field-curves"), n = F.references.indexOf(state.reference), per = key => F.sweeps.map((s, i) => ({sweep: i, y: key(s)}));
+  legend($("field-curves-legend"));
+  box.replaceChildren();
+  const neutral = [{stroke: "#191919", "stroke-dasharray": ""}, {stroke: "#191919", "stroke-dasharray": "7 4"}, {stroke: "#191919", "stroke-dasharray": "2 3"}];
+  const pairs = [...F.sweeps.flatMap(s => s.correlation[n]), ...F.between.flatMap(b => b.y)];
+  const least = pairs.some(v => v !== null && v < 0) ? -1 : 0;
+  const plots = [
+    ["Correlation with the reference distance", per(s => s.correlation[n]), {low: least, high: 1, zero: 0, digits: 3, name: "Correlation", reference: state.reference}],
+    ["Correlation between sweeps (does the pattern repeat?)", F.between.map((b, i) => ({sweep: 0, y: b.y, name: `sweeps ${b.sweeps.join(" and ")}`, style: neutral[i % 3]})), {low: least, high: 1, zero: 0, digits: 3, name: "Correlation"}],
+    ["Relative standard deviation", per(s => s.relative_sd), {low: 0, high: F.scales.relative_sd * 1.15, digits: 3, name: "Spread / average (lower is more even)"}],
+    ["Field average", per(s => s.mean), {low: 0, high: F.scales.mean * 1.15, name: "MTF50 (cycles/px)"}],
+    ["Sharpest region: left or right", per(s => s.dx), {low: -D.sensor.width / 2, high: D.sensor.width / 2, zero: 0, digits: 0, name: "px from the middle (negative is left)"}],
+    ["Sharpest region: up or down", per(s => s.dy), {low: -D.sensor.height / 2, high: D.sensor.height / 2, zero: 0, digits: 0, name: "px from the middle (negative is up)"}],
+  ];
+  for (const [title, curves, y] of plots) {
+    const cell = add(box, "div");
+    add(cell, "h4", {}, title);
+    const node = add(cell, "div", {class: "curve"});
+    if (curves.some(c => c.y.some(v => v !== null))) curveChart(node, {curves, label: `${title} against working distance`, y: {floor: false, height: 240, ...y}});
+    else add(node, "p", {class: "note"}, curves.length ? "Too few regions were measured at every distance." : "Needs two sweeps.");
+  }
+}
+let timer = null;
+function play(on) {
+  clearInterval(timer);
+  timer = null;
+  $("play").textContent = on ? "⏸ Pause" : "▶ Play sweep";
+  // A screen reader would otherwise read every step.
+  $("field-readout").setAttribute("aria-live", on ? "off" : "polite");
+  $("region-detail").setAttribute("aria-live", on ? "off" : "polite");
+  if (!on) return;
+  if (state.position >= D.positions.length - 1) selectPosition(0);
+  timer = setInterval(() => {
+    if (state.position >= D.positions.length - 1) return play(false);
+    selectPosition(state.position + 1);
+  }, Number($("speed").value));
+}
 // Only what depends on the chosen distance; the curves just move their marker.
 function selectPosition(i) {
   state.position = i;
-  for (const id of ["score-curve", "region-curve"]) $(id).choose?.();
-  readout(); maps(); regionDetail();
+  for (const node of [$("score-curve"), ...document.querySelectorAll(".curve")]) node.choose?.();
+  readout(); maps(); fieldView(); regionDetail();
 }
 function render() {
   for (const id of ["region", "edge", "objective", "sweep", "quantity", "view"]) $(id).value = state[id];
-  result(); scoreChart(); readout(); maps();
+  $("field-sweep").value = state.sweep; $("mode").value = state.mode; $("reference").value = state.reference;
+  result(); scoreChart(); readout(); maps(); fieldView(); fieldCurves();
   regionMap(); legend($("region-legend")); regionDetail();
 }
 function filterFits() {
@@ -351,18 +451,28 @@ function filterFits() {
   $("filter-count").textContent = `${rows.filter(r => !r.hidden).length} of ${rows.length} fits shown`;
 }
 
-document.body.classList.add("js");
-options($("region"), D.regions.map(r => [r.id, r.id + (r.role ? ` (${r.role})` : "")]), state.region);
-options($("edge"), ["top", "bottom", "left", "right"].map(e => [e, e]), state.edge);
-options($("objective"), Object.entries(O.entries).map(([k, e]) => [k, e.label + (e.available ? "" : " (not available)")]), state.objective);
-options($("sweep"), D.sweeps.map((s, i) => [i, sweepName(i)]), state.sweep);
-options($("quantity"), Object.entries(QUANTITIES).map(([k, q]) => [k, q.label, k === "nominal" && D.nominal_index === null]), state.quantity);
-$("position").max = Math.max(0, D.positions.length - 1);
-for (const id of ["region", "edge", "objective", "quantity", "view"]) $(id).addEventListener("change", e => { state[id] = e.target.value; render(); });
-$("sweep").addEventListener("change", e => { state.sweep = Number(e.target.value); render(); });
-$("position").addEventListener("input", e => selectPosition(Number(e.target.value)));
-$("band").addEventListener("change", e => { state.band = e.target.checked; scoreChart(); });
-$("filter").addEventListener("input", filterFits); $("filter-fit").addEventListener("change", filterFits);
-let width = innerWidth;
-addEventListener("resize", () => { if (innerWidth !== width) { width = innerWidth; render(); } });
-render(); filterFits();
+// Without a single frame there is nothing to draw; the static page says why.
+if (D.positions.length) start();
+function start() {
+  document.body.classList.add("js");
+  options($("region"), D.regions.map(r => [r.id, r.id + (r.role ? ` (${r.role})` : "")]), state.region);
+  options($("edge"), ["top", "bottom", "left", "right"].map(e => [e, e]), state.edge);
+  options($("objective"), Object.entries(O.entries).map(([k, e]) => [k, e.label + (e.available ? "" : " (not available)")]), state.objective);
+  options($("sweep"), D.sweeps.map((s, i) => [i, sweepName(i)]), state.sweep);
+  options($("quantity"), Object.entries(QUANTITIES).map(([k, q]) => [k, q.label, k === "nominal" && D.nominal_index === null]), state.quantity);
+  options($("field-sweep"), D.sweeps.map((s, i) => [i, sweepName(i)]), state.sweep);
+  options($("reference"), F.references.map(i => [i, `${D.positions[i].toFixed(3)} mm${i === D.nominal_index ? " (nominal)" : ""}`]), state.reference);
+  $("mode").addEventListener("change", e => { state.mode = e.target.value; fieldView(); });
+  $("reference").addEventListener("change", e => { state.reference = Number(e.target.value); fieldView(); fieldCurves(); });
+  $("play").addEventListener("click", () => play(!timer));
+  $("speed").addEventListener("change", () => { if (timer) play(true); });
+  $("field-position").max = $("position").max = Math.max(0, D.positions.length - 1);
+  for (const id of ["region", "edge", "objective", "quantity", "view"]) $(id).addEventListener("change", e => { state[id] = e.target.value; render(); });
+  for (const id of ["sweep", "field-sweep"]) $(id).addEventListener("change", e => { state.sweep = Number(e.target.value); render(); });
+  for (const id of ["position", "field-position"]) $(id).addEventListener("input", e => { play(false); selectPosition(Number(e.target.value)); });
+  $("band").addEventListener("change", e => { state.band = e.target.checked; scoreChart(); });
+  $("filter").addEventListener("input", filterFits); $("filter-fit").addEventListener("change", filterFits);
+  let width = innerWidth;
+  addEventListener("resize", () => { if (innerWidth !== width) { width = innerWidth; render(); } });
+  render(); filterFits();
+}

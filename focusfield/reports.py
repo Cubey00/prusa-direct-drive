@@ -13,6 +13,7 @@ from .acquisition import Capture, FrameGuard, stream_epoch_change
 from .chart import edge_rois, load_chart, register_capture
 from .config import Recipe
 from .data import atomic_json
+from .field_maps import field_distribution
 from .focus_range import closest_visible_wd, propose_range
 from .focus_fit import MIN_PEAK_MTF, MIN_PEAK_SPAN, apparent_plane, fit_peak
 from .objectives import focus_objectives
@@ -287,6 +288,7 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
         summary["focus_range"] = _focus_range(chart, recipe, manifest["wd_calibration"], widths, nearest)
     summary["focus_objectives"] = focus_objectives(
         results, detection, recipe, chart, manifest.get("settings"), frame_size=frame_size, context=_run_checks(summary))
+    summary["field_distribution"] = field_distribution(results, detection, recipe, chart, frame_size)
     if should_abort():
         raise InterruptedError("Analysis stopped")
     _plots(path, fits, results, recipe.nominal_wd_mm)

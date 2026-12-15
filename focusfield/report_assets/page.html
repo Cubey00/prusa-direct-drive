@@ -28,6 +28,35 @@ a distance. The band shows how much the regions differ in one sweep, not how wel
 <div class="columns"><div><h4>Horizontal edges</h4><div id="map-horizontal"></div></div>
 <div><h4>Vertical edges</h4><div id="map-vertical"></div></div></div>
 <div id="map-legend"></div></section>
+<section class="needs-js"><h2>How sharpness moves over the photo</h2>
+<p>One square per region, at its place in the photo: image x to the right, image y down, equal scales. MTF50 is the
+detail at which half the contrast is left; higher is sharper. Nothing between the regions is filled in.</p>
+{{FIELD_NOTE}}
+<div class="controls">
+<label>Show <select id="mode"><option value="mtf50">Absolute sharpness (MTF50)</option>
+<option value="relative">Normalized: relative to the field average</option>
+<option value="difference">Difference from a reference distance</option></select></label>
+<label>Sweep <select id="field-sweep"></select></label>
+<label>Reference distance <select id="reference"></select></label></div>
+<div class="controls"><button id="play" type="button">▶ Play sweep</button>
+<label>Speed <select id="speed"><option value="1000">slow</option><option value="500" selected>normal</option><option value="200">fast</option></select></label>
+<label class="wide"><span>Distance: <output id="field-position-text"></output></span><input id="field-position" type="range" min="0" step="1"></label></div>
+<div class="field-columns"><div><div id="field-map"></div><div id="field-legend"></div></div>
+<div><div id="field-readout" aria-live="polite"></div>
+<details><summary>Values of all regions at this distance</summary><div class="scroll" id="field-table"></div></details></div></div>
+<h3>The pattern against distance</h3>
+<div class="legend" id="field-curves-legend"></div>
+<div class="columns" id="field-curves"></div>
+<p class="note">Only regions measured at every distance of a sweep enter these curves and the field average. Correlation compares the
+pattern, not the level: 1 is the same pattern, 0 is unrelated, −1 is reversed. The relative standard deviation is the spread of the
+regions divided by their average: lower is more even.</p>
+<details open><summary>How to read this</summary><ul>
+<li><strong>Check the sweeps first.</strong> Where the correlation between sweeps is low, the pattern does not repeat and changes in it may be noise.</li>
+<li>A ring that is sharp at the center at one distance and at the outside at another can point to field curvature.</li>
+<li>A sharpest region that moves steadily from one side to the other with distance can point to tilt of the chart, the bed or the camera.</li>
+<li>One side that stays sharper at every distance can point to asymmetry of the lens or the light, or to a chart that is not flat.</li>
+<li>These are hints about the whole system. This view cannot separate the lens from the chart, the bed and the alignment, and it does not choose a distance.</li>
+</ul></details></section>
 <section><h2>Compare the objectives</h2>{{COMPARISON}}
 <p class="note">MTF values in brackets. A highest sample is only where the measured curve is highest; it is not a focus distance unless
 the evidence supports it.</p>
@@ -43,7 +72,7 @@ Higher is sharper. Each point is the mean of the valid frames at one distance; g
 <div class="columns">
 <div><div id="region-map"></div><p class="note">Chart view: the chart as printed, seen from above. Click a square to choose it.
 Color: accepted fits out of all edges and sweeps of that region.</p></div>
-<div><div class="legend" id="region-legend"></div><div id="region-curve"></div><div id="region-detail" aria-live="polite"></div></div>
+<div><div class="legend" id="region-legend"></div><div class="curve" id="region-curve"></div><div id="region-detail" aria-live="polite"></div></div>
 </div></section>
 <section class="static-only"><h2>Plots</h2><p>These images hold the main results without the interactive charts.</p>{{PLOTS}}</section>
 <section><h2>Diagnostics</h2>

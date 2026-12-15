@@ -135,3 +135,104 @@ def test_unsampled_nominal_plane_is_explicitly_missing_not_interpolated(optical_
     rows = list(csv.DictReader((path / 'focus_results.csv').open()))
     assert all(not row['nominal_fixed_mtf'] and not row['nominal_mtf50_cpp'] for row in rows)
     assert 'Separate nominal-plane measurement required: True' in (path / 'report.html').read_text()
+
+
+def _embedded(path):
+    """The page's data exactly as its script reads it."""
+    import re
+    text = (path / 'report.html').read_text(encoding='utf-8')
+    assert '{{' not in text
+    return text, json.loads(re.search(r'<script type="application/json" id="data">(.*?)</script>', text, re.S)[1])
+
+
+@pytest.fixture
+def two_sweeps(optical_run, tmp_path):
+    """The simulated run with its sweep repeated, so the report has two sweeps to compare."""
+    import shutil
+    source, recipe = optical_run
+    path = tmp_path / 'two'
+    shutil.copytree(source, path)
+    recipe = replace(recipe, repetitions=2)
+    manifest = json.loads((path / 'manifest.json').read_text())
+    for frame in list(manifest['frames']):
+        again = dict(frame, image_id=frame['image_id'] + 100, repetition=1, image=frame['image'].replace('frame_', 'again_'),
+                     host_monotonic_ns=frame['host_monotonic_ns'] + 10**15)
+        if frame.get('capture_sequence') is not None:
+            again['capture_sequence'] += 10**6
+        if frame.get('device_frame_id') is not None:
+            again['device_frame_id'] += 10**6
+        shutil.copyfile(path / frame['image'], path / again['image'])
+        manifest['frames'].append(again)
+    manifest['expected_frames'] *= 2
+    (path / 'config.json').write_text(json.dumps(recipe.to_dict()))
+    (path / 'manifest.json').write_text(json.dumps(manifest))
+    return path, recipe
+
+
+def test_the_page_shows_the_numbers_of_the_csv_and_json_and_never_recommends(two_sweeps):
+    path, recipe = two_sweeps
+    summary = analyze_run(path)
+    assert summary == json.loads((path / 'analysis.json').read_text())
+    text, data = _embedded(path)
+    assert not any(word in text for word in ('http://', 'https://')) or text.count('http') == text.count('http://www.w3.org/2000/svg')
+    rows = [r for r in csv.DictReader((path / 'sfr_results.csv').open()) if r['valid'] == 'True']
+    k, region = 4, next(r for r in data['regions'] if r['role'] == 'center')
+    own = [float(r['fixed_mtf']) for r in rows if r['region'] == region['id'] and r['edge'] == 'top'
+           and r['repetition'] == '1' and abs(float(r['commanded_wd_mm']) - data['positions'][k]) < 1e-6]
+    assert region['edges']['top']['mtf'][1][k] == pytest.approx(np.mean(own))
+    section, distribution = summary['focus_objectives'], summary['field_distribution']
+    assert section['schema_version'] == 1 and distribution['schema_version'] == 1
+    assert data['objectives']['curves'][0]['roi_mean'] == section['curves'][0]['roi_mean']
+    for s, sweep in enumerate(distribution['sweeps']):
+        for shown, saved in zip(data['field']['sweeps'][s]['mtf50'], sweep['mtf50_cpp']):
+            assert [v is None for v in shown] == [v is None for v in saved]
+            assert [v for v in shown if v is not None] == pytest.approx([v for v in saved if v is not None], rel=1e-5)
+    # Identical sweeps of a known focus surface: the candidate is found, the recommendation stays off.
+    for entry in section['objectives'].values():
+        assert entry['available'] and entry['decision']['recommended_wd_mm'] is None
+        assert abs(entry['candidate']['sampled_max_wd_mm'] - 20) <= 0.1 + 1e-9
+    assert distribution['between_sweeps'][0]['correlation'] == pytest.approx([1]*len(data['positions']))
+    assert 'Recommended working distance' not in text
+    assert 'SIMULATED' in text
+
+
+def test_stored_circle_is_used_not_the_live_settings(optical_run):
+    path, _ = optical_run
+    manifest = json.loads((path / 'manifest.json').read_text())
+    original = json.dumps(manifest)
+    manifest['settings']['camera'].update(roi_centre=[0.5, 0.5], roi_radius=0.2)
+    (path / 'manifest.json').write_text(json.dumps(manifest))
+    try:
+        small = analyze_run(path)['focus_objectives']
+        assert small['roi']['radius'] == 0.2
+        del manifest['settings']['camera']['roi_radius']
+        (path / 'manifest.json').write_text(json.dumps(manifest))
+        missing = analyze_run(path)['focus_objectives']
+    finally:
+        (path / 'manifest.json').write_text(original)
+    assert missing['roi'] is None and not missing['objectives']['roi_mean']['available']
+    assert missing['objectives']['center']['available']
+    assert small['counts']['regions'] < len(small['edges']) / 4
+
+
+def test_overexposed_run_keeps_its_diagnostics_and_shows_no_optimum(optical_run, monkeypatch):
+    """Stand-in for run 20261215T124800_a6cb7919f8 (no longer there): every edge clipped, 0 accepted fits."""
+    def clipped(*args, **kw):
+        raise ValueError('Clipped edge ROI')
+    monkeypatch.setattr('focusfield.reports.slanted_edge', clipped)
+    path, _ = optical_run
+    summary = analyze_run(path)
+    text, data = _embedded(path)
+    assert summary['valid_focus_fits'] == 0
+    assert all(not o['available'] for o in summary['focus_objectives']['objectives'].values())
+    assert 'No reliable optimum' in text and 'overexposed' in text and 'there is nothing to map' in text
+    assert all(v is None for r in data['regions'] for e in r['edges'].values() for s in e['mtf'] for v in s)
+
+
+def test_embedded_text_cannot_leave_its_element(optical_run):
+    from focusfield.report_page import _table, count_reasons, embed
+    nasty = '</script><img src=x onerror=alert(1)>&'
+    assert '<' not in embed([nasty]) and json.loads(embed([nasty])) == [nasty]
+    assert '<img' not in _table((nasty,), [(nasty,)], caption=nasty)
+    grouped = count_reasons([dict(valid=False, reason=f'Edge angle {a} degrees outside configured limits') for a in (1.61, 1.7, 26)])
+    assert grouped[0]['count'] == 3 and grouped[0]['explanation']

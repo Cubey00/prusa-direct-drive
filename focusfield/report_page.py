@@ -11,6 +11,7 @@ import re
 
 import numpy as np
 
+from .field_maps import display
 from .focus_fit import MIN_PEAK_MTF
 from .quality import required_regions
 
@@ -142,7 +143,7 @@ def build_data(summary, recipe, chart, rows, fits, frames):
     places = [r["px"][0] for r in regions if positions and r["px"][0] is not None]
     gaps = [np.hypot(a[0] - b[0], a[1] - b[1]) for i, a in enumerate(places) for b in places[:i]]
     return dict(
-        objectives=_objectives(objectives, at, recipe, len(positions)), start_index=start or 0,
+        field=_compact(display(summary["field_distribution"])), objectives=_objectives(objectives, at, recipe, len(positions)), start_index=start or 0,
         offsets_um=[1000 * (p - recipe.nominal_wd_mm) for p in positions], cell_px=0.9 * float(min(gaps, default=300)),
         frequency_cpp=recipe.fixed_frequency_cpp, nominal_wd_mm=recipe.nominal_wd_mm,
         nominal_index=at.get(position(recipe.nominal_wd_mm)), peak_minimum=MIN_PEAK_MTF,
@@ -155,6 +156,15 @@ def build_data(summary, recipe, chart, rows, fits, frames):
         chart=dict(field=field, markers=[dict(id=m["id"], x=m["center_mm"][0], y=m["center_mm"][1],
                                               size=m["size_mm"]) for m in chart["fiducials"]]),
         regions=regions, scales=dict(mtf=max(mtf_values, default=0) or 1, **spread))
+
+
+def _compact(value):
+    """Six significant digits are plenty to draw with and keep the page small; analysis.json has them all."""
+    if isinstance(value, dict):
+        return {k: _compact(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_compact(v) for v in value]
+    return float(f"{value:.6g}") if isinstance(value, float) else value
 
 
 def _objectives(section, at, recipe, count):
@@ -312,6 +322,22 @@ def _next_step(summary):
             "to look, not where best focus is.</p></section>")
 
 
+def _field_note(summary, recipe):
+    section = summary["field_distribution"]
+    values = [v for s in section["sweeps"] for line in s["mtf50_cpp"] for v in line if v is not None]
+    if not values:
+        return "<p class='notice'>No region has a usable MTF50 in both edge directions, so there is nothing to map.</p>"
+    # sfr.slanted_edge looks at most 32 analysis samples either side of the edge.
+    step = 1 / (64 * (2 if recipe.pixel_format.startswith("Bayer") else 1))
+    counts = ", ".join(f"{len(s['steady_regions'])} in sweep {s['sweep']}" for s in section["sweeps"])
+    text = (f"<p class='note'>Regions measured at every distance: {counts}, of {len(section['regions'])}. MTF50 in this run lies between "
+            f"{min(values):.4f} and {max(values):.4f} cycles per sensor pixel. The analysis window resolves frequencies in "
+            f"steps of at least {step:.4f}")
+    text += ("; values this close to that step are set partly by the window, so small differences are not reliable.</p>"
+             if np.median(values) < 4 * step else ".</p>")
+    return text
+
+
 def _distances(summary):
     verification = summary.get("working_distance_verification")
     if not verification:
@@ -351,7 +377,7 @@ def write_page(path, summary, recipe, chart, rows, fits, frames, wd_uncertainty_
     parts = dict(
         STYLE=(ASSETS / "report.css").read_text(encoding="utf-8"), NOTICE=notice,
         RESULT=_decision(section["objectives"][section["default_objective"]]), COMPARISON=_comparison(section),
-        CIRCLE=_circle(section), STATUS=_status(summary, recipe),
+        CIRCLE=_circle(section), FIELD_NOTE=_field_note(summary, recipe), STATUS=_status(summary, recipe),
         REASONS=f"<details><summary>Why this is not a valid measurement ({len(summary['measurement_rejection_reasons'])} "
                 f"reasons)</summary><ul>{reasons}</ul></details>" if reasons else "",
         NEXT=_next_step(summary), COVERAGE=_coverage(data, summary, fits),
