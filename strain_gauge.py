@@ -6,11 +6,39 @@ import numpy as np
 
 # grams = SCALE * tared_reading, edit calibration.json to change it (fit found with the GUI)
 CALIB_FILE = Path(__file__).resolve().parent / "calibration.json"
-try:
-    SCALE = json.loads(CALIB_FILE.read_text())["scale"]
-except (OSError, KeyError, ValueError) as e:
-    SCALE = 1.0
-    print(f"No valid {CALIB_FILE.name} ({e}), load cell values are raw, not grams")
+
+
+def read_scale(path=CALIB_FILE):
+    """(scale, problem): the load cell scale from calibration.json, problem None when it is a finite
+    positive number, else (None, why). Review 2026-12-14: a missing file silently turned raw
+    values into 'grams' (scale 1.0)."""
+    path = Path(path)
+    try:
+        scale = json.loads(path.read_text())["scale"]
+    except (OSError, KeyError, TypeError, ValueError) as e:
+        return None, f"no valid {path.name} ({type(e).__name__}: {e})"
+    if isinstance(scale, bool) or not isinstance(scale, (int, float)) or not math.isfinite(scale) or scale <= 0:
+        return None, f"{path.name} has no usable scale ({scale!r}: needs a finite number > 0)"
+    return float(scale), None
+
+
+def scale_problem(path=CALIB_FILE):
+    """Why the load cell forces are not verified grams, or None (read fresh from the file)."""
+    return read_scale(path)[1]
+
+
+def reload_scale(path=CALIB_FILE):
+    """Read calibration.json again into SCALE (for a process that started while it was missing).
+    Returns the problem or None; SCALE stays 1.0 (raw) while there is a problem."""
+    global SCALE, SCALE_PROBLEM
+    scale, SCALE_PROBLEM = read_scale(path)
+    SCALE = 1.0 if SCALE_PROBLEM else scale
+    return SCALE_PROBLEM
+
+
+SCALE, SCALE_PROBLEM = 1.0, None
+if reload_scale():         # still streams (jogging, the force guard), but force runs refuse to start
+    print(f"{SCALE_PROBLEM}: load cell values are raw, not grams")
 
 _RE = re.compile(r'\bloadcell r=(-?\d+)i,o=(-?\d+)i,s=(-?\d+(?:\.\d+)?(?:e-?\d+)?)')
 _POS_RE = re.compile(r'\bpos_([xyz]) v=(-?\d+(?:\.\d+)?)')

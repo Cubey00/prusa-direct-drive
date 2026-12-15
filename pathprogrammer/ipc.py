@@ -395,10 +395,12 @@ class CalibratorClient:
         return self._send({"v": VERSION, "type": "goto_done", "label": str(label), "ok": bool(ok),
                            "message": str(message)})
 
-    def send_touch_done(self, ok, status, message="", z=None, force_g=None, staged=None):
+    def send_touch_done(self, ok, status, message="", z=None, force_g=None, staged=None, z_source=None):
         msg = {"v": VERSION, "type": "touch_done", "ok": bool(ok), "status": str(status),
                "message": str(message), "z": None if z is None else float(z),
                "force_g": None if force_g is None else float(force_g)}
+        if z_source is not None:            # where z came from (touch.TouchResult.z_source)
+            msg["z_source"] = str(z_source)
         if staged is not None:
             msg["staged"] = staged
         return self._send(msg)

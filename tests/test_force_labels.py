@@ -55,6 +55,30 @@ def test_old_live_force_is_null(run, qtbot):
     assert validate_run.validate(folder).ok
 
 
+def test_a_late_arriving_old_sample_is_not_current(run, qtbot):
+    """Review 2026-12-14: a 47 g sample taken 2 s earlier was accepted as current on arrival. Its age
+    now counts from the sample time the calibrator sends (t), and the record says so."""
+    w = run
+    start(w, steps=1)
+    _touch(w, qtbot, force_g=8.0)
+    msg(w, "force", g=47.0, t=acquisition.now() - 2.0)            # arrives now, taken 2 s ago
+    folder, data, photo, row = _first_photo_record(w, qtbot)
+    assert photo["force_g"] is None and photo["force_stale"] is True
+    assert photo["force_time_basis"] == "sample" and photo["force_age_s"] >= 2.0
+    assert photo["force_age_limit_s"] == w.LIVE_FORCE_MAX_AGE_S
+    assert "_F-unknown_" in photo["file"] and row[4] == ""
+
+
+def test_a_fresh_label_records_its_age(run, qtbot):
+    w = run
+    start(w, steps=1)
+    _touch(w, qtbot, force_g=8.0)
+    msg(w, "force", g=8.3, t=acquisition.now() - 0.2)
+    folder, data, photo, row = _first_photo_record(w, qtbot, steady=True)
+    assert photo["force_g"] == pytest.approx(8.3) and photo["force_time_basis"] == "sample"
+    assert photo["force_age_s"] < w.LIVE_FORCE_MAX_AGE_S
+
+
 def test_no_live_force_and_an_old_contact_force_is_null(run, qtbot):
     w = run
     start(w, steps=1)

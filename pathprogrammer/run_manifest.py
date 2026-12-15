@@ -21,7 +21,7 @@ from pathlib import Path
 
 from . import run_folder
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2       # 2 (2026-12-14): acquisition_source, load_cell verification, camera, sensor_polymer
 FILE_NAME = "run_manifest.json"
 PROJECT_DIR = Path(__file__).resolve().parent.parent
 LOAD_CELL_FILE = PROJECT_DIR / "calibration.json"       # strain_gauge.CALIB_FILE
@@ -31,7 +31,7 @@ SETTINGS_SECTIONS = ("calibration", "sensor", "camera", "lighting", "forces", "w
 SECRET_KEY = re.compile(r"pass(word|wd)?|secret|token|api[_-]?key|apikey|credential|auth|topic|cookie|session",
                         re.IGNORECASE)
 # sensor / material identity typed in the Measure box (free text, "" = not entered = null)
-IDENTITY_FIELDS = ("material_id", "specimen_id", "sensor_id", "notes")
+IDENTITY_FIELDS = ("material_id", "specimen_id", "sensor_id", "notes", "sensor_polymer")
 
 
 class ManifestError(OSError):
@@ -113,16 +113,24 @@ def git_info(repo=PROJECT_DIR, run=subprocess.run, timeout=GIT_TIMEOUT_S):
             "dirty": None if status is None else bool(status)}
 
 
-def load_cell(path=LOAD_CELL_FILE):
-    """The whole calibration.json (grams = scale x tared reading) with its hash, or nulls."""
+def load_cell(path=LOAD_CELL_FILE, effective_scale=None):
+    """The whole calibration.json (grams = scale x tared reading) with its hash, or nulls.
+    verified: the file holds a finite scale > 0 (strain_gauge.read_scale); effective_scale: the scale
+    the calibrator actually used for the streamed forces (IPC force 'scale'), null when none came;
+    scale_mismatch: the two differ (the forces are then not in the file's grams)."""
+    from strain_gauge import read_scale
     path = Path(path)
     try:
         content = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         content = None
     scale = content.get("scale") if isinstance(content, dict) else None
+    verified, problem = read_scale(path)
+    mismatch = (effective_scale is not None and verified is not None
+                and not math.isclose(float(effective_scale), verified, rel_tol=1e-9))
     return {"file": str(path), "sha256": sha256_of(path), "scale": scale if isinstance(scale, (int, float)) else None,
-            "content": scrub(jsonable(content))}
+            "verified": problem is None, "problem": problem, "effective_scale": effective_scale,
+            "scale_mismatch": mismatch, "content": scrub(jsonable(content))}
 
 
 def machine_settings_snapshot(settings):
@@ -181,7 +189,8 @@ def identity(fields):
 
 def build(*, run_id, started, settings=None, plate_path=None, acquisition=None, sensor=None,
           sensor_profile=None, procedure=None, calibration_source=None, camera_orientation=None,
-          firmware=None, software=None, load_cell_path=LOAD_CELL_FILE, folder_reserved=False):
+          firmware=None, software=None, load_cell_path=LOAD_CELL_FILE, folder_reserved=False,
+          effective_scale=None):
     """The manifest dict. `started` is a datetime (naive = local time). `software` defaults to
     `git_info()`; `firmware` stays null unless given (the app does not query the printer for it).
     `folder_reserved` True: `run_id` is the name of a folder this run reserved exclusively
@@ -192,13 +201,14 @@ def build(*, run_id, started, settings=None, plate_path=None, acquisition=None, 
     data = {
         "schema_version": SCHEMA_VERSION,
         "kind": "measure_procedure",
+        "acquisition_source": "printer",     # Measure always runs on the calibrator (there is no simulation)
         "run": {"id": run_id, "folder_reserved": bool(folder_reserved),
                 "start_local": started.isoformat(timespec="seconds"),
                 "start_utc": started.astimezone(timezone.utc).isoformat(timespec="seconds")},
         "software": software if software is not None else git_info(),
         "firmware": {"version": _text(firmware)},
         "calibration": {
-            "load_cell": load_cell(load_cell_path),
+            "load_cell": load_cell(load_cell_path, effective_scale),
             "machine_settings": machine_settings_snapshot(settings) if settings is not None else None,
             "source": calibration_source,
             "camera_orientation": camera_orientation,

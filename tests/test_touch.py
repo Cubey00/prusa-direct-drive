@@ -19,6 +19,8 @@ class Clock:
     def monotonic(self):
         return self.now
 
+    perf_counter = monotonic             # the acquisition clock: the same simulated time
+
     def sleep(self, seconds):
         self.now += seconds
 
@@ -221,6 +223,48 @@ def test_depth_images_step_by_step(rig):
     zs = [i["z"] for i in res.images]
     assert len(zs) == 3
     assert [round(res.contact_z - z, 2) for z in zs] == [0.02, 0.04, 0.06]
+
+
+def test_every_planned_force_target_gets_an_outcome(rig):
+    """Review 2026-12-14: the force rose to 35 g after the first image, so 20 and 30 g were skipped
+    without a trace in the data. Now each planned target says what happened."""
+    axis, gauge = rig
+
+    def capture(k, target):
+        if k == 1:                       # something pushes the force past the next targets
+            z = SURFACE - 35.0 / STIFFNESS
+            axis.z0 = axis.z1 = z
+
+    res = run(gauge, "force", 30.0, expect_z=SURFACE, image_step=10.0, capture=capture)
+    assert res.status == "ok", res.message
+    assert [t["requested"] for t in res.targets] == [10.0, 20.0, 30.0]
+    assert [t["outcome"] for t in res.targets] == ["captured", "passed", "passed"]
+    assert all(t["achieved_force_g"] >= 30 for t in res.targets[1:])
+    assert all(t["reason"] for t in res.targets[1:]) and len(res.images) == 1
+
+
+def test_depth_targets_beyond_the_travel_are_not_repeated(rig):
+    """Review 2026-12-14: with little travel left, several depth targets ended at the same Z and
+    were saved as separate images at 'their' depth."""
+    axis, gauge = rig
+    res = run(gauge, "depth", 0.12, expect_z=SURFACE, image_step=0.03, capture=lambda k, t: None,
+              max_travel=(5.0 - SURFACE) + 0.1)          # limit Z 1.4: about 0.05 mm past contact
+    assert res.status == "ok", res.message
+    outcomes = [t["outcome"] for t in res.targets]
+    assert len(outcomes) == 4 and outcomes[0] == "captured"
+    assert outcomes[-1] == "travel_limit" and "captured" not in outcomes[2:]
+    zs = [i["z"] for i in res.images]
+    assert len(zs) == len(set(round(z, 4) for z in zs))           # never the same Z twice
+    assert sum(t["image"] for t in res.targets) == len(res.images)
+    assert res.targets[0]["achieved_depth_mm"] == pytest.approx(0.03, abs=0.005)
+
+
+def test_targets_after_an_aborted_press_are_not_attempted(rig):
+    axis, gauge = rig
+    res = run(gauge, "force", 30.0, expect_z=SURFACE, image_step=10.0, capture=lambda k, t: None,
+              max_travel=(5.0 - SURFACE) + 0.15)          # 15 g at most: 20 and 30 g never reached
+    assert res.status == "no_contact"
+    assert [t["outcome"] for t in res.targets] == ["captured", "travel_limit", "not_attempted"]
 
 
 def test_no_images_without_step(rig):
@@ -619,7 +663,7 @@ def test_steady_force_and_quick_capture_are_recorded_without_a_verdict(rig):
     assert rec["force"]["before"]["t_mono_s"] <= rec["requested"]["mono_s"]
     assert rec["force"]["after"]["t_mono_s"] >= rec["completed"]["mono_s"]
     assert rec["settle_s_min"] >= 0.0 and rec["move_ended"]["basis"].startswith("M410")
-    assert rec["z"]["reported"] == pytest.approx(im["z"]) and rec["z"]["reported_source"] == "M114 after the stop"
+    assert rec["z"]["reported"] == pytest.approx(im["z"]) and rec["z"]["reported_source"] == "M114 after the move"   # depth: no M410 stop
     assert rec["z"]["commanded"] == pytest.approx(rec["z"]["contact_z"] - 0.2)      # depth mode: contact - 0.2
     assert rec["z"]["contact_z"] == pytest.approx(SURFACE, abs=0.1)
     assert rec["exposure"]["start_after_request"] is True and rec["exposure"]["exposure_us"] == 20000.0
@@ -652,3 +696,27 @@ def test_force_mode_images_say_stop_at_target_and_have_no_commanded_z(rig):
         assert rec["z"]["commanded"] is None and rec["z"]["reported"] == pytest.approx(im["z"])
         assert rec["exposure"]["start_after_request"] is False      # capture said nothing about it
         assert "no constant-force control" in rec["force"]["mode"]
+
+
+def test_a_failed_m114_is_named_as_the_streamed_z(rig, monkeypatch):
+    """Review 2026-12-14: when M114 failed the streamed Z was used but the record said M114."""
+    axis, gauge = rig
+    res = touch_mod.TouchResult()
+    trace = touch_mod._Tracer(res, gauge)
+    monkeypatch.setattr(touch_mod, "_live_z", lambda g: 1.234)
+    assert touch_mod._stopped_z(gauge, trace) == pytest.approx(axis.z_at(axis.clock.monotonic()), abs=1e-3)
+    assert res.z_source == "M114 after the stop"
+
+    def broken():
+        raise touch_mod.PrinterError("Could not parse M114 response")
+
+    monkeypatch.setattr(touch_mod, "_z", broken)
+    assert touch_mod._stopped_z(gauge, trace) == 1.234
+    assert res.z_source == trace.z_source == "streamed metrics Z (M114 failed after the stop)"
+
+
+def test_executor_acquisition_times_use_the_acquisition_clock(rig, monkeypatch):
+    axis, gauge = rig
+    gauge.last_sample_pc = None
+    im, rec, seen = image_run(rig, gauge, capture_s=0.1)
+    assert "perf_counter" in rec["clock"]

@@ -139,3 +139,28 @@ def test_write_never_creates_the_folder_or_overwrites_a_manifest(tmp_path):
     with pytest.raises(rm.ManifestError, match="already holds"):
         rm.write(run, build(tmp_path, run_id="other"))
     assert (run / rm.FILE_NAME).read_text() == before
+
+
+def test_load_cell_verification_and_the_scale_in_use(tmp_path):
+    cal = tmp_path / "calibration.json"
+    cal.write_text('{"scale": 0.9}')
+    lc = rm.build(run_id="r", started=datetime(2026, 1, 1), software={}, load_cell_path=cal,
+                  effective_scale=1.0)["calibration"]["load_cell"]
+    assert lc["verified"] is True and lc["problem"] is None
+    assert lc["effective_scale"] == 1.0 and lc["scale_mismatch"] is True
+    lc = rm.build(run_id="r", started=datetime(2026, 1, 1), software={},
+                  load_cell_path=tmp_path / "none.json")["calibration"]["load_cell"]
+    assert lc["verified"] is False and "no valid" in lc["problem"] and lc["scale_mismatch"] is False
+
+
+def test_manifest_says_where_the_data_come_from():
+    data = rm.build(run_id="r", started=datetime(2026, 1, 1), software={})
+    assert data["acquisition_source"] == "printer" and data["schema_version"] == 2
+
+
+def test_sensor_polymer_is_one_free_text_field():
+    data = rm.build(run_id="r", started=datetime(2026, 1, 1), software={},
+                    sensor={"sensor_id": "A", "sensor_polymer": "Ecoflex 00-30, batch 7\n2.0 mm, cured 4 h at 23 C"})
+    assert data["sensor"]["sensor_polymer"] == "Ecoflex 00-30, batch 7\n2.0 mm, cured 4 h at 23 C"
+    empty = rm.build(run_id="r", started=datetime(2026, 1, 1), software={}, sensor={"sensor_polymer": ""})
+    assert empty["sensor"]["sensor_polymer"] is None and "sensor.sensor_polymer" in empty["unknown"]

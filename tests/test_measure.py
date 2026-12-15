@@ -53,8 +53,8 @@ def test_mnist_measure_has_help_for_each_input(qtbot):
         "About Protocol", "About Random touch count", "About Random seed", "About Grid rows", "About Grid columns", "About Grid spacing",
         "About Bed clearance margin", "About Z uncertainty", "About XY uncertainty", "About Max force",
         "About Down per step", "About Steps", "About Hover height", "About Fast approach", "About Slow last part",
-        "About Slow speed", "About Photo settle time", "About Material", "About Specimen", "About Sensor",
-        "About Notes", "About Holder compensation",
+        "About Slow speed", "About Photo settle time", "About Reference photos", "About Material", "About Specimen", "About Sensor",
+        "About Notes", "About Sensor polymer", "About Holder compensation",
     }
     assert not box.grid_rows.isEnabled()
     assert help_buttons["About Grid rows"].isEnabled()
@@ -144,13 +144,17 @@ def test_step_needs_a_first_touch_then_counts_the_indentation(win, plate):
     part = win._hover_target.part_id
     win.measure.touch_btn.click()
     msg(win, "touch_done", ok=True, status="ok", message="The sensor touches the object.", z=93.2, force_g=8.0)
-    assert win._photo_tag() == {"object": part, "depth_mm": 0.0, "force_g": 8.0}
+    tag = win._photo_tag()
+    assert {k: tag[k] for k in ("object", "depth_mm", "force_g")} == {"object": part, "depth_mm": 0.0, "force_g": 8.0}
+    assert tag["force_time_basis"] == "touch_done received" and tag["force_age_s"] < 1.0
 
     win.measure.step_btn.click()
     assert win.server.steps == [(0.1, 300.0)] and not win.measure.step_btn.isEnabled()
     msg(win, "touch_done", ok=True, status="ok", message="", z=93.1, force_g=18.0)
     msg(win, "force", g=18.4)                                       # live force at the photo moment
-    assert win._photo_tag() == {"object": part, "depth_mm": pytest.approx(0.1), "force_g": 18.4}
+    tag = win._photo_tag()
+    assert {k: tag[k] for k in ("object", "depth_mm", "force_g")} == \
+        {"object": part, "depth_mm": pytest.approx(0.1), "force_g": 18.4}
     win._live_force_at -= 5.0                                       # the force stream stopped 5 s ago
     stale = win._photo_tag()                                        # not labelled with the old 18.4 g
     assert stale["force_g"] != stale["force_g"] and stale["force_stale"] is True    # NaN

@@ -159,6 +159,23 @@ class CameraSettingsResult:
     exposure_limits_us: tuple[float, float] | None = None
     gain_unit: str | None = None
     error: str = ""
+    readback: bool = False      # exposure_us / gain were read back from the device (else: the request)
+
+
+def device_identity(cam):
+    """{"model", "serial"} of an open camera from whatever its backend exposes (None when unknown)."""
+    def first(*getters):
+        for get in getters:
+            try:
+                value = get()
+            except Exception:       # noqa: BLE001  a backend without that attribute
+                continue
+            if value not in (None, ""):
+                return str(value)
+        return None
+    info = getattr(getattr(cam, "_camera", None), "info", None) or getattr(cam, "info", None)
+    return {"model": first(lambda: cam.model, lambda: info.model, lambda: info.model_name, lambda: cam.model_name),
+            "serial": first(lambda: cam.serial, lambda: info.serial, lambda: cam.serial_number)}
 
 
 class CameraFeed:
@@ -178,6 +195,8 @@ class CameraFeed:
         self._grabs = []                 # [callback, frames to skip]: full frames asked for in memory
         self._lock = threading.Lock()
         self._settings = {}              # exposure_us / gain to apply (again after every reconnect)
+        self._applied = CameraSettingsResult(0)   # what the last configuration achieved (capture records)
+        self._device = None              # {"model", "serial"} of the open camera, when it says
         self._settings_changed = False
         self._settings_revision = 0
         self.connected = False
@@ -241,16 +260,40 @@ class CameraFeed:
             return self._captures.pop(str(path), None)
 
     def _note_capture(self, path, requested, start_after, cam, metadata=None):
+        """Review 2026-12-14: exposure_us was the REQUESTED value whenever the frame did not report
+        one, also after the device refused it. Now: exposure_us = what the frame reported (else
+        null), exposure_us_requested = the panel's request, exposure_us_applied = the device's
+        readback when the backend gives one (else null), settings_error = why configuring failed."""
         info = dict(metadata if metadata is not None else (getattr(cam, "_last_frame_info", None) or {}))
         camera = {k: info[k] for k in CAMERA_INFO_KEYS if k in info}
         with self._lock:
-            exposure = self._settings.get("exposure_us")
-            self._captures[str(path)] = {"requested_mono_s": requested, "frame_mono_s": acq_now(),
-                                         "start_after_request": start_after,
-                                         "exposure_us": info.get("exposure_us", exposure),
-                                         "camera": camera or None}
+            applied = self._applied
+            record = {"requested_mono_s": requested, "frame_mono_s": acq_now(),
+                      "start_after_request": start_after,
+                      "exposure_us": info.get("exposure_us"),
+                      "exposure_us_requested": self._settings.get("exposure_us"),
+                      "exposure_us_applied": applied.exposure_us if applied.readback and not applied.error else None,
+                      "gain_requested": self._settings.get("gain"),
+                      "gain_applied": applied.gain if applied.readback and not applied.error else None,
+                      "gain_unit": applied.gain_unit,
+                      "settings_error": applied.error or None,
+                      "device": dict(self._device) if self._device else None,
+                      "camera": camera or None}
+            self._captures[str(path)] = record
             while len(self._captures) > MAX_CAPTURE_INFO:
                 self._captures.pop(next(iter(self._captures)))
+
+    def camera_state(self):
+        """For run_manifest.json: requested vs applied settings, the last configuration error and the
+        device identity (nulls where unknown)."""
+        with self._lock:
+            a = self._applied
+            return {"exposure_us_requested": self._settings.get("exposure_us"),
+                    "gain_requested": self._settings.get("gain"),
+                    "exposure_us_applied": a.exposure_us if a.readback and not a.error else None,
+                    "gain_applied": a.gain if a.readback and not a.error else None,
+                    "gain_unit": a.gain_unit, "readback": a.readback, "settings_error": a.error or None,
+                    "device": dict(self._device) if self._device else None}
 
     def set_settings(self, exposure_us=None, gain=None):
         """Queue exposure (us) and gain for the feed thread and return the request revision."""
@@ -274,7 +317,8 @@ class CameraFeed:
                                                      gain=settings.get("gain"))
             except Exception as e:
                 return CameraSettingsResult(revision, error=str(e) or type(e).__name__)
-            return CameraSettingsResult(revision, applied.exposure_us, applied.gain, limits, applied.gain_unit)
+            return CameraSettingsResult(revision, applied.exposure_us, applied.gain, limits, applied.gain_unit,
+                                        readback=True)
 
         problems = []
         for key, setter in (("exposure_us", "set_exposure"), ("gain", "set_gain")):
@@ -316,8 +360,12 @@ class CameraFeed:
                         continue
                     last_error = None
                     self._settings_changed = True
+                    with self._lock:
+                        self._device = device_identity(cam)
                 if self._settings_changed:
                     applied = self._apply_settings(cam)
+                    with self._lock:
+                        self._applied = applied
                     self._set_state(True, f"Camera connected; not configured: {applied.error}"
                                     if applied.error else "Camera connected")
                 try:

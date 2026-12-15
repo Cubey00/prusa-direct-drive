@@ -47,7 +47,9 @@ from dataclasses import dataclass
 from datetime import datetime
 
 SCHEMA = "prusa-direct-drive/acquisition"
-SCHEMA_VERSION = 2              # 2: no valid / invalid_reason / label_force_g / limits
+SCHEMA_VERSION = 3              # 2: no valid / invalid_reason / label_force_g / limits; 3: exposure request/readback
+CAMERA_SETTING_KEYS = ("exposure_us_requested", "exposure_us_applied", "gain_requested", "gain_applied",
+                       "gain_unit", "settings_error", "device")
 
 FORCE_MODE_NOTE = ("stop-at-target: the press stops (M410) when the target is reached and the bed "
                    "stands still during the exposure; the force is not regulated (no constant-force "
@@ -161,7 +163,9 @@ def record(*, source, requested, completed, completed_event, force_before, force
             "bounds_verified": False,
             "note": ("host request/completion are bounds, not the measured exposure time"
                      + ("" if start_after_request else "; the exposure may have started before the request")),
-            "exposure_us": cam.pop("exposure_us", None),
+            "exposure_us": cam.pop("exposure_us", None),       # as the frame reported it (null: did not say)
+            # schema 3: the request, the device's readback and any configuration error, apart
+            **{k: cam.pop(k, None) for k in CAMERA_SETTING_KEYS},
             "camera": cam or None,
         },
         "move_ended": None if move_ended is None else dict(stamp(move_ended), basis=move_ended_basis),

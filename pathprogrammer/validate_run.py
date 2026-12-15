@@ -32,7 +32,7 @@ PROCEDURE = "procedure.json"
 MANIFEST = "run_manifest.json"
 RUN_LOG = "run_log.json"
 IMAGES = "images.json"
-MANIFEST_SCHEMA_VERSIONS = (1,)
+MANIFEST_SCHEMA_VERSIONS = (1, 2)
 IMAGE_SUFFIXES = (".tif", ".tiff", ".fits", ".fit")
 PROCEDURE_KEYS = ("start", "end", "result", "points", "photos", "max_force_g", "step_mm", "steps_per_part")
 PROCEDURE_PHOTO_KEYS = ("file", "point", "indentation_mm", "force_g")
@@ -300,6 +300,17 @@ def _float(text):
     return v if math.isfinite(v) else None
 
 
+def _check_attempts(photos, failed, report):
+    """attempt_id (since 2026-12-14) is unique over photos and failed_photos of the run."""
+    seen = {}
+    for p in list(photos) + list(failed):
+        if isinstance(p, dict) and p.get("attempt_id") is not None:
+            if p["attempt_id"] in seen:
+                report.error(PROCEDURE, f"attempt_id {p['attempt_id']} is used by {seen[p['attempt_id']]} "
+                                        f"and {p.get('file')}")
+            seen[p["attempt_id"]] = p.get("file")
+
+
 def _check_csv(folder, photos, report, new_format):
     path = folder / run_status.CSV_NAME
     if not path.exists():
@@ -420,13 +431,26 @@ def check_procedure(folder, report):
         expected = run_status.final_status(data.get("result"), "ok", points, photos, failed, data.get("log_error"))
         if expected != "complete":
             report.error(PROCEDURE, f"status is 'complete' but the records say '{expected}'")
+        if (data.get("acquisition_schema") or 0) >= 2:        # traces exist since acquisition schema 2
+            lacking = run_status.missing_traces(points)
+            if lacking:
+                report.error(PROCEDURE, "status is 'complete' but point(s) "
+                             + ", ".join(str(r.get("point")) for r in lacking) + " have no force_trace")
+    if status == "running" and data.get("finishing"):
+        report.warn(PROCEDURE, "the run ended its measuring but was interrupted while finishing "
+                               "(retract / final force traces / final write)")
     if data.get("log_error"):
         report.error(PROCEDURE, f"a log write failed during the run: {data['log_error']}")
     if c["photos_invalid"]:
         report.warn(PROCEDURE, f"{c['photos_invalid']} photo(s) were not saved (listed under failed_photos)")
     _check_force_traces(points, report)
+    _check_attempts(photos, failed, report)
     _check_csv(folder, photos, report, new_format)
-    referenced = {str(p.get("file")) for p in photos + failed if isinstance(p, dict)}
+    late = data.get("late_photos") if isinstance(data.get("late_photos"), list) else []
+    if late:
+        report.warn(PROCEDURE, f"{len(late)} photo(s) were saved after the run ended (late_photos): kept for "
+                               "review, not part of the run's data")
+    referenced = {str(p.get("file")) for p in photos + failed + late if isinstance(p, dict)}
     extra = sorted(f.name for f in folder.iterdir()
                    if f.is_file() and f.suffix.lower() in IMAGE_SUFFIXES and f.name not in referenced)
     if extra:
@@ -459,6 +483,34 @@ def _check_force_traces(points, report):
 
 
 # ---------------- point executor ----------------
+
+def _check_targets(pt, status, report):
+    """run_log.json points[].targets (touch.TARGET_OUTCOMES): one entry per planned image target,
+    reconciled with the plan and the images. Older runs have no targets: nothing to check."""
+    targets = pt.get("targets")
+    if targets is None:
+        return
+    where = f"point {pt.get('index')}"
+    if not isinstance(targets, list):
+        report.error(RUN_LOG, f"{where}: targets is not a list")
+        return
+    planned = pt.get("targets_planned")
+    if isinstance(planned, int) and planned != len(targets):
+        report.error(RUN_LOG, f"{where}: {planned} image targets planned but {len(targets)} accounted for")
+    imaged = sum(1 for t in targets if isinstance(t, dict) and t.get("image"))
+    if imaged != len(pt.get("images") or []) and pt.get("status") == "ok":
+        report.error(RUN_LOG, f"{where}: {imaged} targets say imaged but the point lists "
+                              f"{len(pt.get('images') or [])} images")
+    missed = [t for t in targets if isinstance(t, dict) and t.get("outcome") != "captured"]
+    if missed:
+        text = ", ".join(f"{t.get('requested')} {t.get('unit', '')} {t.get('outcome')}".replace("  ", " ")
+                         for t in missed[:5])
+        if status == "complete":
+            report.error(RUN_LOG, f"status is 'complete' but {where} has {len(missed)} target(s) not "
+                                  f"captured at the target: {text}")
+        else:
+            report.warn(RUN_LOG, f"{where}: {len(missed)} image target(s) not captured at the target: {text}")
+
 
 def check_executor(folder, report):
     report.kind = "executor_run"
@@ -498,6 +550,16 @@ def check_executor(folder, report):
             report.error(RUN_LOG, f"missing keys: {', '.join(missing)}")
         status = log.get("status")
         _check_run_id(log.get("run_id"), "run_id" in log, folder, RUN_LOG, report)
+        source = log.get("acquisition_source")
+        if source == "simulated":
+            report.warn(RUN_LOG, "SIMULATED run (acquisition_source 'simulated'): synthetic images and "
+                                 "made-up forces; not measurement data")
+        elif source != "printer":
+            report.warn(RUN_LOG, f"origin unknown (acquisition_source {source!r}; runs before 2026-12-14 "
+                                 "do not say): physical or simulated cannot be told from the folder")
+        if isinstance(index, dict) and "acquisition_source" in index and index["acquisition_source"] != source:
+            report.error(IMAGES, f"acquisition_source {index['acquisition_source']!r} differs from "
+                                 f"{RUN_LOG}'s {source!r}")
         if log.get("outcome") is None:
             report.error(RUN_LOG, "outcome is null: the run never finished (interrupted)")
         elif status is None:
@@ -518,6 +580,7 @@ def check_executor(folder, report):
             for name in pt.get("images") or []:
                 if name not in listed:
                     report.error(RUN_LOG, f"point {pt.get('index')} refers to {name}, which is not in {IMAGES}")
+            _check_targets(pt, status, report)
     elif log is not None:
         report.error(RUN_LOG, "is not a JSON object")
     if invalid:
@@ -534,8 +597,108 @@ def check_executor(folder, report):
 
 # ---------------- entry ----------------
 
-def validate(folder):
-    """A Report for the run folder (read only)."""
+# ---------------- --strict: is the folder fit for analysis? ----------------
+
+def decode_problem(path):
+    """Why the image's pixel data cannot be decoded (None when it can). TIFF with tifffile, FITS with
+    astropy; 'not decoded (...)' when the library is not installed."""
+    suffix = path.suffix.lower()
+    try:
+        if suffix in (".tif", ".tiff"):
+            import logging
+            import tifffile
+            logging.getLogger("tifffile").setLevel(logging.ERROR)    # its own warnings: the answer is ours
+            data = tifffile.imread(path)
+        elif suffix in (".fits", ".fit"):
+            from astropy.io import fits
+            with fits.open(path, memmap=False) as hdul:
+                data = hdul[0].data
+        else:
+            return None
+    except ImportError as e:
+        return f"not decoded ({e.name} is not installed)"
+    except Exception as e:          # noqa: BLE001  any decoder failure is the answer
+        return f"pixel data cannot be decoded ({type(e).__name__}: {e})"
+    if data is None or getattr(data, "size", 0) == 0:
+        return "pixel data cannot be decoded (no image data in the file)"
+    return None
+
+
+def _image_files(folder, report):
+    if report.kind == "measure_procedure":
+        data = _quiet_json(folder / PROCEDURE) or {}
+        return [folder / str(p.get("file")) for p in data.get("photos") or [] if isinstance(p, dict)]
+    index = _quiet_json(folder / IMAGES) or {}
+    return [folder / str(e.get("file")) for e in index.get("images") or []
+            if isinstance(e, dict) and e.get("valid") is not False]
+
+
+def _quiet_json(path):
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+
+
+def strict_checks(folder, report):
+    """Extra checks before the data are analysed (python -m pathprogrammer.validate_run --strict):
+    the default check stays light and accepts older folders; this one asks whether every planned
+    measurement is accounted for and readable. Errors here mean: do not analyse without a look."""
+    where = "strict"
+    manifest = _quiet_json(folder / MANIFEST)
+    if report.kind == "measure_procedure":
+        data = _quiet_json(folder / PROCEDURE) or {}
+        if not (folder / MANIFEST).exists():
+            report.error(where, f"no {MANIFEST}: settings, calibration and identity of this run are unknown")
+        points = [r for r in data.get("points") or [] if isinstance(r, dict)]
+        planned = ((manifest or {}).get("procedure") or {}).get("points_planned")
+        if isinstance(planned, int) and planned != len(points):
+            report.error(where, f"{planned} parts planned but {len(points)} have a record")
+        for r in points:
+            skipped = r in run_status.skipped(points)
+            if skipped or r.get("result") in (None, "started"):
+                continue
+            tr = r.get("force_trace")
+            if not isinstance(tr, dict) or not tr.get("samples"):
+                report.error(where, f"point {r.get('point')}: no force trace samples")
+        lc = ((manifest or {}).get("calibration") or {}).get("load_cell") or {}
+        if manifest and manifest.get("schema_version", 1) >= 2:
+            if lc.get("verified") is False:
+                report.error(where, f"load cell scale not verified: {lc.get('problem')}")
+            if lc.get("scale_mismatch"):
+                report.error(where, f"the calibrator used scale {lc.get('effective_scale')} but "
+                                    f"calibration.json says {lc.get('scale')}")
+        else:
+            report.warn(where, "manifest older than schema 2: load cell verification and camera readback unknown")
+    elif report.kind == "executor_run":
+        log = _quiet_json(folder / RUN_LOG) or {}
+        source = log.get("acquisition_source")
+        if source != "printer":
+            report.error(where, f"acquisition_source is {source!r}, not 'printer': not measurement data")
+        program = (log.get("program") or {}).get("points") or []
+        logged = [p for p in log.get("points") or [] if isinstance(p, dict)]
+        if program and len(logged) != len(program):
+            report.error(where, f"{len(program)} points planned but {len(logged)} have a record")
+        for pt, planned in zip(logged, program):
+            if isinstance(planned, dict) and (planned.get("image_step") or 0) > 0 and pt.get("targets") is None:
+                report.error(where, f"point {pt.get('index')}: image targets planned but none accounted for "
+                                    "(run from before 2026-12-14)")
+    decoded = 0
+    for path in _image_files(folder, report):
+        if not path.exists():
+            continue                    # already an error of the normal check
+        problem = decode_problem(path)
+        if problem and problem.startswith("not decoded"):
+            report.warn(where, f"{path.name}: {problem}")
+        elif problem:
+            report.error(where, f"{path.name}: {problem}")
+        else:
+            decoded += 1
+    report.summary["images_decoded"] = decoded
+
+
+def validate(folder, strict=False):
+    """A Report for the run folder (read only). strict: also strict_checks (fit for analysis?)."""
     folder = Path(folder)
     report = Report(folder)
     if not folder.is_dir():
@@ -551,6 +714,9 @@ def validate(folder):
         if (folder / MANIFEST).exists():
             report.kind = "measure_procedure"
             report.errors[-1]["message"] += f": {MANIFEST} is there, so the run stopped before its first log"
+        return report
+    if strict:
+        strict_checks(folder, report)
     return report
 
 
@@ -560,8 +726,11 @@ def main(argv=None):
                                              "without changing it.")
     ap.add_argument("folder", type=Path, help="the run folder")
     ap.add_argument("--json", action="store_true", help="print the report as JSON")
+    ap.add_argument("--strict", action="store_true",
+                    help="also check fitness for analysis: manifest present, planned vs recorded parts and "
+                         "targets, force traces, verified load cell, physical origin, image pixel data decoded")
     args = ap.parse_args(argv)
-    report = validate(args.folder)
+    report = validate(args.folder, strict=args.strict)
     print(json.dumps(report.to_dict(), indent=2) if args.json else report.text())
     if report.kind is None:
         return 2

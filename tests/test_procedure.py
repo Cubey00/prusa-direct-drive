@@ -229,6 +229,14 @@ def test_max_force_ends_that_part_and_goes_on(run, qtbot):
     assert len(w.server.steps) == 1                         # no more steps on point 1
     data = json.loads((w._shots[0].parent / "procedure.json").read_text())
     assert data["points"][0]["result"] == "max force 150 g reached" and data["photos"][-1]["at_max_force"]
+    # review 2026-12-14: the contact and the limit photo both said step 0; now each is its own attempt
+    first, limit = data["photos"][0], data["photos"][1]
+    assert (first["phase"], limit["phase"]) == ("contact", "limit")
+    assert first["attempt_id"] != limit["attempt_id"] and limit["completed_steps"] == 0
+    row = (w._shots[0].parent / "measurements.csv").read_text().splitlines()
+    header, last = row[0].split(";"), row[2].split(";")
+    assert header[-4:] == ["attempt_id", "phase", "at_max_force", "z_travel_mm"]
+    assert last[-3:-1] == ["limit", "1"] and float(last[-1]) == pytest.approx(0.15)
 
 
 def test_a_part_without_contact_is_skipped(run, qtbot):
@@ -422,7 +430,7 @@ def test_procedure_writes_run_manifest_before_moving(run, qtbot):
     (manifest_file,) = w.photo.folder().glob("*/run_manifest.json")
     folder = manifest_file.parent
     data = json.loads(manifest_file.read_text())
-    assert data["schema_version"] == 1 and data["run"]["id"] == folder.name
+    assert data["schema_version"] == 2 and data["run"]["id"] == folder.name
     assert data["sensor"]["material_id"] == "PETG batch 3" and data["sensor"]["specimen_id"] == "plate 01"
     assert data["sensor"]["sensor_id"] is None and "sensor.sensor_id" in data["unknown"]
     assert data["acquisition"]["capture_format"] == "TIFF"
@@ -435,7 +443,7 @@ def test_procedure_writes_run_manifest_before_moving(run, qtbot):
     reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
     save_photo(w, qtbot, 1)
     proc = json.loads((folder / "procedure.json").read_text())
-    assert proc["manifest"] == {"file": "run_manifest.json", "schema_version": 1}
+    assert proc["manifest"] == {"file": "run_manifest.json", "schema_version": 2}
     assert json.loads(manifest_file.read_text()) == data                     # written once, not rewritten
     w._procedure_finish("Test complete", "ok", retract=False)
 
@@ -489,7 +497,49 @@ def test_a_complete_run_says_complete_and_csv_matches_procedure_json(run, qtbot)
     assert [ln.split(";")[0] for ln in lines[1:]] == [p["file"] for p in data["photos"]]
     report = _validate(folder)
     assert report.ok and not report.warnings, report.text()
-    assert folder not in w.photo.log_owned
+    assert folder in w.photo.log_owned          # stays owned: a late save never appends a panel row
+
+
+def test_the_file_is_not_complete_while_the_retract_is_pending(run, qtbot):
+    """Review 2026-12-14: during the final retract procedure.json said 'complete' while the last
+    point's force trace was not stored yet; a crash there left a 'complete' run with missing data."""
+    w = run
+    start(w, steps=1)
+    reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
+    folder = save_photo(w, qtbot, 1).parent
+    do_steps(w, qtbot, 1, first_photo=1)
+    reach_and_touch(w, qtbot, "point 2", n_gotos=2, n_creeps=2)
+    save_photo(w, qtbot, 3)
+    do_steps(w, qtbot, 1, first_photo=3, steps_before=1)
+    wait(qtbot, lambda: len(w.server.gotos) == 3)               # the retract is under way
+    data = json.loads((folder / "procedure.json").read_text())
+    assert data["status"] == "running" and data["finishing"] is True
+    assert "force_trace" not in data["points"][-1]               # the trace of the last part is not in yet
+    report = _validate(folder)
+    assert not report.ok                                         # an interrupted file is never complete
+    msg(w, "goto_done", label="point 2", ok=True, message="")
+    wait(qtbot, lambda: w._proc is None)
+    data = json.loads((folder / "procedure.json").read_text())
+    assert data["status"] == "complete" and "finishing" not in data
+    assert data["retract"]["ok"] is True
+    assert all("force_trace" in r for r in data["points"])
+
+
+def test_a_failed_retract_is_recorded_but_keeps_the_status(run, qtbot):
+    w = run
+    start(w, steps=1)
+    reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
+    folder = save_photo(w, qtbot, 1).parent
+    do_steps(w, qtbot, 1, first_photo=1)
+    reach_and_touch(w, qtbot, "point 2", n_gotos=2, n_creeps=2)
+    save_photo(w, qtbot, 3)
+    do_steps(w, qtbot, 1, first_photo=3, steps_before=1)
+    wait(qtbot, lambda: len(w.server.gotos) == 3)
+    msg(w, "goto_done", label="point 2", ok=False, message="Move refused")
+    wait(qtbot, lambda: w._proc is None)
+    data = json.loads((folder / "procedure.json").read_text())
+    assert data["status"] == "complete"
+    assert data["retract"]["ok"] is False and "Move refused" in data["retract"]["message"]
 
 
 def test_a_failed_photo_save_is_invalid_and_fails_the_run(run, qtbot):
@@ -527,7 +577,11 @@ def test_an_empty_photo_file_is_not_a_valid_photo(run, qtbot):
     w.photo.photoSaved.emit(w._shots[0], None)
     data = json.loads((w._shots[0].parent / "procedure.json").read_text())
     assert data["photos"] == [] and data["failed_photos"][0]["invalid_reason"].endswith("is empty")
-    assert data["status"] == "failed"
+    assert data["status"] == "running" and data["finishing"]      # final status after the retract
+    wait(qtbot, lambda: len(w.server.gotos) == 2)
+    msg(w, "goto_done", label="point 1", ok=True, message="")
+    wait(qtbot, lambda: w._proc is None)
+    assert json.loads((w._shots[0].parent / "procedure.json").read_text())["status"] == "failed"
 
 
 def test_a_stale_force_photo_is_a_valid_image_with_its_reason(run, qtbot):
@@ -544,7 +598,7 @@ def test_a_stale_force_photo_is_a_valid_image_with_its_reason(run, qtbot):
     stale = data["photos"][1]
     assert stale["valid"] is True and stale["force_g"] is None and "5.0 s old" in stale["force_note"]
     assert "label_valid" not in stale and data["photos_valid"] == 2
-    assert data["status"] == "complete"                     # the software does not judge force labels
+    assert data["status"] == "complete", data.get("status_reasons")  # the software does not judge force labels
     row = (folder / "measurements.csv").read_text().splitlines()[2].split(";")
     assert row[4] == ""                                     # no force value: left empty
     report = _validate(folder)
@@ -635,6 +689,33 @@ def test_stop_is_aborted_and_an_unfinished_run_is_flagged(run, qtbot):
     assert report.ok and any("aborted" in x["message"] for x in report.warnings), report.text()
 
 
+def test_a_save_after_stop_is_a_late_photo_not_a_csv_row(run, qtbot):
+    """Review 2026-12-14: a save that finished after STOP appended a 5-column manual row under the
+    procedure's 10-column header, while procedure.json listed no photo."""
+    w = run
+    start(w, steps=3)
+    reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
+    folder = save_photo(w, qtbot, 1).parent
+    wait(qtbot, lambda: len(w.server.steps) == 1)
+    msg(w, "touch_done", ok=True, status="ok", message="", z=93.1, force_g=40.0)
+    msg(w, "force", g=40.5)
+    wait(qtbot, lambda: len(w._shots) == 2)                # the 2nd photo is in flight ...
+    w.stop()                                               # ... when STOP is pressed
+    late = w._shots[1]
+    late.write_bytes(b"II*\x00" + bytes(16))
+    w.photo.photoSaved.emit(late, None)                    # the camera finishes it anyway
+    data = json.loads((folder / "procedure.json").read_text())
+    assert data["status"] == "aborted" and [p["file"] for p in data["photos"]] == [w._shots[0].name]
+    (rec,) = data["late_photos"]
+    assert rec["file"] == late.name and rec["late"] is True and rec["valid"] is True
+    assert rec["phase"] == "press" and rec["point"] == 1
+    lines = (folder / "measurements.csv").read_text().splitlines()
+    assert len(lines) == 2 and late.name not in "\n".join(lines)             # header + the 1st photo only
+    report = _validate(folder)
+    assert report.ok and any("after the run ended" in x["message"] for x in report.warnings), report.text()
+    assert not any("in no record" in x["message"] for x in report.warnings)
+
+
 # ---------------- slide after the deepest touch ----------------
 
 def do_slides(w, qtbot, first_photo, before=0):
@@ -686,7 +767,8 @@ def test_slide_after_the_deepest_touch_four_photos_and_back_to_the_middle(run, q
     assert all(p["z_travel_mm"] == pytest.approx(0.1) for p in slid[:4])
     assert all(p["acquisition"]["z"]["commanded"] is None for p in slid)      # a slide is no Z step
     csv = (folder / "measurements.csv").read_text().splitlines()
-    assert csv[0].endswith(";slide") and csv[3].endswith(";+X")
+    header, row = csv[0].split(";"), csv[3].split(";")
+    assert row[header.index("slide")] == "+X" and row[header.index("phase")] == "slide"
     report = _validate(folder)
     assert not report.errors, report.errors
     manifest = json.loads((folder / "run_manifest.json").read_text())
@@ -707,3 +789,116 @@ def test_a_failed_slide_stops_the_run(run, qtbot):
     msg(w, "goto_done", label="slide +X", ok=False, message="Slide refused: outside the travel limits.")
     wait(qtbot, lambda: w._proc is None)
     assert "Slide failed" in w.measure.status.text()
+
+
+def test_a_procedure_without_a_load_cell_calibration_does_not_start(run, qtbot, monkeypatch, tmp_path):
+    """Review 2026-12-14: with calibration.json missing, raw values were saved as grams."""
+    from pathprogrammer import run_manifest
+    w = run
+    monkeypatch.setattr(run_manifest, "LOAD_CELL_FILE", tmp_path / "none.json")
+    w.measure.proc_btn.click()
+    assert w._proc is None and not w.server.home_only
+    assert "Load cell not calibrated" in w.measure.status.text()
+    assert "Load cell not calibrated" in w._seq_problem(printing=False)
+
+
+def test_a_calibrator_with_another_scale_is_refused(run, qtbot):
+    import strain_gauge
+    w = run
+    scale, _ = strain_gauge.read_scale()
+    msg(w, "force", g=1.0, scale=scale * 2)
+    w.measure.proc_btn.click()
+    assert w._proc is None and "close the calibrator" in w.measure.status.text()
+
+
+def test_the_creep_timeout_follows_the_planned_travel():
+    """Review 2026-12-14: 10 mm at 0.02 mm/s takes 500 s, the fixed timeout was 240 s."""
+    from pathprogrammer.ui.main_window import MainWindow
+    assert MainWindow.creep_answer_ms(1.5, 4.5, 2.0, 0.1) == MainWindow.CREEP_ANSWER_MS       # short: the minimum
+    assert MainWindow.creep_answer_ms(0.0, 10.0, 2.0, 0.02) > 500_000
+
+
+def test_a_creep_timeout_sends_a_stop_and_says_it_is_not_confirmed(run, qtbot):
+    w = run
+    start(w, steps=1)
+    wait(qtbot, lambda: len(w.server.gotos) == 1)
+    msg(w, "goto_done", label="point 1", ok=True, message="")
+    wait(qtbot, lambda: len(w.server.creeps) == 1)
+    halts = w.server.halts
+    w._measure_timed_out(w._timeout_token)
+    assert w.server.halts == halts + 1
+    wait(qtbot, lambda: w._proc is None)
+    assert "NOT confirmed" in w.measure.status.text()
+
+
+def test_a_contact_over_the_max_force_takes_no_steps(run, qtbot):
+    """Review 2026-12-14: with 20 g max, a 30 g first contact had at_max_force false and the UI asked
+    for another step."""
+    w = run
+    start(w, steps=3, max_g=20.0)
+    reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1, force=30.0)
+    folder = save_photo(w, qtbot, 1).parent
+    reach_and_touch(w, qtbot, "point 2", n_gotos=2, n_creeps=2, force=5.0)
+    assert w.server.steps == []                                 # no step on point 1
+    data = json.loads((folder / "procedure.json").read_text())
+    photo, point = data["photos"][0], data["points"][0]
+    assert photo["phase"] == "contact" and photo["at_max_force"] and photo["over_max_force"]
+    assert point["result"] == "max force 20 g reached at contact" and "30.0 g" in point["decision"]
+
+
+def test_reference_photos_unloaded_before_and_recovery_after_each_part(run, qtbot):
+    """Review 2026-12-14: Measure started at first contact, which can already carry force. With
+    reference photos on, each part gets an unloaded photo while hovering and a recovery photo once
+    the sensor has lifted off again."""
+    w = run
+    w.measure.reference_photos.setChecked(True)
+    start(w, steps=1)
+    wait(qtbot, lambda: len(w.server.gotos) == 1)
+    msg(w, "force", g=0.4)
+    msg(w, "goto_done", label="point 1", ok=True, message="")
+    unloaded = save_photo(w, qtbot, 1)                         # before the creep
+    assert len(w.server.creeps) == 0 or "_unloaded_" in unloaded.name
+    wait(qtbot, lambda: len(w.server.creeps) == 1)
+    msg(w, "touch_done", ok=True, status="ok", message="touch", z=93.2, force_g=8.0)
+    msg(w, "force", g=8.3)
+    save_photo(w, qtbot, 2)
+    do_steps(w, qtbot, 1, first_photo=2)
+    wait(qtbot, lambda: len(w.server.gotos) == 2)              # lifts off point 1 ...
+    assert w.server.gotos[-1][0] == "point 1"
+    msg(w, "force", g=0.2)
+    msg(w, "goto_done", label="point 1", ok=True, message="")
+    recovery = save_photo(w, qtbot, 4)                         # ... for the recovery photo
+    wait(qtbot, lambda: len(w.server.gotos) == 3)              # then on to point 2
+    assert w.server.gotos[-1][0] == "point 2"
+    w.stop()
+    folder = unloaded.parent
+    data = json.loads((folder / "procedure.json").read_text())
+    phases = [(p["phase"], p["point"]) for p in data["photos"]]
+    assert phases == [("unloaded", 1), ("contact", 1), ("press", 1), ("recovery", 1)]
+    assert "_unloaded_" in unloaded.name and "_recovery_" in recovery.name
+    ref = data["photos"][0]
+    assert ref["reference"] is True and ref["indentation_mm"] is None and ref["force_g"] == pytest.approx(0.4)
+    assert "acquisition" in ref and data["reference_photos"] is True
+    assert data["points"][0]["photos"] == 4 and data["points"][0]["result"] == "all 1 steps done"
+    assert not _validate(folder).errors
+
+
+def test_procedure_export_keeps_failed_and_late_photos(run, qtbot, tmp_path):
+    from pathprogrammer import export_run
+    w = run
+    w.measure.sensor_id.setText("A")
+    w.measure.sensor_polymer.setText("Ecoflex 00-30\nbatch 7")
+    start(w, steps=3)
+    reach_and_touch(w, qtbot, "point 1", n_gotos=1, n_creeps=1)
+    folder = save_photo(w, qtbot, 1).parent
+    wait(qtbot, lambda: len(w.server.steps) == 1)
+    msg(w, "touch_done", ok=True, status="ok", message="", z=93.1, force_g=40.0)
+    msg(w, "force", g=40.5)
+    wait(qtbot, lambda: len(w._shots) == 2)
+    w.stop()
+    w._shots[1].write_bytes(b"II*\x00" + bytes(16))
+    w.photo.photoSaved.emit(w._shots[1], None)
+    rows = export_run.rows_for(folder)
+    assert [(r["phase"], r["outcome"]) for r in rows] == [("contact", "saved"), ("press", "late")]
+    assert rows[0]["sensor_id"] == "A" and rows[0]["sensor_polymer"] == "Ecoflex 00-30\nbatch 7"
+    assert rows[0]["origin"] == "printer" and rows[0]["status"] == "aborted"

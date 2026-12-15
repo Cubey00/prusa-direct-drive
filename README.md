@@ -527,6 +527,8 @@ The **Measure** box (right column):
 | **Do whole measuring procedure** | Everything automatically, for **every part on the plate** (see below). |
 | Max force / Down per step / Steps | Settings of the procedure (default 300 g, max 1000 g; 0.1 mm; 10 steps). |
 | Material / Specimen / Sensor / Notes | Free text: what is measured, with which sensor assembly. Saved in every run's `run_manifest.json`; an empty field is recorded as unknown. |
+| Sensor polymer | One free-text box for the polymer of the sensor on the head: write whatever is relevant (formulation, batch, thickness, cure, age, conditioning, temperature / humidity...). Saved as `sensor.sensor_polymer` in every run's `run_manifest.json` and in a touch program's `run_log.json`. It stays for the next run: **update it when the sensor is swapped** (the Printer activity log shows the sensor id and the first line at every run start). |
+| Reference photos | On (default): each part also gets an **unloaded** photo while the sensor hovers above it before the first touch, and a **recovery** photo once the sensor has lifted back off after its last press (phases `unloaded` / `recovery`, file names `photo_<object>_unloaded_...` / `_recovery_...`). |
 | Hover height / Fast approach / Slow last part / Slow speed | How the sensor approaches a part (default 3 mm above the top, 2 mm/s, last 1.5 mm at 0.1 mm/s). Less hover height = faster. |
 | Photo settle time | Whole measuring procedure: how long the bed stands still after each touch or step before the photo is asked for (default 1000 ms = 1 s, 0–10 000 ms; a value still at the old
 default 500 ms is moved to 1000 ms once). The force can still relax in this time: force mode stops at the target, it does not hold the force. Recorded in `procedure.json` and `run_manifest.json`. |
@@ -620,13 +622,16 @@ existing folder. The folder name is the run id (`run.id` in `run_manifest.json`)
 - `measurements.csv`: one row per photo on disk, made from the same records as `procedure.json`
   (rewritten with it, so the two always agree): `file`, `time`, `object`, `indentation_mm`,
   `force_g` (empty when the force is not known), then `point`, `step`, `valid`, `invalid_reason`
-  (1 = the image file is on disk), `slide`. The software does **not** judge whether a force label
+  (1 = the image file is on disk), `slide`, and (since 2026-12-14) `attempt_id` (unique per photo
+  in the run), `phase` (`unloaded`, `contact`, `press`, `limit`, `slide`, `recovery`),
+  `at_max_force` and `z_travel_mm`. `step` is the number of completed steps, so a limit photo can
+  share it with the photo before it: join on `attempt_id` or the file name, not on point + step. The software does **not** judge whether a force label
   is good enough: that is left to the research group that processes the data, with the facts in
   `procedure.json` (each photo's `acquisition` record and each part's whole `force_trace`). Runs
   from before 2026-12-09 also have `label_valid` / `label_invalid_reason` columns;
 - `run_manifest.json`: a snapshot of everything needed to interpret the run later, written once
   **before the head moves** (if it can't be written, the procedure does not start). Top level:
-  `schema_version` (now 1), `kind`, `run` (id = folder name, `folder_reserved: true` = the run
+  `schema_version` (now 2; 1 before 2026-12-14), `kind`, `acquisition_source`, `run` (id = folder name, `folder_reserved: true` = the run
   created that folder itself, local and UTC start), `software`
   (git `commit`, `branch`, `dirty`), `firmware` (`version`), `calibration` (`load_cell`: the whole
   `calibration.json` with its scale and sha256; `machine_settings`: the effective `[calibration]`,
@@ -694,6 +699,38 @@ times in order). It does not judge force labels. The run id must be the folder n
 their own folder (`run.folder_reserved` in `run_manifest.json`, `run_id` in `run_log.json` /
 `images.json`) a different name is an error (the folder was renamed: rename it back); for older
 folders only a warning. Exit code 0 = no errors, 1 = errors, 2 = not a run folder.
+
+**Before analysing, use `--strict`** (`python -m pathprogrammer.validate_run <folder> --strict`): it
+also requires `run_manifest.json`, compares planned parts / points / image targets with what was
+recorded, needs force trace samples for every measured part, a verified load cell scale
+(`calibration.load_cell.verified`, no `scale_mismatch`), physical origin (`acquisition_source`
+`printer`, not `simulated`) and decodes every image's pixel data (tifffile; FITS with astropy).
+The plain check stays light and accepts older folders; `--strict` errors mean: look before using.
+
+**What the files tell you since 2026-12-14** (review of the recording):
+- A run is `running` (with `finishing: true`) until its last force traces and final write are done;
+  only then does it get its final status. The retract afterwards is recorded separately
+  (`retract: {ok, message}`) and does not change the status.
+- Touch programs: every planned image target has an entry in the point's `targets` with its
+  `outcome` (`captured`, `passed` = the force was already past it, `travel_limit`,
+  `not_attempted`, `interrupted`) and what was achieved; a run with missed targets is `partial`.
+  `run_log.json` / `images.json` say `acquisition_source` (`printer` / `simulated`) and the camera's
+  requested vs read-back exposure / gain; Execute now uses Photo control's exposure and gain.
+- A photo's force age counts from when the calibrator received the sample (`force_age_s`,
+  `force_time_basis` `sample`), not from when the path programmer got it.
+- A photo save that finishes after STOP is kept under `late_photos`, never as a CSV row.
+- No force run starts without a usable `calibration.json` scale, or when the calibrator uses
+  another scale than the file (close the calibrator so it restarts).
+- A first contact already at the max force ends that part after its contact photo (no steps).
+- A contact search waits as long as its planned travel needs; on a timeout a stop is sent, and the
+  message says it is not confirmed that the bed stopped.
+
+**Export for analysis**: `python -m pathprogrammer.export_run <folder> [-o file.csv]` writes
+`export.csv` (`;`-separated): one row per photo (Measure, including failed and late ones) or per
+planned image target (touch programs, also the ones without an image), with run id, origin,
+status, the sensor identity and polymer text, point, attempt, phase, target, achieved force and
+indentation, file, time, force age, `outcome` and `reason`. Nothing is dropped: filter on
+`outcome` / `reason` / `force_age_s` for your study.
 
 **Force labels (`acquisition`)**: every procedure photo (and every image of a touch program, in
 `images.json`) has an `acquisition` record (`pathprogrammer/acquisition.py`, `schema_version` 2):

@@ -608,7 +608,7 @@ class App:
                 texts = {"ok": ok_text, "no_contact": res.message,
                          "overload": f"Too much force ({res.peak_g:.0f} g): stopped.", "aborted": "Stopped."}
                 self.link.send_touch_done(res.status == "ok", res.status, texts.get(res.status, res.message),
-                                          res.end_z, res.final_g)
+                                          res.end_z, res.final_g, z_source=res.z_source)
                 self.root.after(0, self.update_position_labels)
             finally:
                 gantry_lock.release()      # held since _wait_for_printer
@@ -659,7 +659,7 @@ class App:
                 record = None if staged is None else {"moves": res.staged_moves or [],
                                                       "stop_reason": res.stop_reason}
                 self.link.send_touch_done(res.status == "ok", res.status, texts.get(res.status, res.message),
-                                          res.end_z, res.final_g, staged=record)
+                                          res.end_z, res.final_g, staged=record, z_source=res.z_source)
                 self.root.after(0, self.update_position_labels)
             finally:
                 gantry_lock.release()      # held since _wait_for_printer

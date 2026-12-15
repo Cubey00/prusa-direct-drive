@@ -64,6 +64,9 @@ class TouchResult:
     false_alarms: int = 0          # creep: stops that turned out not to be contact (it went on)
     staged_moves: list = None      # staged press: one dict per move (see _press_staged), else None
     stop_reason: str = None        # staged press: one of indentation.STOP_REASONS, else None
+    targets: list = None           # image press: one dict per PLANNED image target (TARGET_OUTCOMES), else None
+    contact_z_source: str = None   # where contact_z came from (M114, or the streamed Z when M114 failed)
+    z_source: str = None           # the same for the last stopped Z (end_z of a creep / press step)
 
     def to_dict(self):
         return asdict(self)
@@ -111,6 +114,9 @@ def _stopped_z(gauge, trace):
             raise
         m114 = None
     trace.res.trace.append([round(time.monotonic() - trace.t0, 3), "stopped", metric, m114])
+    # review 2026-12-14: the records said M114 also when M114 failed and the streamed Z was used
+    trace.z_source = trace.res.z_source = "M114 after the stop" if m114 is not None else \
+        "streamed metrics Z (M114 failed after the stop)"
     return metric if m114 is None else m114
 
 
@@ -257,10 +263,17 @@ FORCE_BASIS = ("|force| = mean of the newest touch.FAST load cell samples (~50 m
                "is not included")
 
 
+def _acq_now():
+    """The acquisition clock (pathprogrammer/acquisition.py: time.perf_counter()). Review 2026-12-14:
+    these records used time.monotonic() while saying perf_counter; on Windows those are different
+    clocks."""
+    return time.perf_counter()
+
+
 def _sample_t(gauge):
-    """Host time of the newest load cell sample (its arrival), else now."""
-    t = getattr(gauge, "last_sample_at", None)
-    return float(t) if isinstance(t, (int, float)) and not isinstance(t, bool) else time.monotonic()
+    """Acquisition-clock time of the newest load cell sample (its arrival), else now."""
+    t = getattr(gauge, "last_sample_pc", None)
+    return float(t) if isinstance(t, (int, float)) and not isinstance(t, bool) else _acq_now()
 
 
 def _window_stats(gauge, n0):
@@ -287,11 +300,20 @@ def _image_stop(gauge, res, k, target, z, max_force_g, cancel, trace, capture, *
     before = _settled_force(gauge, res, max_force_g, cancel, trace)
     t_before = _sample_t(gauge)
     n0 = getattr(gauge, "_count", None)
-    requested = time.monotonic()
+    requested = _acq_now()
     info = capture(k, target)               # blocks for the exposure; the bed does not move
-    completed = time.monotonic()
+    completed = _acq_now()
     window = _window_stats(gauge, n0)
-    after = _settled_force(gauge, res, max_force_g, cancel, trace)
+    try:
+        after = _settled_force(gauge, res, max_force_g, cancel, trace)
+    except (PrinterError, _Abort) as e:
+        # review 2026-12-14: the frame is taken; keep it in the record with the reason the force
+        # after it is missing, then end the touch as before
+        res.images.append({"increment": k, "target": target, "force_before_g": round(before, 2),
+                           "force_after_g": None, "force_g": None,
+                           "force_after_note": f"no force after the frame: {e or res.message or res.status}",
+                           "z": z, "t": round(time.monotonic() - trace.t0, 3)})
+        raise
     t_after = _sample_t(gauge)
     info = info if isinstance(info, dict) else {}
     camera = {"exposure_us": info.get("exposure_us"), **(info.get("camera") or {})} if info else None
@@ -301,37 +323,75 @@ def _image_stop(gauge, res, k, target, z, max_force_g, cancel, trace, capture, *
         force_after=acquisition.Sample(after, t_after), force_basis=FORCE_BASIS,
         force_window=window, move_ended=moved_at, move_ended_basis="M410 / M400 done and M114 answered",
         start_after_request=bool(info.get("start_after_request")), camera=camera,
-        z_commanded=z_commanded, z_reported=z, z_reported_source="M114 after the stop",
-        contact_z=res.contact_z, contact_z_source="slow contact search of this touch (M114)")
+        z_commanded=z_commanded, z_reported=z, z_reported_source=getattr(trace, "z_source", "M114 after the stop"),
+        contact_z=res.contact_z, contact_z_source=f"slow contact search of this touch ({res.contact_z_source or 'M114'})")
     res.images.append({"increment": k, "target": target, "force_before_g": round(before, 2),
                        "force_after_g": round(after, 2), "force_g": round((before + after) / 2, 2),
                        "z": z, "t": round(time.monotonic() - trace.t0, 3), "acquisition": rec})
 
 
+# res.targets[].outcome: what happened to each planned image target (review 2026-12-14: skipped and
+# clamped targets left no trace in the data).
+#   captured       pressed to the target and imaged there
+#   passed         force mode: the force was already past the target (overshoot), no image for it
+#   travel_limit   the target lies beyond the travel limit: imaged at the limit (image set) or not at all
+#   not_attempted  the touch ended (error, STOP, telemetry) before this target
+#   interrupted    the touch ended while this target was being pressed or imaged
+TARGET_OUTCOMES = ("captured", "passed", "travel_limit", "not_attempted", "interrupted")
+
+
 def _press_images(gauge, res, mode, value, step, speed, limit_z, max_force_g, cancel, trace, capture,
                   on_status):
     """Press as a series of continuous moves, each stopped with M410 at the next image target
-    (not chunked into small steps: one G1 per image). Returns the final Z."""
+    (not chunked into small steps: one G1 per image). Returns the final Z. Every planned target gets
+    an entry in res.targets with its outcome (TARGET_OUTCOMES) and what was achieved."""
     n = int(value / step + 1e-9)
     targets = [(k, k * step) for k in range(1, n + 1)]
+    unit = "g" if mode == "force" else "mm"
+    res.targets = [{"increment": k, "requested": round(t, 6), "unit": unit, "outcome": "not_attempted",
+                    "reason": None, "image": False, "achieved_force_g": None, "achieved_z": None,
+                    "achieved_depth_mm": None} for k, t in targets]
     z = res.contact_z
-    for k, target in targets:
+    at_limit = False
+    for (k, target), entry in zip(targets, res.targets):
+        if at_limit:            # depth mode: the travel limit was reached at an earlier target
+            entry.update(outcome="travel_limit", reason=f"travel limit Z{limit_z:.3f} already reached")
+            continue
         if mode == "force":
-            if abs(_force(gauge)) >= target and res.images:        # overshoot already passed it
+            f_now = abs(_force(gauge))
+            if f_now >= target and res.images:        # overshoot already passed it
                 on_status(f"Image target {target:g} g skipped (already passed)")
+                entry.update(outcome="passed", achieved_force_g=round(f_now, 2), achieved_z=z,
+                             reason=f"force already {f_now:.1f} g before pressing to this target")
                 continue
             stop = lambda f, t=target: f >= t
             to_z = limit_z
         else:
             stop = lambda f: False
-            to_z = max(res.contact_z - target, limit_z)
+            want = res.contact_z - target
+            to_z = max(want, limit_z)
+            if want < limit_z - 1e-9:
+                at_limit = True
+                if z - limit_z <= REACH_TOL:          # already there: a second image would repeat this Z
+                    entry.update(outcome="travel_limit", achieved_z=z,
+                                 reason=f"travel limit Z{limit_z:.3f} reached before this target")
+                    continue
+        entry["outcome"] = "interrupted"            # until it is done
         r = _move_watch(gauge, res, z, to_z, speed, stop, max_force_g, cancel, trace, "press")
         if mode == "force" and r != "hit":
             res.status, res.message = "no_contact", f"{target:g} g not reached within travel limit"
+            entry.update(outcome="travel_limit", reason=res.message, achieved_force_g=round(abs(_force(gauge)), 2))
             raise _Abort
-        z = _stopped_z(gauge, trace) if r == "hit" else _z()
-        _image_stop(gauge, res, k, target, z, max_force_g, cancel, trace, capture, moved_at=time.monotonic(),
+        if r == "hit":
+            z = _stopped_z(gauge, trace)
+        else:
+            z, trace.z_source = _z(), "M114 after the move"
+        _image_stop(gauge, res, k, target, z, max_force_g, cancel, trace, capture, moved_at=_acq_now(),
                     z_commanded=None if mode == "force" else to_z)
+        entry.update(outcome="travel_limit" if at_limit else "captured", image=True,
+                     achieved_force_g=res.images[-1]["force_g"], achieved_z=z,
+                     achieved_depth_mm=round(res.contact_z - z, 4) if z is not None else None,
+                     reason=f"imaged at the travel limit Z{limit_z:.3f}, short of the target" if at_limit else None)
     # the remainder up to `value` (value not a multiple of step)
     if mode == "force":
         if abs(_force(gauge)) < value:
@@ -495,6 +555,7 @@ def creep_to_contact(gauge, contact_g=5.0, max_force_g=450.0, max_travel=15.0, f
                 res.status, res.message = "no_contact", f"No contact within {max_travel:g} mm"
                 return res
             res.contact_z = res.end_z = _stopped_z(gauge, trace)
+            res.contact_z_source = getattr(trace, "z_source", None)
             res.final_g = _settled_force(gauge, res, max_force_g, cancel, trace)
             res.status = "ok"
             return res
@@ -644,6 +705,7 @@ def touch(gauge, mode, value, touch_speed, approach_speed=2.0, contact_g=5.0, ma
 
             res.contact_z = _approach(gauge, res, res.start_z, limit_z, approach_speed, search_speed,
                                       contact_g, max_force_g, expect_z, cancel, trace, on_status)
+            res.contact_z_source = getattr(trace, "z_source", None)
             on_status(f"Contact at Z{res.contact_z:.3f}")
 
             if image_step > 0 and capture is not None:
@@ -668,6 +730,9 @@ def touch(gauge, mode, value, touch_speed, approach_speed=2.0, contact_g=5.0, ma
             _failed(res, e)
             return res
         finally:
+            for entry in res.targets or ():      # a touch that ended mid-target: was its frame taken?
+                if entry["outcome"] == "interrupted" and any(i["increment"] == entry["increment"] for i in res.images):
+                    entry["image"] = True
             trace.phase = "return"
             if res.start_z is not None and not _stop.is_set():
                 try:
