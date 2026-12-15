@@ -906,6 +906,14 @@ stays on the Results page, and **Change sweep…** there, on the motion check an
 to the sweep settings. A failed
 **Check chart** keeps its photo in `runs/focusfield/check-<time>/`.
 
+**Report** (`report.html`, **Open report**): starts with the question which single distance is sharpest over the
+sensor circle. Choose an objective (ROI average, center, weak regions, balanced), a distance and a sweep; the curves and
+maps follow. **No reliable optimum** means the scan does not support an answer, and the reasons are listed. The report never
+recommends a distance yet: its decision limits still have to be calibrated. **How sharpness moves over the photo** plays the
+MTF50 of every region through the sweep: absolute, relative to the field average, or as the difference from a reference distance.
+Below it are the pattern's correlation, its relative standard deviation and the sharpest region against distance. For a scan analyzed before, click
+**Analyze saved run** to get the new report. Method: [docs/focusfield.md](docs/focusfield.md#choosing-one-working-distance).
+
 **Storage**: the scan summary shows how much space a scan needs and how much is free. **Free up
 space…** deletes, after asking, the photos of failed chart checks, XY mappings, lens calibrations, centering and
 scouting, and simulated runs. Their results stay, and the newest XY mapping and lens calibration keep
