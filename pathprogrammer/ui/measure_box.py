@@ -1,5 +1,5 @@
 """Measure: drive the sensor to the parts of the plate. First step: hover just above point 1."""
-from PySide6.QtWidgets import (QComboBox, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QPlainTextEdit, QDoubleSpinBox, QFormLayout, QGroupBox, QHBoxLayout, QLabel,
                                QLineEdit, QPushButton, QSpinBox, QVBoxLayout)
 
 from .. import indentation, measure, tactile_mnist
@@ -10,6 +10,16 @@ SETTLE_MS = 1000.0    # default photo settle time of the whole measuring procedu
 
 INDIGO, INDIGO_DARK = "#4f46e5", "#4338ca"
 GREEN, GREEN_DARK = "#16a34a", "#15803d"
+
+
+class PlainText(QPlainTextEdit):
+    """A multi-line text field with the QLineEdit-style text()/setText() the identity fields share."""
+
+    def text(self):
+        return self.toPlainText()
+
+    def setText(self, text):
+        self.setPlainText(text)
 
 
 class MeasureBox(QGroupBox):
@@ -70,6 +80,13 @@ class MeasureBox(QGroupBox):
         self.specimen_id = line("e.g. plate 01, print 2")
         self.sensor_id = line("e.g. sensor A, elastomer 2")
         self.notes = line("Notes for this run")
+        # the sensor polymer, in the researcher's own words (the user's choice, 2026-12-14: one free text
+        # instead of many fields); saved with every run, kept between runs (check it after a swap)
+        self.sensor_polymer = PlainText()
+        self.sensor_polymer.setPlaceholderText(
+            "Sensor polymer: anything relevant, e.g. formulation, batch, thickness (mm), cure, age, "
+            "conditioning, temperature / humidity during the test")
+        self.sensor_polymer.setFixedHeight(64)
         ident = QHBoxLayout()
         ident.setContentsMargins(0, 0, 0, 0)
         for fields in ((("Material", self.material_id, "Material of the printed objects (and batch). Saved in "
@@ -84,6 +101,13 @@ class MeasureBox(QGroupBox):
             for label, widget, explanation in fields:
                 add_input_help_row(column, label, widget, explanation)
             ident.addLayout(column, 1)
+        polymer = QFormLayout()
+        polymer.setContentsMargins(0, 0, 0, 0)
+        add_input_help_row(polymer, "Sensor polymer", self.sensor_polymer,
+                           "Free text about the polymer of the sensor that is on the head: whatever is "
+                           "relevant for the study. Saved in run_manifest.json (sensor.sensor_polymer) of every "
+                           "run; empty = recorded as unknown. It stays for the next run: update it when the "
+                           "sensor is swapped.")
 
         # --- how the sensor approaches a part (also for the buttons below) ---
         def spin(lo, hi, value, decimals, step, suffix, tip):
@@ -114,11 +138,18 @@ class MeasureBox(QGroupBox):
                               "time (force mode stops at the target, it does not hold the force). Saved in "
                               "procedure.json and run_manifest.json; every photo also records the time that "
                               "really passed since the move ended.")
+        self.reference_photos = QCheckBox("Unloaded + recovery photo per part")
+        self.reference_photos.setChecked(True)
+        self.reference_photos.setToolTip(
+            "Whole measuring procedure: one photo of each part while the sensor hovers above it before the "
+            "first touch (phase 'unloaded'), and one after the last press, once the sensor has lifted back "
+            "off the part (phase 'recovery'). Both with the run's camera and LED settings, so every "
+            "loaded photo has an unloaded reference of the same part.")
         approach = QFormLayout()
         approach.setContentsMargins(0, 0, 0, 0)
         for label, widget in (("Hover height", self.hover_mm), ("Fast approach", self.fast_speed),
                               ("Slow last part", self.slow_zone), ("Slow speed", self.slow_speed),
-                              ("Photo settle time", self.settle_ms)):
+                              ("Photo settle time", self.settle_ms), ("Reference photos", self.reference_photos)):
             add_input_help_row(approach, label, widget, widget.toolTip())
         self.hover_btn = QPushButton(f"Hover {HOVER_TEXT} above point 1")
         self.hover_btn.setToolTip("The bed lowers to a safe height, the head drives to the first part of the "
@@ -218,6 +249,7 @@ class MeasureBox(QGroupBox):
         lay.addLayout(pickup_row)
         lay.addLayout(proc_row)
         lay.addLayout(ident)
+        lay.addLayout(polymer)
         lay.addLayout(approach)
         lay.addWidget(self.benchmark)
         lay.addWidget(self.hover_btn)
@@ -267,7 +299,7 @@ class MeasureBox(QGroupBox):
             steps=self.n_steps.value(), step_mm=self.step_mm.value(), hover_mm=self.hover_mm.value(),
             compensation_travel_mm=extra_travel)
 
-    IDENTITY = ("material_id", "specimen_id", "sensor_id", "notes")
+    IDENTITY = ("material_id", "specimen_id", "sensor_id", "notes", "sensor_polymer")
 
     def identity(self):
         """Material / specimen / sensor ids and notes as typed (run_manifest.identity makes "" null)."""

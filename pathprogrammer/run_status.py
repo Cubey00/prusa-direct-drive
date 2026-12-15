@@ -29,7 +29,8 @@ STOP_TEXT = "Stopped with STOP"          # the result text of MainWindow.stop()
 CSV_NAME = "measurements.csv"
 # the first five columns are the ones 'Take photo' writes (photo_panel.LOG_HEADER); the rest are added
 CSV_HEADER = ["file", "time", "object", "indentation_mm", "force_g",
-              "point", "step", "valid", "invalid_reason", "slide"]
+              "point", "step", "valid", "invalid_reason", "slide",
+              "attempt_id", "phase", "at_max_force", "z_travel_mm"]      # 2026-12-14: appended only
 
 
 def finite(value):
@@ -62,6 +63,14 @@ def skipped(points):
             if str(r.get("result", "")).startswith("skipped") or r.get("status") in ("missed", "unsafe")]
 
 
+def missing_traces(points):
+    """Point records that finished measuring (not skipped, not still 'started') without a force_trace:
+    their data are incomplete."""
+    gone = {id(r) for r in skipped(points)}
+    return [r for r in points if isinstance(r, dict) and id(r) not in gone
+            and "steps_done" in r and r.get("result") not in (None, "started") and "force_trace" not in r]
+
+
 def final_status(result, level, points, photos, failed_photos=(), log_error=None):
     """The final status of a Measure procedure that ends with `result` / `level` ('ok' or 'error')."""
     if STOP_TEXT in str(result):
@@ -86,7 +95,9 @@ def csv_rows(photos):
         rows.append([p.get("file", ""), p.get("time", ""), p.get("object") or "",
                      _num(p.get("indentation_mm"), "{:.3f}"), _num(p.get("force_g"), "{:.1f}"),
                      p.get("point", ""), p.get("step", ""), "1" if valid else "0", p.get("invalid_reason") or "",
-                     p.get("slide") or ""])
+                     p.get("slide") or "", p.get("attempt_id", ""), p.get("phase") or "",
+                     "" if p.get("at_max_force") is None else ("1" if p["at_max_force"] else "0"),
+                     _num(p.get("z_travel_mm"), "{:.4f}")])
     return rows
 
 

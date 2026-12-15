@@ -40,6 +40,8 @@ def tagged_name(tag, when=None):
     force = f"{tag['force_g']:.1f}g" if force_known(tag) else "-unknown"
     # after a slide (measuring procedure): which way, e.g. _slide+X1.00mm
     slide = f"_slide{tag['slide']}{tag.get('slide_mm', 0):.2f}mm" if tag.get("slide") else ""
+    if tag.get("reference"):        # a reference photo of the procedure: _unloaded_ / _recovery_ (no depth)
+        return f"photo_{obj}_{tag['reference']}_F{force}_" + photo_name(when).removeprefix("photo_")
     depth = "-unknown" if tag["depth_mm"] is None else f"{tag['depth_mm']:.3f}mm"
     return (f"photo_{obj}_d{depth}{slide}_F{force}_"
             + photo_name(when).removeprefix("photo_"))

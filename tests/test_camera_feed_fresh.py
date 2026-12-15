@@ -66,3 +66,37 @@ def test_photo_frame_is_exposed_after_the_request(tmp_path, monkeypatch):
         "gain": 2.5, "gain_unit": "dB",
     }
     assert feed.capture_info(tmp_path / "p.tif") is None          # handed out once
+
+
+class RefusingCam(CountingCam):
+    """Rejects every exposure setting (the feed stays connected) and says who it is."""
+    serial = "4108765432"
+    model = "U3-38J0XLE"
+
+    def set_exposure(self, us):
+        raise ValueError(f"exposure {us} us out of range")
+
+
+def test_a_refused_exposure_is_not_recorded_as_the_exposure_used(tmp_path, monkeypatch):
+    """Review 2026-12-14: a rejected 12,345 us request still appeared in the capture record."""
+    monkeypatch.delenv(camera_feed.DISABLE_ENV, raising=False)
+    cam = RefusingCam()
+    saved = threading.Event()
+    feed = CameraFeed(lambda a: None, lambda c, m: None, lambda p, e: saved.set(), open_camera=lambda: cam)
+    feed.set_settings(exposure_us=12345.0)
+    feed.start()
+    try:
+        deadline = time.monotonic() + 5
+        while not feed.connected and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert feed.take_photo(tmp_path, "p.tif") and saved.wait(5)
+        state = feed.camera_state()
+    finally:
+        feed.release()
+    info = feed.capture_info(tmp_path / "p.tif")
+    assert info["exposure_us"] is None                       # the frame did not report one
+    assert info["exposure_us_requested"] == 12345.0 and info["exposure_us_applied"] is None
+    assert "out of range" in info["settings_error"]
+    assert info["device"] == {"model": "U3-38J0XLE", "serial": "4108765432"}
+    assert state["exposure_us_applied"] is None and "out of range" in state["settings_error"]
+    assert state["device"]["serial"] == "4108765432"

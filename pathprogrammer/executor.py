@@ -19,14 +19,18 @@ class RunSummary:
     results: list = field(default_factory=list)
     images_valid: int = 0
     images_invalid: int = 0         # captures whose file was not written (marked invalid in images.json)
+    targets_missed: int = 0         # planned image targets not captured at the target (touch.TARGET_OUTCOMES)
 
     @property
     def status(self):
-        """complete | aborted | failed (see run_status.py): an image that was not saved fails the run."""
+        """complete | partial | aborted | failed (see run_status.py): an image that was not saved fails
+        the run; a planned image target that was passed or lay beyond the travel makes it partial."""
         if self.outcome == "aborted":
             return "aborted"
         if self.outcome != "completed" or self.images_invalid:
             return "failed"
+        if self.targets_missed:
+            return "partial"
         return "complete"
 
 
@@ -47,10 +51,20 @@ class _JsonFile:
         tmp.replace(self.path)
 
 
+# where the data come from (review 2026-12-14: a simulated run could not be told from a real one)
+SOURCE_NOTE = {"printer": "the printer, load cell and camera", "simulated":
+               "SIMULATION (SimHardware): synthetic images and made-up forces, no printer, load cell or camera"}
+
+
+def _source(hw):
+    return getattr(hw, "source", None) or "unknown"
+
+
 class RunLog(_JsonFile):
-    def __init__(self, program, run_dir, run_name=""):
+    def __init__(self, program, run_dir, run_name="", source="unknown"):
         super().__init__(Path(run_dir) / "run_log.json",
                          {"run_id": Path(run_dir).name, "run_name": run_name, "started": _now(),
+                          "acquisition_source": source, "acquisition_source_note": SOURCE_NOTE.get(source),
                           "program": prog_mod.to_dict(program),
                           "points": [], "outcome": None})
 
@@ -60,7 +74,7 @@ class RunLog(_JsonFile):
 
     def finish(self, summary):
         self.data.update(outcome=summary.outcome, message=summary.message, finished=_now(),
-                         status=summary.status, images_valid=summary.images_valid,
+                         status=summary.status, targets_missed=summary.targets_missed, images_valid=summary.images_valid,
                          images_invalid=summary.images_invalid)
         self.flush()
 
@@ -68,10 +82,13 @@ class RunLog(_JsonFile):
 class ImageIndex(_JsonFile):
     """images.json: every image with the measured force and the gantry XY in PRINT (face) coordinates."""
 
-    def __init__(self, run_dir, run_name=""):
+    def __init__(self, run_dir, run_name="", source="unknown", exposure_us=None, camera=None):
         super().__init__(Path(run_dir) / "images.json", {
             "run_id": Path(run_dir).name, "run_name": run_name, "started": _now(),
-            "exposure_us": config.CAMERA_EXPOSURE_US,
+            "acquisition_source": source, "acquisition_source_note": SOURCE_NOTE.get(source),
+            "exposure_us": exposure_us if exposure_us is not None else config.CAMERA_EXPOSURE_US,
+            "exposure_note": "the exposure requested for this run; camera = requested vs read back",
+            "camera": camera,
             "coordinates": "x, y = gantry position in print (face) coordinates, mm: origin back-left "
                            "corner of the touched face, x right, y toward the front. machine = printer X, Y.",
             "naming": "images/point_<point>_<increment>.tiff; increment k = k-th image target of the point",
@@ -85,7 +102,7 @@ class ImageIndex(_JsonFile):
         self.flush()
 
     def finish(self, summary):
-        self.data.update(status=summary.status, images_valid=summary.images_valid,
+        self.data.update(status=summary.status, targets_missed=summary.targets_missed, images_valid=summary.images_valid,
                          images_invalid=summary.images_invalid, finished=_now())
         self.flush()
 
@@ -106,7 +123,7 @@ def image_name(point_no, k, n):
 
 
 def run_program(program, transform, hw, on_event=lambda *a: None, should_abort=lambda: False,
-                run_dir=None, mesh=None, run_name="", reserved=False):
+                run_dir=None, mesh=None, run_name="", reserved=False, identity=None):
     """on_event(kind, *args): ("status", msg), ("point_started", i), ("point_finished", i, result).
     Any touch status other than "ok" ends the run. Everything goes into the run folder: run_log.json,
     images.json, images/*.tiff and (with a mesh) heightmap.csv/.png.
@@ -126,8 +143,12 @@ def run_program(program, transform, hw, on_event=lambda *a: None, should_abort=l
         run_dir = run_folder.require(run_dir) if reserved else run_folder.reserve(run_dir.parent, run_dir.name)
         summary.log_path = str(run_dir)
         (run_dir / "images").mkdir(exist_ok=False)
-        log = RunLog(program, run_dir, run_name)
-        index = ImageIndex(run_dir, run_name)
+        log = RunLog(program, run_dir, run_name, _source(hw))
+        if identity is not None:        # the Measure box's material / specimen / sensor / polymer text
+            from . import run_manifest
+            log.data["sensor"] = run_manifest.identity(identity)
+            log.flush()
+        index = ImageIndex(run_dir, run_name, _source(hw), getattr(hw, "exposure_us", None))
     except (OSError, ValueError) as e:
         summary.outcome, summary.message = "error", f"Cannot write the run log in {run_dir}: {e}"
         on_event("status", summary.message)
@@ -155,6 +176,12 @@ def run_program(program, transform, hw, on_event=lambda *a: None, should_abort=l
             log.flush()
         on_event("status", "Connecting...")
         hw.open()
+        camera = getattr(hw, "camera_settings", None)
+        if camera is not None:          # what the camera was asked for and what it reports
+            index.data["camera"] = camera
+            log.data["camera"] = camera
+            index.flush()
+            log.flush()
         travel_z = hw.position()[2]
         on_event("status", f"Travel height Z{travel_z:.2f}")
         for i, p in enumerate(pts):
@@ -186,7 +213,30 @@ def run_program(program, transform, hw, on_event=lambda *a: None, should_abort=l
                 return info() if info is not None else None
 
             on_event("status", f"Point {i + 1}/{len(pts)}: touching ({p.describe()}, {p.speed:g} mm/s)")
-            res = hw.touch(p, program.settings, capture if n_img else None)
+            try:
+                res = hw.touch(p, program.settings, capture if n_img else None)
+            except Exception as e:
+                # review 2026-12-14: a camera exception on the 2nd snap left the 1st TIFF on disk but in no
+                # record. Index what was captured (forces unknown: the touch did not return them), then fail.
+                saver.wait()
+                orphans = [{"file": f"images/{name}", "point": i + 1, "increment": k, "mode": p.mode.value,
+                            "target": round(k * p.image_step, 6),
+                            "unit": p.mode.unit, "force_g": None, "x": round(fx, 3), "y": round(fy, 3),
+                            "machine": [round(pos[0], 3), round(pos[1], 3)],
+                            "incomplete": f"the touch ended with an error after this capture: {e}"}
+                           for k, name in sorted(files.items())]
+                for r in orphans:
+                    problem = _image_problem(run_dir / r["file"], save_errors.get(Path(r["file"]).name))
+                    r.update(valid=problem is None, invalid_reason=problem)
+                if orphans:
+                    index.add(orphans)
+                    summary.images_valid += sum(r["valid"] for r in orphans)
+                    summary.images_invalid += sum(not r["valid"] for r in orphans)
+                log.add({"index": i + 1, "face": [p.x, p.y], "machine": [X, Y], "measured_face": [fx, fy],
+                         "mode": p.mode.value, "value": p.value, "speed": p.speed, "image_step": p.image_step,
+                         "started": t_start, "finished": _now(), "status": "error", "message": str(e),
+                         "images": [r["file"] for r in orphans]})
+                raise
             saver.wait()            # every image of this point on disk (or failed) before it is published
             records = [{"file": f"images/{files[im['increment']]}", "point": i + 1,
                         "increment": im["increment"], "mode": p.mode.value, "target": im["target"],
@@ -207,6 +257,9 @@ def run_program(program, transform, hw, on_event=lambda *a: None, should_abort=l
                 index.add(records)
             result = res.to_dict()
             result["images"] = [r["file"] for r in records]
+            if res.targets is not None:
+                result["targets_planned"] = p.n_images()
+                summary.targets_missed += sum(1 for t in res.targets if t["outcome"] != "captured")
             if bad:
                 result["invalid_images"] = [r["file"] for r in bad]
             log.add({"index": i + 1, "face": [p.x, p.y], "machine": [X, Y], "measured_face": [fx, fy],
@@ -261,9 +314,10 @@ try:
         status = Signal(str)
         finished = Signal(object)
 
-        def __init__(self, program, transform, hw, run_dir, mesh=None, run_name="", reserved=False):
+        def __init__(self, program, transform, hw, run_dir, mesh=None, run_name="", reserved=False, identity=None):
             super().__init__()
             self.program, self.transform, self.hw = program, transform, hw
+            self.identity = identity
             self.run_dir, self.mesh, self.run_name = Path(run_dir), mesh, run_name
             self.reserved = reserved          # run_dir already reserved by the caller (run_folder.reserve)
             self._abort = False
@@ -275,7 +329,7 @@ try:
                  "point_finished": self.pointFinished}[kind].emit(*args)
             summary = run_program(self.program, self.transform, self.hw, on_event, lambda: self._abort,
                                   run_dir=self.run_dir, mesh=self.mesh, run_name=self.run_name,
-                                  reserved=self.reserved)
+                                  reserved=self.reserved, identity=self.identity)
             self.finished.emit(summary)
 
         def abort(self):

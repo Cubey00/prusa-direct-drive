@@ -17,12 +17,44 @@ class Hardware(Protocol):
     def close(self): ...
 
 
+def _read_node(camera, name):
+    """An IDS peak node's current value (the device's readback), or None."""
+    try:
+        return float(camera.remote_nodemap.FindNode(name).Value())
+    except Exception:       # noqa: BLE001  no nodemap / node / readable value
+        return None
+
+
+def apply_camera_settings(camera, exposure_us, gain=None):
+    """Set exposure (and gain when given) and read them back: {exposure_us_requested,
+    exposure_us_applied, gain_requested, gain_applied, settings_error, device}. Applied values are
+    the device's readback (null when it cannot be read); a refused setting is in settings_error."""
+    errors = []
+    for value, setter in ((exposure_us, "set_exposure"), (gain, "set_gain")):
+        if value is None:
+            continue
+        try:
+            getattr(camera, setter)(value)
+        except Exception as e:      # noqa: BLE001  report it; the caller decides
+            errors.append(f"{setter[4:]}: {str(e) or type(e).__name__}")
+    from .camera_feed import device_identity
+    return {"exposure_us_requested": exposure_us, "exposure_us_applied": _read_node(camera, "ExposureTime"),
+            "gain_requested": gain, "gain_applied": _read_node(camera, "Gain"),
+            "settings_error": "; ".join(errors) or None, "device": device_identity(camera)}
+
+
 class PrinterHardware:
     """Owns the serial port and the UDP metrics port for the length of a run."""
+    source = "printer"          # run_log.json / images.json acquisition_source
 
-    def __init__(self, on_status=print, use_camera=False):
+    def __init__(self, on_status=print, use_camera=False, exposure_us=None, gain=None):
+        """exposure_us / gain: the Photo control's settings (review 2026-12-14: Execute always used a
+        fixed 100 ms whatever the panel said); None = config.CAMERA_EXPOSURE_US / the camera's gain."""
         self.on_status = on_status
         self.use_camera = use_camera
+        self.exposure_us = float(exposure_us) if exposure_us is not None else config.CAMERA_EXPOSURE_US
+        self.gain = None if gain is None else float(gain)
+        self.camera_settings = None      # what open() requested, read back and failed (run_log.json)
         self.camera = None
         self.gauge = None
         self._guard_stop = None
@@ -32,13 +64,19 @@ class PrinterHardware:
 
     def open(self):
         import gantry_controls as gc
+        import strain_gauge
         from strain_gauge import StrainGauge
+        problem = strain_gauge.reload_scale()       # this process may have started before the calibration
+        if problem:
+            raise gc.PrinterError(f"Load cell not calibrated: {problem}")
         self._last_contact_z = None
         self._cancel.clear()
         if self.use_camera:          # first, so a missing camera fails before the printer is touched
             from ids_camera import IDS_Camera
             self.camera = IDS_Camera()
-            self.camera.set_exposure(config.CAMERA_EXPOSURE_US)
+            self.camera_settings = apply_camera_settings(self.camera, self.exposure_us, self.gain)
+            if self.camera_settings["settings_error"]:
+                raise gc.PrinterError(f"Camera not configured: {self.camera_settings['settings_error']}")
         gc.connect()
         self.safe_z = gc.read_position()[2]
         gc.enable_metrics()
@@ -71,7 +109,10 @@ class PrinterHardware:
         self.camera.snap()
         frame = self.camera.snap()
         info = getattr(self.camera, "_last_frame_info", None) or {}
-        self._last_capture = {"start_after_request": True, "exposure_us": config.CAMERA_EXPOSURE_US,
+        settings = self.camera_settings or {}
+        self._last_capture = {"start_after_request": True, "exposure_us": info.get("exposure_us"),
+                              **{k: settings.get(k) for k in ("exposure_us_requested", "exposure_us_applied",
+                                                              "gain_requested", "gain_applied", "device")},
                               "camera": {k: info[k] for k in ("device_timestamp", "device_timestamp_unit",
                                                              "device_clock_domain", "device_frame_id")
                                          if k in info} or None}
@@ -138,7 +179,10 @@ class PrinterHardware:
 
 
 class SimHardware:
-    """Dry run: logs, sleeps in proportion to distance/speed (time_scale 0 for tests)."""
+    """Dry run: logs, sleeps in proportion to distance/speed (time_scale 0 for tests). Its images are
+    synthetic (all zeros) and its forces made up: run_log.json / images.json say acquisition_source
+    "simulated"."""
+    source = "simulated"
 
     def __init__(self, time_scale=1.0, fail_at=None, on_status=print):
         self.time_scale, self.fail_at, self.on_status = time_scale, fail_at, on_status
@@ -188,13 +232,17 @@ class SimHardware:
             res.end_z = res.contact_z - (point.value if point.mode.value == "depth" else 0.3)
             res.peak_g = res.final_g = point.value if point.mode.value == "force" else 80.0
             if capture is not None and point.image_step > 0:
+                res.targets = []
                 for k in range(1, point.n_images() + 1):
                     target = k * point.image_step
                     capture(k, target)
                     f = target if point.mode.value == "force" else 80.0 * k / point.n_images()
+                    z = res.contact_z - 0.01 * k
                     res.images.append({"increment": k, "target": target, "force_before_g": f,
-                                       "force_after_g": f, "force_g": f, "z": res.contact_z - 0.01 * k,
-                                       "t": 0.0})
+                                       "force_after_g": f, "force_g": f, "z": z, "t": 0.0})
+                    res.targets.append({"increment": k, "requested": target, "unit": point.mode.unit,
+                                        "outcome": "captured", "reason": None, "image": True,
+                                        "achieved_force_g": f, "achieved_z": z, "achieved_depth_mm": 0.01 * k})
         return res
 
     def stop(self):

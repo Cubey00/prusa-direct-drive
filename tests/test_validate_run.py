@@ -318,3 +318,54 @@ def test_final_status(result, level, points, failed, expected):
     assert run_status.final_status(result, level, points, photos, failed) == expected
     assert run_status.final_status("All parts measured.", "ok", [], photos, log_error="disk full") == "failed"
     assert run_status.final_status("All parts measured.", "ok", [], []) == "partial"      # no photo at all
+
+
+# ---------------- --strict (review 2026-12-14) ----------------
+
+def _sim_run(tmp_path):
+    from pathprogrammer.calibration import Transform
+    from pathprogrammer.executor import run_program
+    from pathprogrammer.hardware import SimHardware
+    from pathprogrammer.program import Program, TouchMode, TouchPoint
+    prog = Program(points=[TouchPoint(0, 5, TouchMode.FORCE, 50, 1.0, image_step=25.0)])
+    run_program(prog, Transform(1 + 0j, 100 + 150j, -1), SimHardware(time_scale=0), run_dir=tmp_path / "r")
+    return tmp_path / "r"
+
+
+def test_strict_refuses_simulated_data_and_undecodable_images(tmp_path):
+    import json as _json
+    from pathprogrammer.validate_run import validate
+    folder = _sim_run(tmp_path)
+    assert validate(folder).ok                                  # the light check: only warnings
+    report = validate(folder, strict=True)
+    assert not report.ok and any("not 'printer'" in e["message"] for e in report.errors)
+    log = _json.loads((folder / "run_log.json").read_text())
+    log["acquisition_source"] = "printer"
+    (folder / "run_log.json").write_text(_json.dumps(log))
+    idx = _json.loads((folder / "images.json").read_text())
+    idx["acquisition_source"] = "printer"
+    (folder / "images.json").write_text(_json.dumps(idx))
+    report = validate(folder, strict=True)
+    assert report.ok and report.summary["images_decoded"] == 2, report.text()
+    (folder / idx["images"][0]["file"]).write_bytes(b"II*\x00" + bytes(16))     # header only
+    assert validate(folder).ok                                  # the header check passes it ...
+    report = validate(folder, strict=True)                      # ... decoding does not
+    assert not report.ok and any("cannot be decoded" in e["message"] for e in report.errors)
+
+
+def test_strict_needs_every_planned_point_recorded(tmp_path):
+    import json as _json
+    from pathprogrammer.validate_run import validate
+    folder = _sim_run(tmp_path)
+    log = _json.loads((folder / "run_log.json").read_text())
+    log["acquisition_source"] = "printer"
+    log["program"]["points"].append(dict(log["program"]["points"][0]))   # two planned, one observed
+    (folder / "run_log.json").write_text(_json.dumps(log))
+    report = validate(folder, strict=True)
+    assert any("2 points planned but 1" in e["message"] for e in report.errors), report.text()
+
+
+def test_strict_main_exit_code(tmp_path, capsys):
+    from pathprogrammer.validate_run import main
+    folder = _sim_run(tmp_path)
+    assert main([str(folder)]) == 0 and main([str(folder), "--strict"]) == 1

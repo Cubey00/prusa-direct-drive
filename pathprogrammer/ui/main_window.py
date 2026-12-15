@@ -115,6 +115,7 @@ class MainWindow(QMainWindow):
         self._force_tares = deque(maxlen=1000)     # (t, raw zero) each time the calibrator's tare changed
         self._move_ended_at = None        # acquisition.now() when the last touch_done / goto_done came
         self._last_touch_z = None         # z of the last touch_done (the calibrator's M114 after the stop)
+        self._last_touch_z_source = None  # touch_done z_source: M114, or the streamed Z when M114 failed
         self.graph.set_source(self._live_source)
         self.photo = PhotoPanel(self.settings)
         self.measure = MeasureBox()
@@ -322,6 +323,8 @@ class MainWindow(QMainWindow):
         self.printer.statusReady.connect(self._seq_status)
         self.photo.photoSaved.connect(self._procedure_capture_done)   # before _on_procedure_photo
         self.photo.photoSaved.connect(self._on_procedure_photo)
+        self._ended_runs = {}
+        self.photo.photoSaved.connect(self._late_procedure_photo)
         self._load_procedure_settings()
         self.measure.indentation_mode.currentIndexChanged.connect(self._save_indentation_mode)
         for w in (self.measure.max_force, self.measure.step_mm, self.measure.n_steps, self.measure.hover_mm,
@@ -330,6 +333,7 @@ class MainWindow(QMainWindow):
             w.valueChanged.connect(self._save_procedure_settings)
         for attr in self.measure.IDENTITY:
             getattr(self.measure, attr).textChanged.connect(self._save_identity)
+        self.measure.reference_photos.toggled.connect(self._save_reference_photos)
         self.measure.set_hover_text(self._hover_mm())
         self.photo.tag_provider = self._photo_tag
         self.left.calibrationChanged.connect(self.refit)
@@ -982,6 +986,21 @@ class MainWindow(QMainWindow):
             self._seq_buttons()
             self.measure.set_status("Print and measure cancelled.", "info")
 
+    def _load_cell_problem(self):
+        """Why the forces of a run would not be verified grams, or None: calibration.json must hold a
+        finite scale > 0, and the calibrator (when it said) must use that same scale. Review
+        2026-12-14: a missing file silently made raw values 'grams'."""
+        import strain_gauge
+        scale, problem = strain_gauge.read_scale(run_manifest.LOAD_CELL_FILE)
+        if problem:
+            return (f"Load cell not calibrated: {problem}. The forces would be raw values, not grams: "
+                    "run the weight calibration (calibrator > Weight calibration) first.")
+        if self._force_scale is not None and not math.isclose(self._force_scale, scale, rel_tol=1e-9):
+            return (f"The calibrator converts the load cell with scale {self._force_scale:g} but "
+                    f"{run_manifest.LOAD_CELL_FILE.name} says {scale:g}: close the calibrator so it "
+                    "restarts with the saved calibration.")
+        return None
+
     def _seq_problem(self, printing=True):
         """Why 'Print and measure' (printing=False: 'Home and measure') cannot run now, or None.
         Checked before printing, so it does not stop hours later at a step that could never work."""
@@ -1004,6 +1023,9 @@ class MainWindow(QMainWindow):
             return "The open plate has no manifest with parts to measure."
         if not self.photo.feed.connected:
             return "No camera connected: the procedure takes a photo at every step."
+        problem = self._load_cell_problem()
+        if problem:
+            return problem
         try:
             settings = machine_settings.load()
             if self._benchmark_plate:
@@ -1392,7 +1414,17 @@ class MainWindow(QMainWindow):
         return True
 
     CREEP_BEYOND_MM = 5.0                 # never further up than the hover gap + this
-    CREEP_ANSWER_MS = 240000
+    CREEP_ANSWER_MS = 240000              # at least this long; longer when the planned travel needs it
+    CREEP_OVERHEAD_S = 30.0               # tare, contact confirmation, false alarms
+    CREEP_TIME_FACTOR = 1.25
+
+    @classmethod
+    def creep_answer_ms(cls, fast_mm, max_mm, fast_speed, slow_speed):
+        """How long to wait for the calibrator's touch_done: the planned travel at its speeds plus a
+        margin, never less than CREEP_ANSWER_MS (review 2026-12-14: 10 mm at 0.02 mm/s needs 500 s,
+        the fixed 240 s called that a connection problem)."""
+        seconds = fast_mm / max(fast_speed, 1e-6) + max(0.0, max_mm - fast_mm) / max(slow_speed, 1e-6)
+        return max(cls.CREEP_ANSWER_MS, int(1000 * (cls.CREEP_TIME_FACTOR * seconds + cls.CREEP_OVERHEAD_S)))
 
     def creep_to_object(self):
         """'Move very slowly until the sensor touches the object': the calibrator creeps the bed up
@@ -1422,7 +1454,7 @@ class MainWindow(QMainWindow):
             return
         self._measuring = "touch"
         self._set_measure_buttons(False)
-        self._arm_measure_timeout(self.CREEP_ANSWER_MS)
+        self._arm_measure_timeout(self.creep_answer_ms(fast, max_mm, a["fast_speed_mm_s"], a["slow_speed_mm_s"]))
         self.measure.set_status("The bed rises very slowly until the sensor feels something... (STOP stops it)",
                                 "busy")
 
@@ -1510,6 +1542,10 @@ class MainWindow(QMainWindow):
             getattr(self.measure, attr).setText(str(self.settings.value(f"measure/{attr}", "") or ""))
         mode = self.settings.value("measure/indentation_mode", indentation.QUICK)
         self.measure.indentation_mode.setCurrentIndex(max(0, self.measure.indentation_mode.findData(mode)))
+        self.measure.reference_photos.setChecked(self.settings.value("measure/reference_photos", True, type=bool))
+
+    def _save_reference_photos(self, on):
+        self.settings.setValue("measure/reference_photos", bool(on))
 
     def _save_indentation_mode(self, *_):
         self.settings.setValue("measure/indentation_mode", self.measure.indentation_mode.currentData())
@@ -1558,6 +1594,10 @@ class MainWindow(QMainWindow):
             return
         if not self.photo.feed.connected:
             self.measure.set_status("No camera connected: the procedure takes a photo at every step.", "error")
+            return
+        problem = self._load_cell_problem()
+        if problem:
+            self.measure.set_status(problem, "error")
             return
         manifest = calibration.manifest_for(self.model_path) if self.model_path else None
         try:
@@ -1615,6 +1655,7 @@ class MainWindow(QMainWindow):
                       "raw_photos": self.photo.raw_photos.isChecked(),
                       "steps": self.measure.n_steps.value(), "queue": points, "n_points": len(points),
                       "slide_mm": self.printer.slide_setting(), "slides": [], "slide": None,
+                      "refs": self.measure.reference_photos.isChecked(), "ref": None,
                       "point": None, "done": 0, "photos": [], "points": list(skipped),
                       "photo_name": None, "last_travel_mm": None, "at_limit": False, "wait_hello": False}
         try:                        # the run's provenance snapshot, before anything moves
@@ -1640,6 +1681,11 @@ class MainWindow(QMainWindow):
         self._apply_run_lock()                # nothing the run recorded may change until it ends
         self._set_measure_buttons(False)
         self._set_contact(None)
+        # the identity this run records, in the activity log: a value left from an earlier sensor shows
+        ident = self.measure.identity()
+        polymer = (ident.get("sensor_polymer") or "").strip().splitlines()
+        self.activity.report("Measure", f"Run {folder.name}: sensor {ident.get('sensor_id') or '(not entered)'}; polymer: "
+                              f"{polymer[0] if polymer else '(not entered)'}")
         self._measuring = HOME_LABEL
         self._benchmark_stopped = False
         self._arm_measure_timeout(self.MEASURE_ANSWER_MS)
@@ -1653,9 +1699,15 @@ class MainWindow(QMainWindow):
     def _run_manifest(self, p, settings):
         """run_manifest.json for the procedure `p` that is about to start (see run_manifest.py)."""
         ph = self.photo
+        state = ph.feed.camera_state() if hasattr(ph.feed, "camera_state") else {}
+        device = state.get("device") or {}
         acquisition = {
-            "camera": {"model": None, "serial": None, "connected": bool(ph.feed.connected),
-                       "exposure_ms": ph.exposure.value(), "gain": ph.gain.value()},
+            # exposure_ms / gain: the panel's values (the request); *_applied: the device's readback
+            # (null when the backend gives none or configuring failed: settings_error)
+            "camera": {"model": device.get("model"), "serial": device.get("serial"),
+                       "connected": bool(ph.feed.connected),
+                       "exposure_ms": ph.exposure.value(), "gain": ph.gain.value(),
+                       **{k: v for k, v in state.items() if k != "device"}},
             "capture_format": "FITS (full-resolution 12-bit raw Bayer)" if p["raw_photos"] else "TIFF",
             "led_ring": ph.lighting.state(),
             "photo_settle_ms": p["settle_ms"],
@@ -1664,6 +1716,7 @@ class MainWindow(QMainWindow):
             "max_force_g": p["stop_g"], "step_mm": p["step_mm"], "steps_per_part": p["steps"],
             "indentation_compensation": indentation.provenance(p["indentation_mode"]),
             "slide_after_deepest_mm": p["slide_mm"],
+            "reference_photos": bool(p.get("refs")),
             "slide_speed_mm_s": self.SLIDE_SPEED_MM_S if p["slide_mm"] else None,
             **{k: v for k, v in p["snapshot"]["approach"].items() if k != "photo_settle_ms"},
             "cone_head_positions": p["snapshot"]["cone_head_positions"],
@@ -1676,7 +1729,8 @@ class MainWindow(QMainWindow):
             acquisition=acquisition, sensor=self.measure.identity(),
             sensor_profile=run_manifest.sensor_profile(getattr(self, "sensor_profiles", None)),
             procedure=procedure, calibration_source=p["source"], camera_orientation=p.get("camera"),
-            folder_reserved=True)                # p["folder"] came from run_folder.reserve
+            folder_reserved=True,                # p["folder"] came from run_folder.reserve
+            effective_scale=self._force_scale)
 
     def _legacy_procedure_targets(self, manifest, settings, cal, hover):
         """(first target, reachable part indices, skipped records, target per part index or None),
@@ -1739,7 +1793,7 @@ class MainWindow(QMainWindow):
             return
         p["point"] = p["queue"].pop(0)
         p.update(stage="hover", done=0, last_travel_mm=None, at_limit=False, target_indentation_mm=0.0,
-                 staged_step=None)
+                 staged_step=None, contact_over_max=False)
         p["points"].append({"point": p["point"] + 1, "object": None, "result": "started", "steps_done": 0,
                             "photos": 0})
         if p["benchmark"] is not None:
@@ -1753,6 +1807,18 @@ class MainWindow(QMainWindow):
 
     def _procedure_point_done(self, result):
         p = self._proc
+        if (p.get("refs") and self._contact is not None and not str(result).startswith("skipped")
+                and p.get("recovery_for") != p["point"]):
+            # a recovery reference: lift back off the part (hover), photo, then on
+            p["recovery_for"], p["recovery_result"] = p["point"], result
+            p["stage"] = "recover"
+            self.hover_above_point(p["point"])
+            if self._measuring is None:
+                self._procedure_finish(f"Could not lift off point {p['point'] + 1} for its recovery photo.",
+                                       "error", retract=False)
+            else:
+                self.measure.set_status(f"{self._procedure_where()}: lifting off for the recovery photo...", "busy")
+            return
         rec = p["points"][-1]
         rec.update(result=result, steps_done=p["done"])
         if p["benchmark"] is not None:
@@ -1783,6 +1849,8 @@ class MainWindow(QMainWindow):
             self._procedure_point_done(f"skipped: {text}")     # e.g. a part that did not print
             return
         if level == "error":
+            if stage == "retract":
+                p["retract"] = {"ok": False, "message": text}
             self._procedure_finish(f"Stopped ({stage}): {text}", "error", retract=False)
             return
         if stage == "home":
@@ -1790,17 +1858,25 @@ class MainWindow(QMainWindow):
         elif stage == "hover":
             p["points"][-1]["object"] = self._hover_target.part_id
             p["trace"] = (p["points"][-1], acquisition.now())      # the force trace starts with the approach
-            p["stage"] = "touch"
-            self.creep_to_object()
-            if self._measuring is None:
-                self._procedure_finish("Could not start the touch.", "error", retract=False)
-            else:
-                self.measure.set_status(f"{self._procedure_where()}: very slowly up until the sensor "
-                                        "touches it...", "busy")
+            if p.get("refs"):                   # an unloaded reference of this part first
+                p["ref"] = "unloaded"
+                self._procedure_photo()
+                return
+            self._procedure_start_touch()
         elif stage == "touch":
             if self._contact is None:
                 self._procedure_finish("No first touch.", "error", retract=False)
                 return
+            # review 2026-12-14: a first contact already at/over the max force still asked for a step;
+            # now that part ends after its contact photo, and the record says why
+            f0 = self._contact.get("force_g")
+            if f0 is not None and abs(f0) >= p["stop_g"]:
+                p["at_limit"] = p["contact_over_max"] = True
+                p["points"][-1]["decision"] = (f"contact force {abs(f0):.1f} g already at/over the max force "
+                                               f"{p['stop_g']:g} g: no press steps")
+            self._procedure_photo()
+        elif stage == "recover":                # lifted off the part after its last press
+            p["ref"] = "recovery"
             self._procedure_photo()
         elif stage == "step":
             p["done"] += 1
@@ -1810,7 +1886,19 @@ class MainWindow(QMainWindow):
         elif stage == "slide_back":
             self._procedure_next_slide()
         elif stage == "retract":
+            p["retract"] = {"ok": True, "message": text}
             self._procedure_finish(p.get("result", "Done."), p.get("result_level", "ok"), retract=False)
+
+    def _procedure_start_touch(self):
+        """Creep up to the part (after the hover, or after its unloaded reference photo)."""
+        p = self._proc
+        p["stage"] = "touch"
+        self.creep_to_object()
+        if self._measuring is None:
+            self._procedure_finish("Could not start the touch.", "error", retract=False)
+        else:
+            self.measure.set_status(f"{self._procedure_where()}: very slowly up until the sensor "
+                                    "touches it...", "busy")
 
     def _procedure_deepest_done(self, result):
         """The deepest press of this part is done (all steps, or the max force): with 'Slide after
@@ -1898,10 +1986,64 @@ class MainWindow(QMainWindow):
         for _, then, _ in live:
             QTimer.singleShot(0, self, then)
 
+    def _procedure_reference_tag(self):
+        """Tag of an unloaded / recovery reference photo: no indentation, the live force when fresh."""
+        now = acquisition.now()
+        tag = {"object": self._hover_target.part_id, "depth_mm": None, "force_g": float("nan")}
+        if self._live_force:
+            age = now - getattr(self, "_live_force_at", float("-inf"))
+            tag.update(force_age_s=round(age, 3) if math.isfinite(age) else None,
+                       force_time_basis=getattr(self, "_live_force_basis", "received"),
+                       force_age_limit_s=self.LIVE_FORCE_MAX_AGE_S)
+            if age <= self.LIVE_FORCE_MAX_AGE_S:
+                tag["force_g"] = self._live_force[-1]
+        if not math.isfinite(tag["force_g"]):
+            tag.update(force_stale=True, force_note="No fresh force from the calibrator for this reference photo.")
+        if self._hover_target.touch_id is not None:
+            tag["touch_id"] = self._hover_target.touch_id
+        return tag
+
+    def _procedure_reference_snap(self, p):
+        """The unloaded (before the first touch) or recovery (after lifting off) photo of this part."""
+        ref, t = p["ref"], self._hover_target
+        tag = dict(self._procedure_reference_tag(), reference=ref)
+        requested = acquisition.now()
+        name = self.photo.take_tagged(p["folder"], tag, raw=p["raw_photos"])
+        if name is None and not self.camera_connected():
+            self.wait_for_camera("the measuring run", self._procedure_snap,
+                                 lambda: self._proc is p and p["stage"] == "photo")
+            return
+        if name is None:
+            self._procedure_finish("No camera connected: photo not taken.", "error")
+            return
+        p["photo_name"] = name
+        p["attempts"] = p.get("attempts", 0) + 1
+        force = tag["force_g"]
+        p["pending"] = {
+            "file": name, "time": datetime.now().isoformat(timespec="milliseconds"),
+            "attempt_id": p["attempts"], "phase": ref, "reference": True, "completed_steps": p["done"],
+            "point": p["point"] + 1, "object": tag["object"], "step": p["done"],
+            "indentation_mm": None, "z_travel_mm": None,
+            "force_g": round(force, 2) if math.isfinite(force) else None,
+            "head_x": round(t.x, 3), "head_y": round(t.y, 3), "head_z": round(t.z, 4),
+            "bed_x": t.bed_x, "bed_y": t.bed_y, "part_top_z": t.top_z, "at_max_force": False,
+            "note": ("before the first touch of this part: the sensor hovers above it" if ref == "unloaded"
+                     else "after the last press of this part: the sensor has lifted back off it")}
+        for key in ("force_stale", "force_note", "force_age_s", "force_time_basis", "force_age_limit_s", "touch_id"):
+            if key in tag:
+                p["pending"][key] = tag[key]
+        p["acq"] = {"requested": requested, "move_ended": self._move_ended_at, "z_reported": None,
+                    "z_commanded": None, "contact_z": None,
+                    "force_stale": tag.get("force_note") if tag.get("force_stale") else None}
+        token = self._timeout_token = self._timeout_token + 1
+        QTimer.singleShot(self.PHOTO_ANSWER_MS, self, lambda: self._procedure_photo_timed_out(token))
+
     def _procedure_snap(self):
         p = self._proc
         if p is None or p["stage"] != "photo":
             return
+        if p.get("ref"):
+            return self._procedure_reference_snap(p)
         tag = self._photo_tag(indentation_mode=p["indentation_mode"])
         slide = p.get("slide")
         if tag and slide is not None:           # a photo after a slide: the direction goes into the name
@@ -1921,8 +2063,15 @@ class MainWindow(QMainWindow):
         p["photo_name"], p["last_travel_mm"] = name, travel_mm
         z0 = c.get("z0")
         settled = c.get("force_g")              # the touch_done force: None when it was not reported
+        # review 2026-12-14: a limit photo repeated the step number of the photo before it. Each photo
+        # now has its own attempt_id and says in which phase it was taken; step stays the number of
+        # completed steps (completed_steps, the same value) for older readers.
+        p["attempts"] = p.get("attempts", 0) + 1
+        phase = ("slide" if slide is not None else "contact" if p.get("contact_over_max") and p["done"] == 0
+                 else "limit" if p["at_limit"] else "contact" if p["done"] == 0 else "press")
         p["pending"] = {
             "file": name, "time": datetime.now().isoformat(timespec="milliseconds"),
+            "attempt_id": p["attempts"], "phase": phase, "completed_steps": p["done"],
             "point": p["point"] + 1, "object": tag["object"], "step": p["done"],
             "indentation_mm": None if depth_mm is None else round(depth_mm, 4),
             "z_travel_mm": round(travel_mm, 4), "contact_force_g": c.get("contact_force_g"),
@@ -1931,7 +2080,9 @@ class MainWindow(QMainWindow):
             "head_z": None if z0 is None else round(z0 - travel_mm, 4),
             "contact_z": None if z0 is None else round(z0, 4),
             "bed_x": t.bed_x, "bed_y": t.bed_y, "part_top_z": t.top_z,
-            "at_max_force": bool(p["at_limit"])}
+            "at_max_force": bool(p["at_limit"]),
+            "over_max_force": None if tag["force_g"] is None or not math.isfinite(tag["force_g"])
+            else abs(tag["force_g"]) >= p["stop_g"]}
         if p["indentation_mode"] == indentation.STAGED and slide is None:
             target = p["target_indentation_mm"]
             p["pending"].update(target_indentation_mm=round(target, 4),
@@ -1944,6 +2095,9 @@ class MainWindow(QMainWindow):
         if tag.get("force_stale"):              # no fresh live force: null (not NaN, invalid JSON) + why
             p["pending"]["force_g"] = None
             p["pending"]["force_stale"], p["pending"]["force_note"] = True, tag.get("force_note", "")
+        for key in ("force_age_s", "force_time_basis", "force_age_limit_s", "depth_note"):
+            if key in tag:
+                p["pending"][key] = tag[key]
         if t.touch_id is not None:
             p["pending"]["touch_id"] = t.touch_id
         if slide is not None:                   # the head stands beside the middle of the part
@@ -2035,14 +2189,47 @@ class MainWindow(QMainWindow):
             move_ended=a["move_ended"], move_ended_basis="the calibrator's touch_done / goto_done arrived",
             settle_configured_s=p["settle_ms"] / 1000.0,
             start_after_request=bool(info and info.get("start_after_request")),
-            camera=None if not info else {"exposure_us": info.get("exposure_us"), **(info.get("camera") or {})},
+            camera=None if not info else {
+                "exposure_us": info.get("exposure_us"),
+                **{k: info.get(k) for k in ("exposure_us_requested", "exposure_us_applied", "gain_requested",
+                                            "gain_applied", "gain_unit", "settings_error", "device") if k in info},
+                **(info.get("camera") or {})},
             z_commanded=a["z_commanded"], z_reported=a["z_reported"],
-            z_reported_source="calibrator touch_done z (printer M114 after the stop)",
+            z_reported_source=("calibrator touch_done z (" + (self._last_touch_z_source or
+                               "printer M114 after the stop; source not reported") + ")"),
             contact_z=a["contact_z"], contact_z_source="first touch of this part (creep, touch_done z)",
             notes=notes)
         rec["file_saved"] = acquisition.stamp(saved)
         p["pending"]["acquisition"] = rec
         return True
+
+    ENDED_RUNS_KEPT = 8          # ended procedure runs whose late photo saves are still filed
+
+    def _late_procedure_photo(self, path, error):
+        """A photo save for a run that has already ended (STOP, an error, a timeout): it is kept in
+        that run's procedure.json under late_photos (not photos: it is not part of the run's data
+        and does not change its status or counts), never as a row of measurements.csv."""
+        if path is None:
+            return
+        p = self._ended_runs.get(Path(path).parent)
+        if p is None or p is self._proc:
+            return
+        name = Path(path).name
+        if any(r.get("file") == name for r in p["photos"] + p.get("failed_photos", []) + p.get("late_photos", [])):
+            return
+        pending = p.get("pending") or {}
+        record = {k: v for k, v in pending.items() if k != "acquisition"} if pending.get("file") == name else {"file": name}
+        if not error:
+            try:
+                if Path(path).stat().st_size <= 0:
+                    error = f"{name} is empty"
+            except OSError as e:
+                error = f"{name} is not on disk ({e})"
+        record.update(late=True, valid=not error, invalid_reason=error or None,
+                      late_note="saved after the run had ended (STOP, error or timeout): kept for review, "
+                                "not part of the run's photos")
+        p.setdefault("late_photos", []).append(record)
+        self._write_procedure_log(p, p.get("final_result", p["end_result"][0]))
 
     def _on_procedure_photo(self, path, error):
         p = self._proc
@@ -2074,9 +2261,16 @@ class MainWindow(QMainWindow):
         if not self._write_procedure_log(p, "running"):
             self._procedure_log_failed()
             return
-        if p.get("slide") is not None:
+        ref = p.pop("ref", None)
+        if ref == "unloaded":
+            self._procedure_start_touch()
+        elif ref == "recovery":
+            self._procedure_point_done(p.pop("recovery_result", "done"))
+        elif p.get("slide") is not None:
             p["points"][-1].setdefault("slides", []).append(p["slide"][0])
             self._procedure_slide_back()
+        elif p.get("contact_over_max"):
+            self._procedure_deepest_done(f"max force {p['stop_g']:g} g reached at contact")
         elif p["at_limit"]:
             self._procedure_deepest_done(f"max force {p['stop_g']:g} g reached")
         elif p["done"] >= p["steps"]:
@@ -2138,13 +2332,14 @@ class MainWindow(QMainWindow):
         p = self._proc
         if p is None:
             return
-        if p.get("status", "running") == "running":     # what the data are; a failed retract does not change it
-            p["status"] = run_status.final_status(result, level, p["points"], p["photos"],
-                                                  p.get("failed_photos", ()), p.get("log_error"))
+        if p.get("end_result") is None:      # what the data are: decided by the FIRST end; a failed retract does not change it
+            p["end_result"] = (result, level)
         if retract and p["stage"] != "retract" and p["point"] is not None and self.server.is_running():
-            p["stage"], p["result"], p["result_level"] = "retract", result, level
+            # status stays "running" (+ finishing) until the traces and the final write are done: a crash
+            # during the retract must not leave a file that claims a complete run
+            p["stage"], p["result"], p["result_level"], p["finishing"] = "retract", result, level, True
             if not self._write_procedure_log(p, result):
-                p["status"] = "failed"
+                p["end_failed"] = True
             self.hover_above_point(p["point"])
             if self._measuring is not None:
                 self.measure.set_status(f"{result} Lifting the sensor back to {self._hover_text()} above the part...", "busy")
@@ -2161,11 +2356,27 @@ class MainWindow(QMainWindow):
             else:
                 if sheet is not None:
                     p["benchmark"]["grid_contact_sheet"] = sheet.name
-        self.photo.log_owned.discard(p["folder"])
+        # the folder stays owned (log_owned): a save that arrives after the end must never append the
+        # panel's own 5-column row under the procedure's header (review 2026-12-14); it is filed in
+        # this run's procedure.json as a late photo instead (_late_procedure_photo)
+        self._ended_runs[p["folder"]] = p
+        while len(self._ended_runs) > self.ENDED_RUNS_KEPT:
+            self._ended_runs.pop(next(iter(self._ended_runs)))
         self._procedure_trace_end(p)
         self._procedure_store_traces(p, final=True)
+        first_result, first_level = p["end_result"]
+        p["status"] = run_status.final_status(first_result, first_level, p["points"], p["photos"],
+                                              p.get("failed_photos", ()), p.get("log_error"))
+        if p.pop("end_failed", False):
+            p["status"] = "failed"
+        if p["status"] == "complete" and run_status.missing_traces(p["points"]):
+            p["status"] = "partial"
+            p.setdefault("status_reasons", []).append(
+                "no force trace for point(s) " + ", ".join(str(r.get("point")) for r in run_status.missing_traces(p["points"])))
+        p.pop("finishing", None)
         if p.get("log_error") and p["status"] != "aborted":
             p["status"] = "failed"
+        p["final_result"] = result
         if not self._write_procedure_log(p, result):
             p["status"], level = "failed", "error"
             result = (f"{result} procedure.json could NOT be written ({p['log_error']}): "
@@ -2230,11 +2441,16 @@ class MainWindow(QMainWindow):
                 "indentation_compensation": indentation.provenance(p["indentation_mode"]),
                 "steps_per_part": p["steps"], "raw_photos": p["raw_photos"], "result": result,
                 "slide_after_deepest_mm": p.get("slide_mm"),
+                "reference_photos": bool(p.get("refs")),
                 "photo_settle_ms": p.get("settle_ms"), "acquisition_schema": acquisition.SCHEMA_VERSION,
                 "approach": (p.get("snapshot") or {}).get("approach"),
                 "points": sorted(p["points"], key=lambda r: r["point"]),
                 "photos": p["photos"],
                 "status": p.get("status", "running"),
+                **({"finishing": True} if p.get("finishing") else {}),
+                **({"status_reasons": p["status_reasons"]} if p.get("status_reasons") else {}),
+                **({"retract": p["retract"]} if p.get("retract") else {}),
+                **({"late_photos": p["late_photos"]} if p.get("late_photos") else {}),
                 **run_status.counts(p["photos"], p.get("failed_photos", ())),
                 "failed_photos": p.get("failed_photos", [])}
             if p["benchmark"] is not None:
@@ -2261,7 +2477,7 @@ class MainWindow(QMainWindow):
         settings_on = on if self._benchmark_plate else self._proc is None
         for w in (self.measure.max_force, self.measure.n_steps, self.measure.step_mm, self.measure.hover_mm,
                   self.measure.fast_speed, self.measure.slow_zone, self.measure.slow_speed,
-                  self.measure.settle_ms, self.measure.indentation_mode):
+                  self.measure.settle_ms, self.measure.indentation_mode, self.measure.reference_photos):
             w.setEnabled(settings_on)
         for attr in self.measure.IDENTITY:              # material / specimen / sensor ids, notes
             getattr(self.measure, attr).setEnabled(self._proc is None)
@@ -2367,8 +2583,10 @@ class MainWindow(QMainWindow):
             return None
         stale = None
         now = acquisition.now()             # the clock of _live_force_at / force_at
+        age, basis = None, None
         if self._live_force:
             age = now - getattr(self, "_live_force_at", float("-inf"))
+            basis = getattr(self, "_live_force_basis", "received")
             if age <= self.LIVE_FORCE_MAX_AGE_S:
                 force = self._live_force[-1]
             else:
@@ -2377,6 +2595,8 @@ class MainWindow(QMainWindow):
                          f"{self.LIVE_FORCE_MAX_AGE_S:g} s): the force of this photo is unknown.")
         else:
             value, at = self._contact.get("force_g"), self._contact.get("force_at")
+            if at is not None:
+                age, basis = now - at, "touch_done received"
             if value is None or at is None:
                 force = float("nan")
                 stale = ("No force from the calibrator: no live force was streamed and the last touch "
@@ -2388,9 +2608,14 @@ class MainWindow(QMainWindow):
             else:
                 force = value
         tag = {"object": self._contact["object"], "depth_mm": self._contact["depth_mm"], "force_g": force}
+        if age is not None and math.isfinite(age):
+            tag.update(force_age_s=round(age, 3), force_time_basis=basis,
+                       force_age_limit_s=self.LIVE_FORCE_MAX_AGE_S)
         if indentation_mode != indentation.OFF:
             tag["depth_mm"] = indentation.depth(tag["depth_mm"], self._force_or_none(force),
                                                  self._contact.get("contact_force_g"))
+            if tag["depth_mm"] is None and stale:
+                tag["depth_note"] = "holder-corrected indentation unknown: it needs the force, which is unknown"
         if stale:
             tag["force_stale"], tag["force_note"] = True, stale
         if self._hover_target is not None and self._hover_target.touch_id is not None:
@@ -2441,13 +2666,21 @@ class MainWindow(QMainWindow):
     def _arm_measure_timeout(self, ms):
         self._timeout_token += 1
         token = self._timeout_token
+        self._timeout_ms = ms
         QTimer.singleShot(ms, self, lambda: self._measure_timed_out(token))
 
     def _measure_timed_out(self, token=None):
         if token is not None and token != self._timeout_token:
             return                            # a later move armed its own timeout
         if self._measuring:
-            self._measure_done("No answer from the printer. Is it switched on and is the USB cable plugged in?", "error")
+            waited = getattr(self, "_timeout_ms", 0) / 1000
+            stop = ""
+            if self._measuring in ("touch", "step") and self.server.is_running():
+                # the move may still be going: stop it (M410), but only an answer confirms it stopped
+                stop = " A stop was sent; it is NOT confirmed that the bed stopped."
+                self.server.halt()
+            self._measure_done(f"Timed out: no answer from the printer after {waited:.0f} s.{stop} Is it "
+                               "switched on and is the USB cable plugged in?", "error")
 
     def _measure_message(self, msg):
         kind = msg.get("type")
@@ -2459,6 +2692,7 @@ class MainWindow(QMainWindow):
         if kind == "touch_done":
             self._last_touch_status = msg.get("status")
             self._last_touch_z = msg.get("z")       # the calibrator's M114 after the stop
+            self._last_touch_z_source = msg.get("z_source")      # older calibrators do not say
         if kind in ("touch_done", "goto_done"):
             self._move_ended_at = acquisition.now()  # the move ended at or before this (acquisition record)
         if kind == "hello" and self._proc is not None and self._proc.get("wait_hello"):
@@ -2503,6 +2737,10 @@ class MainWindow(QMainWindow):
         elif kind == "touch_done" and self._measuring == "step":
             if self._proc is not None and self._proc["indentation_mode"] == indentation.STAGED:
                 self._proc["staged_step"] = self._staged_record(msg.get("staged"))
+                if self._proc["points"]:        # kept per point even when no photo follows (limit, error)
+                    self._proc["points"][-1].setdefault("staged_steps", []).append(
+                        {"step": self._proc["done"] + 1, "status": msg.get("status"),
+                         **(self._proc["staged_step"] or {})})
             z, force = msg.get("z"), self._force_or_none(msg.get("force_g"))
             c = self._contact
             if z is not None and c is not None:
@@ -2587,8 +2825,11 @@ class MainWindow(QMainWindow):
             try:
                 g = float(msg["g"])
                 self._live_force.append(g)
-                self._live_force_at = acquisition.now()     # _photo_tag: is the live force fresh?
-                t, _basis = acquisition.sample_time(self._live_force_at, msg.get("t"))
+                # _photo_tag: is the live force fresh? Its age counts from when the calibrator got the
+                # sample (msg t, same host clock), not from when it reached us (review 2026-12-14: a
+                # value delayed 2 s was taken as current)
+                t, basis = acquisition.sample_time(acquisition.now(), msg.get("t"))
+                self._live_force_at, self._live_force_basis = t, basis
                 self._force_samples.append(acquisition.Sample(g, t))
             except (KeyError, TypeError, ValueError):
                 pass
@@ -2726,6 +2967,14 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Cannot execute", "\n".join(errors))
             return
         simulate = self.run.simulate.isChecked()
+        if not simulate:
+            import strain_gauge
+            problem = strain_gauge.scale_problem(run_manifest.LOAD_CELL_FILE)
+            if problem:
+                QMessageBox.warning(self, "Cannot execute",
+                                    f"Load cell not calibrated: {problem}. The forces would be raw values, "
+                                    "not grams: run the weight calibration first.")
+                return
         if not simulate and self.server.is_running():
             r = QMessageBox.question(self, "Calibration open",
                                      "The calibration is still using the printer connection. Close it now?")
@@ -2752,13 +3001,16 @@ class MainWindow(QMainWindow):
             self._release_run_dir(run_dir)
             QMessageBox.warning(self, "Wait for LED ring", PENDING_MESSAGE)
             return
-        hw = SimHardware(on_status=print) if simulate else PrinterHardware(on_status=print, use_camera=use_camera)
+        hw = SimHardware(on_status=print) if simulate else PrinterHardware(
+            on_status=print, use_camera=use_camera, exposure_us=1000.0 * self.photo.exposure.value(),
+            gain=self.photo.gain.value())
         self.points.clear_states()
         self.run.progress.setRange(0, len(prog.points))
         self.run.progress.setValue(0)
         self.set_running(True)
         self.thread = QThread(self)
-        self.worker = ExecutorWorker(prog, self.transform, hw, run_dir, self.mesh, run_name, reserved=True)
+        self.worker = ExecutorWorker(prog, self.transform, hw, run_dir, self.mesh, run_name, reserved=True,
+                                     identity=self.measure.identity())
         self.worker.moveToThread(self.thread)
         self.thread.started.connect(self.worker.run)
         self.worker.status.connect(self.run.status.setText)
@@ -2828,6 +3080,8 @@ class MainWindow(QMainWindow):
             self._benchmark_stopped = True
             self.server.halt()
         if self._proc is not None:
+            if self._proc.get("stage") == "retract":
+                self._proc["retract"] = {"ok": False, "message": "Stopped with STOP during the retract"}
             self._procedure_finish("Stopped with STOP. The sensor stays where it is.", "error", retract=False)
         if self._benchmark_plate:
             self._hovering = False

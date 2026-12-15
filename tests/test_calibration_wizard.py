@@ -76,6 +76,7 @@ def win(qtbot, tmp_path, monkeypatch):
     w.server.close()
     w.server = FakeServer()
     w.printer.slide_after.setChecked(False)     # the slide tests switch it on themselves
+    w.measure.reference_photos.setChecked(False)  # so do the reference photo tests
     return w
 
 

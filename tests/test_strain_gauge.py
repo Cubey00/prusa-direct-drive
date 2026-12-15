@@ -101,3 +101,26 @@ def test_a_position_that_stopped_updating_is_not_live(monkeypatch):
     assert g.live_pos("z") == 224.39
     now[0] += strain_gauge.POS_MAX_AGE + 0.5
     assert g.live_pos("z") is None and g.pos["z"] == 224.39
+
+
+# ---------------- review 2026-12-14: an unusable calibration.json must not pass as grams ----------------
+
+@pytest.mark.parametrize("content, why", [(None, "no valid"), ('{"scale": 0}', "no usable scale"),
+                                          ('{"scale": "NaN"}', "no usable scale"), ('{"x": 1}', "no valid"),
+                                          ('not json', "no valid")])
+def test_an_unusable_scale_file_is_a_problem(tmp_path, content, why):
+    import strain_gauge
+    path = tmp_path / "calibration.json"
+    if content is not None:
+        path.write_text(content)
+    scale, problem = strain_gauge.read_scale(path)
+    assert scale is None and why in problem
+
+
+def test_reload_scale_keeps_raw_values_marked(tmp_path, monkeypatch):
+    import strain_gauge
+    monkeypatch.setattr(strain_gauge, "SCALE", strain_gauge.SCALE)
+    monkeypatch.setattr(strain_gauge, "SCALE_PROBLEM", strain_gauge.SCALE_PROBLEM)
+    assert strain_gauge.reload_scale(tmp_path / "none.json") and strain_gauge.SCALE == 1.0
+    (tmp_path / "ok.json").write_text('{"scale": 0.9}')
+    assert strain_gauge.reload_scale(tmp_path / "ok.json") is None and strain_gauge.SCALE == 0.9
