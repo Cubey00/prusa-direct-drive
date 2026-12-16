@@ -1,5 +1,7 @@
 # Integrated Focus-Field / MTF workflow
 
+[Field flatness in a photoelastic tactile sensor](focusfield-guide.html) explains lens calibration, focus curves and the role of the image analysis packages.
+
 Implementation baseline: `development-bep-groep` at
 `086dc5f8f7a39e26a480f8c361eebc72a5c566b4`. The original patch was authored
 against `645454b`; PR #2 preserves the three subsequent development commits.
