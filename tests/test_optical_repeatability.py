@@ -5,10 +5,11 @@ from dataclasses import replace
 from threading import Event
 
 import cv2
+import numpy as np
 import pytest
 import trimesh
 from PySide6.QtCore import QSettings, Qt
-from PySide6.QtWidgets import QFileDialog, QMessageBox
+from PySide6.QtWidgets import QFileDialog, QInputDialog, QMessageBox
 
 import dock
 import gantry_controls
@@ -19,8 +20,10 @@ from pathprogrammer.optical_repeatability import (Mount, OpticalPlan, OpticalRun
                                                   print_targets)
 from pathprogrammer.optical_targets import export_plate, target_layout
 from pathprogrammer.repeatability import MOVE, PrinterMotion, Step
+from pathprogrammer.ui import optical_repeatability_panel
 from pathprogrammer.ui.main_window import MainWindow
 from pathprogrammer.ui.repeatability_panel import RepeatabilityPanel
+from pathprogrammer.ui.sensor_profiles import SensorProfiles, SweepDefaults
 from prusalink import PrintStatus
 
 
@@ -58,6 +61,7 @@ def test_simulated_protocol_runs_from_the_tab(tmp_path, qtbot):
     panel.modes.setCurrentWidget(panel.optical)
     panel.show()
     optical = panel.optical
+    optical.mode.setCurrentIndex(optical.mode.findData("protocol"))
     optical.cycles.setValue(2)
     optical.remounts.setValue(1)
     optical.remount_cycles.setValue(2)
@@ -91,6 +95,7 @@ def test_paper_backlash_runs_from_the_tab(tmp_path, qtbot, monkeypatch):
     panel.show()
     optical.mode.setCurrentIndex(optical.mode.findData("backlash"))
     optical.medium.setCurrentIndex(optical.medium.findData("paper"))
+    optical.centred.setChecked(False)
     optical.cycles.setValue(3)
     optical.frames.setValue(2)
     pdf = tmp_path / "targets.pdf"
@@ -320,6 +325,25 @@ class FakeGantry:
             monkeypatch.setattr(gantry_controls, name, value)
 
 
+def draw_sheet(lens, seen_from, target, camera_turn=0.0):
+    """Photo with the camera axis `seen_from` (sheet X, Y mm) the target, turned on the head."""
+    gray = np.full(lens.image_size_px[::-1], 227, np.uint8)
+    turn = cv2.Rodrigues(np.array([0, 0, np.radians(camera_turn)]))[0] @ cv2.Rodrigues(np.array([0.055, -0.04, 0.03]))[0]
+    rotation = cv2.Rodrigues(turn)[0]
+    # the plane point under the optical axis must be seen_from (the sheet's +Y is the image plane's -Y)
+    point = np.array([seen_from[0], -seen_from[1], 0.0])
+    translation = np.array([0, 0, 20.0]) - turn @ point
+    shapes = [optical_repeatability.CROSS]
+    if target == "M":
+        shapes += [centre + np.array([[-1, -1], [1, -1], [1, 1], [-1, 1]]) * size / 2 for centre, size in
+                   zip(optical_repeatability.marker_centres((12, 12)), optical_repeatability.MARKER_SIZES)]
+    for shape in shapes:
+        pixels, _ = cv2.projectPoints(np.column_stack((shape, np.zeros(len(shape)))), rotation, translation,
+                                      np.asarray(lens.camera_matrix), None)
+        cv2.fillPoly(gray, [np.rint(pixels[:, 0] * 16).astype(np.int32)], 35, cv2.LINE_AA, shift=4)
+    return gray
+
+
 @pytest.fixture
 def printer_run(plan, tmp_path, monkeypatch):
     """A paper Pilot on the physical branch: fake gantry and PrusaLink, the real CameraAdapter on a
@@ -344,15 +368,23 @@ def printer_run(plan, tmp_path, monkeypatch):
         def snap(self):
             self.frame_id += 1
             offset = (run.plan.assembled if run.mounted else run.plan.first).offset
-            at = [value - shift for value, shift in zip(gantry.at, offset)]
-            target = min(targets, key=lambda name: sum((a - b) ** 2 for a, b in zip(targets[name], at)))
-            gray = optical_repeatability._simulate_frame(lens, run.rng, "Pilot", 0, target, 20, (12, 12),
-                                                         dark=True).pixels
+            at = np.array(gantry.at[:2]) - offset
+            if run.sheet is not None:       # where the camera looks, seen from the sheet
+                angle, camera, place = run.sheet
+                back = cv2.getRotationMatrix2D((0, 0), angle, 1)[:, :2]      # machine -> sheet axes
+                middle = np.array(run.targets["M"])
+                at = middle + back @ (np.array(gantry.at[:2]) - camera - place - middle)
+            target = min(run.targets, key=lambda name: np.linalg.norm(np.subtract(run.targets[name], at)))
+            gray = draw_sheet(run.lens, at - run.targets[target], target, run.camera_turn - (run.sheet[0] if run.sheet else 0))
+            gray = np.clip(gray * run.brightness * run.exposures[-1] / 10000, 0, 255).astype(np.uint8)
             return cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB)
+
+        def set_exposure(self, exposure_us):
+            run.exposures.append(exposure_us)
 
         def capture_info(self, pixel_format):
             return optical_repeatability.capture_metadata(
-                pixel_format, lens.camera_serial, 10000, 1, device_frame_id=self.frame_id,
+                pixel_format, lens.camera_serial, run.exposures[-1], 1, device_frame_id=self.frame_id,
                 scc_host_received_monotonic_ns=time.monotonic_ns())
 
         def close(self):
@@ -363,6 +395,8 @@ def printer_run(plan, tmp_path, monkeypatch):
     run = OpticalRun(plan, settings, tmp_path / "runs", Event(), lambda text: None,
                      lambda text, **kwargs: (12.0, 12.0), link=link)
     run.gantry = gantry
+    run.exposures, run.brightness, run.targets = [10000.0], 1.0, targets
+    run.sheet, run.camera_turn = None, 0.0      # sheet: (rotation deg, real camera offset, taped how far off)
     return run
 
 
@@ -614,3 +648,274 @@ def test_start_question_resolves_the_sensor_place(window, monkeypatch):
     optical.start.click()
     assert dock.state() == dock.IN_HOLDER
     assert optical.status.text() == "held back by the test"
+
+
+def test_automatic_exposure_is_set_once_and_kept(printer_run):
+    """Twice too bright at the start: the exposure comes down at M before anything is measured."""
+    printer_run.plan = replace(printer_run.plan, auto_light=True)
+    printer_run.brightness = 2.0
+    path = printer_run.run()
+    manifest = json.loads((path / "session.json").read_text())
+    light, = manifest["light"]
+    assert light["ok"] and light["phase"] == "Pilot" and light["exposure_us"] < 6000
+    frames = read_rows(path / "frames.csv")
+    assert len(frames) == printer_run.plan.frame_count()        # the adjusting photos are not measurements
+    assert {json.loads(row["camera_metadata"])["exposure_us"] for row in frames} == {light["exposure_us"]}
+    assert "Light in Pilot: Exposure" in (path / "report.md").read_text()
+
+
+def test_automatic_exposure_is_set_again_only_for_the_sensor_assembly(protocol_run):
+    protocol_run.plan = replace(protocol_run.plan, auto_light=True)
+    path = protocol_run.run()
+    assert [light["phase"] for light in json.loads((path / "session.json").read_text())["light"]] == ["A", "C"]
+
+
+def test_saved_sheet_still_fits_a_corrected_camera_offset(plan, tmp_path):
+    settings = machine_settings.load()
+    sheet = optical_repeatability.save_paper_targets(tmp_path / "sheet.pdf", settings, ((-14, 39),))
+    for offset in ((-18.5, 35), (-9.5, 43), (-14, 39)):
+        replace(plan, mode="pilot", first=Mount(offset, 50), target_medium="paper",
+                existing_plate=str(sheet)).validate(settings)
+    with pytest.raises(ValueError, match="Save and print a new target sheet"):
+        replace(plan, mode="pilot", first=Mount((-60, 39), 50), target_medium="paper",
+                existing_plate=str(sheet)).validate(settings)
+
+
+@pytest.fixture
+def optical(qtbot, tmp_path, monkeypatch, verified_optical_fixture):
+    """The Camera XY tab with a measured Focus-Field fixture and an empty profile library."""
+    lens = tmp_path / "lens.json"
+    lens.write_text("{}")
+    real = machine_settings.load()
+    settings = replace(real, focusfield=replace(verified_optical_fixture, lens_calibration_record=str(lens)),
+                       sensor=replace(real.sensor, offset_x=14.43, offset_y=-38.86, measured=True))
+    monkeypatch.setattr(machine_settings, "load", lambda *args: settings)
+
+    def make():
+        profiles = SensorProfiles(tmp_path / "machine.toml", directory=tmp_path / "library")
+        panel = optical_repeatability_panel.OpticalRepeatabilityPanel(
+            tmp_path, lambda simulate: None, lambda: None, profiles=profiles,
+            settings=QSettings(str(tmp_path / "ui.ini"), QSettings.IniFormat))
+        qtbot.addWidget(panel)
+        return panel
+
+    panel = make()
+    panel.fixture, panel.lens_file, panel.reopen = settings.focusfield, str(lens), make
+    return panel
+
+
+def test_known_values_are_filled_in_and_typed_values_stay(optical):
+    fixture = optical.fixture
+    assert optical.first_offset.text() == optical.assembled_offset.text() == "-14.43, 38.86"
+    assert "estimate" in optical.source_note.text()
+    assert optical.lens.text() == optical.lens_file
+    z = float(optical.first_z.text())
+    assert fixture.safe_z_min_mm <= z <= fixture.safe_z_max_mm == float(optical.clearance.text())
+    assert optical.working_distance.value() == pytest.approx(fixture.reference_wd_mm + z - fixture.reference_z_mm)
+    optical.first_offset.setText("-13, 37")
+    optical.show()                                  # fills in again what may be newly measured
+    assert optical.first_offset.text() == "-13, 37"
+
+
+def test_unknown_values_stay_empty(qtbot, tmp_path, unmeasured_settings):
+    panel = optical_repeatability_panel.OpticalRepeatabilityPanel(tmp_path, lambda simulate: None, lambda: None)
+    qtbot.addWidget(panel)
+    assert panel.first_z.text() == panel.clearance.text() == ""
+    assert "not known" in panel.source_note.text()
+    panel.simulate.setChecked(False)
+    panel.first_offset.setText("0, 0")
+    with pytest.raises(ValueError, match="height for photos"):
+        panel._plan()
+
+
+def test_profile_keeps_the_camera_values(optical, monkeypatch):
+    optical.first_offset.setText("-13.5, 37.2")
+    optical.assembled_z.setText("")
+    optical.auto_light.setChecked(False)
+    optical.exposure.setValue(4200)
+    monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("Side camera", True))
+    optical.save_profile.click()
+    assert optical.profile_picker.currentText() == "Side camera"
+
+    reopened = optical.reopen()
+    assert reopened.first_offset.text() == "-13.5, 37.2" and reopened.exposure.value() == 4200
+    assert not reopened.auto_light.isChecked() and "Side camera" in reopened.source_note.text()
+    assert reopened._plan().profile == "Side camera"
+    # a Focus-Field tab that updates the same profile must not drop them
+    library = reopened.profiles
+    library.save("Side camera", library.active.fixture, SweepDefaults(20, .1, .5, False, 19.5, 20.5), 273, update=True)
+    assert library.active.camera_xy.first_offset == (-13.5, 37.2)
+    # back to the machine settings: the estimate returns
+    reopened.profile_picker.setCurrentIndex(0)
+    reopened.profile_picker.activated.emit(0)
+    assert library.active is None and reopened.first_offset.text() == "-14.43, 38.86"
+
+
+def test_offset_is_worked_out_from_the_printer_position(optical, tmp_path, monkeypatch):
+    sheet = optical_repeatability.save_paper_targets(tmp_path / "s.pdf", machine_settings.load(), ((-14.43, 38.86),))
+    optical.plate.setText(str(sheet))
+    x, y = json.loads(sheet.read_text())["targets"]["M"]
+    monkeypatch.setattr(QInputDialog, "getText", lambda *args: (f"{x - 13.2}, {y + 38}", True))
+    optical.find_offset.click()
+    assert optical.first_offset.text() == "-13.20, 38.00"
+
+
+def test_sheet_and_its_measured_square_distance_are_remembered(optical, tmp_path):
+    optical.medium.setCurrentIndex(optical.medium.findData("paper"))
+    sheet = tmp_path / "sheet_layout.json"
+    sheet.write_text("{}")
+    optical.plate.setText(str(sheet))
+    optical.pitch.setText("11.95, 12.02")
+    reopened = optical.reopen()
+    assert reopened.medium.currentData() == "paper" and reopened.plate.text() == str(sheet)
+    assert reopened._plan().pitch == (11.95, 12.02)
+    reopened.plate.setText(str(tmp_path / "other.json"))
+    assert reopened.pitch.text() == "" and reopened._plan().pitch == (12, 12)
+
+
+def test_only_fields_of_the_chosen_run_are_shown(optical):
+    optical.show()
+    optical.advanced.set_expanded(True)
+    visible = lambda: {name for name in ("approach", "trial_speeds", "assembled_offset", "remounts", "cycles", "exposure")
+                       if getattr(optical, name).isVisible()}
+    assert visible() == set()
+    optical.auto_light.setChecked(False)
+    for mode, fields in (("backlash", {"approach", "cycles"}), ("baseline", {"trial_speeds", "cycles"}),
+                         ("protocol", {"assembled_offset", "remounts", "cycles"})):
+        optical.mode.setCurrentIndex(optical.mode.findData(mode))
+        assert visible() == fields | {"exposure"}
+    optical.advanced.set_expanded(False)
+    assert not optical.speed.isVisible()
+
+
+@pytest.fixture
+def centred_run(printer_run, tmp_path):
+    """The operator taped a centred sheet 4/-3 mm off and put the camera (offset -14, 39) above M."""
+    run, settings = printer_run, printer_run.settings
+    sheet = optical_repeatability.save_paper_targets(tmp_path / "centred.pdf", settings, ((-14.43, 38.86),), centred=True)
+    run.plan = replace(run.plan, existing_plate=str(sheet), start_centred=True, first=Mount((0, 0), 60))
+    run.plan.validate(settings)
+    run.layout = run.plan.layout(settings)
+    run.targets.clear()
+    run.targets.update(run.layout["targets"])
+    run.positions = run.layout["targets"]
+    run.lens = replace(run.lens, camera_matrix=((300, 0, 320), (0, 300, 240), (0, 0, 1)))     # room for a turned camera
+    run.sheet = 0.0, np.array([-14, 39]), np.array([4, -3])
+    run.gantry.at[:] = [125 + 4 - 14, 110 - 3 + 39, 47.0]
+    return run
+
+
+def test_centred_sheet_lies_in_the_middle_of_the_bed_within_reach(tmp_path):
+    settings = machine_settings.load()
+    layout = optical_repeatability.centred_paper_layout(settings, ((-14.43, 38.86),))
+    assert layout["targets"]["M"] == tuple(size / 2 for size in settings.printer.bed_size)
+    for x, y in layout["targets"].values():
+        for value, offset, (low, high) in zip((x, y), (-14.43, 38.86), settings.printer.travel):
+            assert low + 4 <= value + offset - 10 and value + offset + 10 <= high - 4
+    for (low, high), size, limit in zip(layout["paper_bounds_mm"], settings.printer.bed_size, (297, 210)):
+        assert 0 <= low < high <= size and high - low < limit
+
+
+def test_centred_start_measures_from_where_the_camera_stands(centred_run):
+    run = centred_run
+    path = run.run()
+    manifest = json.loads((path / "session.json").read_text())
+    assert manifest["measurement_quality"]["status"] == "complete"
+    assert manifest["centred_start"]["offset_mm"] == [-10, 36]          # camera offset + sheet misplacement
+    assert manifest["plan"]["first"]["offset"] == pytest.approx([-10, 36], abs=0.05)
+    # the head stood in front of the holder: bed down, right of the holder, and only then homing
+    dock_cfg = run.settings.dock
+    first_home = next(i for i, call in enumerate(run.gantry.calls) if call[0] == "home")
+    assert run.gantry.calls[0] == ("move", None, None, run.plan.clearance_z)
+    assert run.gantry.calls[first_home][1] == dock_cfg.park[0] > dock_cfg.keepout_x[1]
+    centre = [row for row in read_rows(path / "frames.csv") if row["target"] == "M"]
+    assert {(float(row["machine_x_mm"]), float(row["machine_y_mm"])) for row in centre} == {
+        (115, 146), (123, 146), (115, 154)}                 # the last two: how the sheet is turned
+
+
+@pytest.mark.parametrize("at", ([0, 0, 0], [20, 146, 47], [125, 215, 47]))
+def test_centred_start_refuses_a_lost_or_far_off_position(centred_run, at):
+    centred_run.gantry.at[:] = at
+    with pytest.raises(ValueError, match="cannot start from here"):
+        centred_run.run()
+    assert centred_run.gantry.calls == []
+
+
+def test_centred_start_from_the_tab(optical, tmp_path, qtbot, monkeypatch):
+    optical.medium.setCurrentIndex(optical.medium.findData("paper"))
+    optical.show()
+    assert optical.centred_note.isVisible() and not optical.first_offset.isVisible()
+    assert "estimate" not in optical.source_note.text()
+    monkeypatch.setattr(QFileDialog, "getSaveFileName", lambda *args: (str(tmp_path / "c.pdf"), ""))
+    optical.save_paper.click()
+    assert json.loads((tmp_path / "c_layout.json").read_text())["placement"] == "centred"
+    optical.frames.setValue(1)
+    optical.start.click()
+    qtbot.waitUntil(lambda: not optical.active, timeout=20000)
+    assert "10/10 readings valid" in optical.status.text()
+    # on the printer: the question asks for the camera above the cross, not for the head at the right
+    optical.simulate.setChecked(False)
+    lens = optical_repeatability._simulated_lens()
+    monkeypatch.setattr(optical_repeatability.LensCalibration, "load", staticmethod(lambda path: lens))
+    optical.printer_link = lambda: FakePrinter()
+    asked = []
+    monkeypatch.setattr(QMessageBox, "question", lambda parent, title, text: (asked.append(text), QMessageBox.No)[1])
+    optical.start.click()
+    assert "above the centre cross NOW" in asked[0] and "X > " not in asked[0]
+    optical.centred.setChecked(False)
+    assert optical.first_offset.isVisible()
+
+
+@pytest.mark.parametrize("camera_turn", (0, 90, -137))
+@pytest.mark.parametrize("angle", (-4, 3, 180))
+def test_turned_sheet_is_followed_whatever_the_camera_orientation(centred_run, angle, camera_turn):
+    """The camera starts 2/-1.5 mm beside M on a turned sheet; every corner still ends mid-image."""
+    run = centred_run
+    run.sheet, run.camera_turn = (angle, *run.sheet[1:]), camera_turn
+    run.gantry.at[0] += 2
+    run.gantry.at[1] -= 1.5
+    path = run.run()
+    manifest = json.loads((path / "session.json").read_text())
+    assert manifest["measurement_quality"]["status"] == "complete"
+    turned = manifest["sheet"]["rotation_deg"] - angle
+    assert (turned + 180) % 360 - 180 == pytest.approx(0, abs=0.3)
+    for row in read_rows(path / "measurements.csv"):
+        assert abs(float(row["xy_x_mm"])) < 0.6 and abs(float(row["xy_y_mm"])) < 0.6
+    assert "The sheet was turned" in (path / "report.md").read_text()
+    assert len(read_rows(path / "frames.csv")) == run.plan.frame_count()
+
+
+def test_results_on_a_turned_sheet_are_along_the_printer_axes(centred_run):
+    """0.5 mm of play in X only, on a sheet turned 10 degrees: nothing of it may show up in Y."""
+    run = centred_run
+    run.sheet = (10, *run.sheet[1:])
+    run.plan = replace(run.plan, mode="backlash", cycles=2)
+    run.files.planned_frames = run.plan.frame_count()
+    capture = run._capture
+
+    def with_play(*args, direction="", **kwargs):
+        run.sheet = (10, np.array([-14 - (0.5 if direction == "X+" else 0), 39]), run.sheet[2])
+        return capture(*args, direction=direction, **kwargs)
+
+    run._capture = with_play
+    path = run.run()
+    result = json.loads((path / "session.json").read_text())["backlash"]
+    assert result["X"]["signed_difference_um"] == pytest.approx(500, abs=20)
+    assert result["Y"]["backlash_um"] < 20
+    x_rows = [row for row in read_rows(path / "measurements.csv") if row["direction"] in ("X+", "X-")]
+    y = {row["direction"]: float(row["xy_y_mm"]) for row in x_rows}
+    assert y["X+"] - y["X-"] == pytest.approx(0, abs=0.02)      # 0.087 along the sheet's own axes
+
+
+def test_a_sheet_turned_out_of_reach_stops_before_the_corners(centred_run):
+    run = centred_run
+    run.sheet = (30, *run.sheet[1:])
+    with pytest.raises(ValueError, match=r"turned \+(29|30)\..*Tape it straighter"):
+        run.run()
+    assert {row["target"] for row in read_rows(run.files.path / "frames.csv")} == {"M"}
+
+
+def test_wrong_square_distance_is_noticed(centred_run):
+    centred_run.checkpoint = lambda text, **kwargs: (16.0, 16.0)
+    with pytest.raises(ValueError, match="distance between the small squares"):
+        centred_run.run()
