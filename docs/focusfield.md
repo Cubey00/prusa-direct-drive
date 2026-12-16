@@ -972,6 +972,12 @@ Each unique folder under `logs/runs/focusfield/` contains:
 - Best-focus, nominal-plane and best MTF50 PNG maps, through-focus
   curves and a local `report.html` linking to originals and CSV.
 
+**Save to repo** (`focusfield/record.py`) writes one JSON file per completed real scan to
+`measurement_records/focusfield/<run_id>.json`: the result and full analysis, the recipe, chart, named settings sections,
+working-distance and lens calibration, code versions, and per photo its position, exposure and SHA-256 checksum. Not
+included: the photos, the table per edge (`sfr_results.csv`, recalculated from the photos), `[prusalink]` and local paths;
+a record that still holds a path or address is refused. Keep the photos: a better analysis needs them.
+
 The manifest is authoritative if a crash happens between its atomic update and CSV append.
 No hardware connection is opened during reanalysis. **Analyze again** (a scan in the runs folder) or **Other folder…** can select a
 historical folder; **Open report** opens its local HTML. Failed and aborted runs retain
