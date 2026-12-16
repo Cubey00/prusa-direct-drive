@@ -143,7 +143,7 @@ Three tabs:
 | Tab | For |
 |---|---|
 | **Print, calibration & touch** | The daily work: plates, printing, calibration, measuring, photos. |
-| **Focus-Field MTF** | Optical tests of the camera: focus over the field, MTF/SFR. See [section 6](#6-the-other-tabs). |
+| **Camera focus** | At which distance is the camera sharpest (focus over the field, MTF/SFR). See [section 6](#6-the-other-tabs). |
 | **Positioning Repeatability (Guided)** | The camera XY measurements one test at a time, step by step. Start here. See [section 6](#6-the-other-tabs). |
 | **Positioning Repeatability** | Manual dial-gauge sequences and automated camera XY measurements. See [section 6](#6-the-other-tabs). |
 
@@ -881,18 +881,19 @@ the `acquisition` record described in 5.4 (Force labels); older runs also have `
 
 ## 6. The other tabs
 
-### Focus-Field MTF
+### Camera focus
 
 Measures how sharp the camera image is across the field while the bed moves the target through
-focus (apparent best-focus surface and system SFR/MTF). It works fully in **simulation** first.
-For real hardware the steps are numbered top to bottom: the physical fixture and safety checks
-first, then the measurement distance, generate and print the chart, check it with **Check chart**,
-then **Run scan**. The same analysis runs without the
+focus (apparent best-focus surface and system SFR/MTF). Tick **Simulation** to try it without hardware. The tab has
+three pages. **Setup**, once per camera mount: distance reference, chart and lens; *Setup ✓* means complete.
+**Measure**, every scan: **Distances** → **Place the chart** → **Motion check** → **Check the chart** → **Scan**.
+Each step is one line with its state; click a line to open it. The chart and distances used last come back at the next
+start; confirmations do not. **Results**: the answer. Without the
 GUI: `python -m focusfield simulate --quick`, `python -m focusfield analyze <run folder>`.
 Chart: `python generate_focus_chart.py --output focus_field_chart.svg --field-width 60 --field-height 45`.
 Read [docs/focusfield.md](docs/focusfield.md) before using it on hardware.
 
-**Camera view** (both Focus-Field tabs, real mode): between tasks the image beside the controls is the
+**Camera view** (real mode): between tasks the image beside the controls is the
 live camera feed (the same one as Photo control), so the chart and lens can be aimed and focused while
 watching. While a task (Check chart, a scan, XY mapping…) has the camera, it shows the frames that task
 captures instead; in simulation it shows only simulated frames.
@@ -903,11 +904,10 @@ bright but not clipped. The LED ring changes only when the exposure is not enoug
 it once in Photo control so the app knows its setting. When a scan did not reach best focus and the
 edges get sharper towards one end, the app proposes a sweep that way, inside the measured safe range.
 **Use proposed sweep** on the Results page fills it in and goes to the motion-only check for the new range.
-**Change sweep…** there, on the motion check and on the review page goes
-to the sweep settings. A failed
+**Change distances…** there goes to the settings. A failed
 **Check chart** keeps its photo in `runs/focusfield/check-<time>/`.
 
-**Results** (button at the bottom of every page): choose a scan; the newest comes first. The card shows the sharpest
+**Results**: choose a scan; the newest comes first. The card shows the sharpest
 distance for the sensor circle, the range that is about as sharp (at least 95% of the best), how far the sweeps are apart, the
 sharpness at the planned distance and the next step. **Why provisional?** lists what is not verified yet. *Focus not
 reached* means the sharpest distance lies outside the sweep: **Use proposed sweep** fills in the next one. After an
@@ -926,7 +926,7 @@ scouting, and simulated runs. Their results stay, and the newest XY mapping and 
 their photos. Scans are measurements and are never removed, whatever their result. Photos are saved with lossless
 compression.
 
-**Sensor profiles** (both Focus-Field tabs, real mode): once the WD reference (both measured Z/WD
+**Sensor profiles** (Setup, real mode): once the WD reference (both measured Z/WD
 pairs), the fixture settings and the sweep distances are entered for a sensor/camera setup,
 **Save sensor profile…** stores them under a name (new, update, or save as a copy). Selecting the
 profile later restores everything without measuring again; the values stay editable, and edits only
@@ -1217,7 +1217,7 @@ the press, so the real force stays near each target even when the current scale 
 | [docs/connecting-the-printer.md](docs/connecting-the-printer.md) | Network cable, fixed addresses, Windows and macOS, troubleshooting. |
 | [docs/calibration-plan.md](docs/calibration-plan.md) | Background and plan of the calibration (layers, accuracy, next steps). |
 | [docs/automatic-calibration-math.md](docs/automatic-calibration-math.md) | The maths of the automatic cone calibration, step by step. |
-| [docs/focusfield.md](docs/focusfield.md) | Focus-Field MTF: setup, measurement, limits. |
+| [docs/focusfield.md](docs/focusfield.md) | Camera focus (Focus-Field MTF): setup, measurement, limits. |
 | [docs/focusfield-review.md](docs/focusfield-review.md) | Review notes of the Focus-Field implementation. |
 | [docs/macos-setup.md](docs/macos-setup.md) | Running on macOS (camera backend, printer). |
 | [Tactile MNIST implementation plan](docs/tactile-mnist-implementation-plan.md) | Upstream benchmark, digit mesh provenance, and proposed acquisition protocols. |

@@ -20,31 +20,25 @@ python -m pip install -r requirements.txt
 python -m pathprogrammer
 ```
 
-Select **Focus-Field MTF**. The page opens in **Measurement** with **Use simulation**
-enabled at the top, under **Camera and printer**. Turn off simulation when you're ready to
-use the real camera and printer. The steps are numbered in the order you do them and only
-the ones that apply are shown: on real hardware **Physical fixture and safety checks**
-comes first, before the distance; in simulation it is hidden and the distance is step 1;
-a motion-only dry run hides the chart steps.
+Open the **Camera focus** tab and tick **Simulation** at the top right. The tab has three pages:
 
-1. On real hardware, work through **Physical fixture and safety checks**: record the measured WD reference and tick each check that holds.
-2. Set the working distance, sweep half-span and step. The app fits whole steps on both
-   sides of the working distance, within the requested span. For independent endpoints,
-   use **Advanced scan settings → Use manual scan bounds**. The page warns if the
-   selected grid misses the working distance.
-3. For real hardware, generate both targets for the visible field or select the
-   layout that matches your existing print. Simulation can use the bundled layout.
-4. Use **Check chart** to capture a frame and check that the chart field and all four
-   markers fit. The same step shows the loaded lens calibration or suggests the
-   checkerboard test and provides instructions.
-5. Review the range, positions, frame count and disk space. **Run scan** starts a
-   simulated scan. **Review scan…** on real hardware asks for approval after the
-   physical fixture and safety checks. A completed analysis is available under
-   **Results**. **STOP** stays available while the worker is active. On real hardware the
-   **Physical fixture and safety checks** are always shown; tick them before every run.
+- **Setup** (once per camera mount): distance reference and fixture settings, chart, lens. *Setup ✓* means it is complete.
+- **Measure** (every scan): the steps below.
+- **Results**: the answer of this and earlier scans.
 
-Use **Other run options** to select **Quick check**, run a motion-only dry run,
-or load a scan recipe. Centering and scouting are under **Optional centering and scouting**.
+Each step is one line with its state; click a line to open it. Opening a later step never skips a check. The tab
+remembers the chart and the distances you used last, not the confirmations. At start-up it loads the standard lens
+(`[focusfield] lens_calibration_record`) when it belongs to the camera.
+
+1. **Distances**: from, to and step, and the distance you plan to use. Exposure, frames, sweeps and pixel format are
+   under **Advanced scan settings**; **Quick check** and loading a recipe under **Other run options**.
+2. **Place the chart** (real hardware): confirm that the setup is the one of the distance reference, and that the chart
+   lies flat with the lens locked.
+3. **Motion check** (real hardware): tick the safety checks and run the range without photos. Needed again when the
+   distances go beyond it, the chart was moved or the fixture settings changed.
+4. **Check the chart**: one photo; all four markers must be in view. Centering and scouting are optional here.
+5. **Scan**: shows the range, the number of photos and the disk space. **Start scan…** on real hardware asks for
+   approval first. **STOP** stays available while it runs.
 
 The same analysis is available without Qt or a camera SDK:
 
@@ -227,7 +221,7 @@ array in OpenCV order `[k1, k2, p1, p2, k3]`. The last coefficient is optional.
 
 ## Save and reuse a sensor profile
 
-In real mode, both Focus-Field tabs share the same **Sensor profile** selection. Start with
+In real mode, **Setup** has the **Sensor profile** selection. Start with
 **Machine settings**, record the two measured Z/WD pairs, set the fixture limits, and enter the
 usual sweep. Click **Save sensor profile…** to give this setup a name. The profile keeps the
 reference record, fixture settings, nominal working distance, step, and centered or manual
@@ -284,7 +278,7 @@ operation-specific acquisition prerequisites. Older enabled profiles remain bloc
 until the applicable checks and the measured WD record are supplied.
 Setting flags is an operator attestation, not something inferred from a successful software test.
 
-**Fixture settings…** under **Physical fixture and safety checks** sets the safe Z range,
+**Fixture settings…** (Setup, Distance reference) sets the safe Z range,
 minimum working distance, `firmware_id` and the flags `measured`, `motion_safety_verified`, `camera_pipeline_verified`,
 `frame_timing_verified` and `enabled`. The **Machine settings** selection saves these to
 `machine_settings.toml` (you can also edit the file).
@@ -499,8 +493,7 @@ When a scan fails its quality checks and most edges with a clear trend get sharp
 the app proposes a coarse sweep of at most 6 mm that way. It stays inside the measured safe Z and
 minimum working distance, and keeps every square in view when a lens profile is loaded. The trend
 uses the 20–80% edge width (`edge_width_px` in `sfr_results.csv`). Accepting fills in the sweep only:
-do a motion-only dry run for the new range, then check the chart and review the scan. The guided tab
-goes to that motion check by itself.
+the tab goes to the motion check for the new range, then check the chart and scan.
 
 The edges inside the run's sensor circle are judged separately (`focus_range.circle_votes` in
 `analysis.json`). When the circle's MTF50 peaks within the sweep, or most of its edges are sharpest there,
@@ -664,7 +657,7 @@ camera ownership lasts until `close()`. PrusaLink control/upload holds the same 
 lease for its request. OS locks are released on process exit. The locks are cooperative
 and cannot prevent an unrelated external application or another computer controlling devices.
 
-The Focus-Field tab opens the printer's USB port once and keeps it open between steps
+The Camera focus tab opens the printer's USB port once and keeps it open between steps
 and preview reads (`gantry_controls.keep_link_open`; `disconnect()` then leaves the port
 open). On macOS opening the port sometimes hung the printer's USB for 4–6 s and then
 restarted the printer (2026-12-08: all three restarts began at a port open). The kept

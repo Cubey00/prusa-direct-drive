@@ -369,12 +369,12 @@ class FocusFieldPanel(QWidget):
         self.fixture_state.setWordWrap(True)
         check_layout.addWidget(self.fixture_state)
         self.checks = {}
-        for key, text in (("fixture_and_clearance", "Measured fixture and full travel clearance verified"),
-                          ("increasing_z_lowers_bed", "Increasing Z lowers bed and increases distance"),
-                          ("firmware_and_stop_verified", "Mounted firmware and global STOP tested"),
+        for key, text in (("fixture_and_clearance", "Nothing can touch the camera over the whole range"),
+                          ("increasing_z_lowers_bed", "A higher Z moves the bed away from the camera"),
+                          ("firmware_and_stop_verified", "STOP is tested with the firmware on the printer"),
                           ("lens_locked_and_chart_checked", "Lens locked, chart scale and visibility checked"),
                           ("collision_free_dry_run", "Full collision-free dry run completed"),
-                          ("manual_printer_idle", "Printer verified idle manually if PrusaLink is unavailable")):
+                          ("manual_printer_idle", "The printer is idle (only needed without a network link)")):
             checkbox = QCheckBox(text)
             self.checks[key] = checkbox
             check_layout.addWidget(checkbox)
@@ -389,8 +389,7 @@ class FocusFieldPanel(QWidget):
         alignment = QWidget()
         alignment_layout = QVBoxLayout(alignment)
         alignment_help = QLabel("Run Check chart first. Scouting estimates a sweep range. "
-                                "Automatic centering uses the optical XY mapping loaded under "
-                                "Prepare the target sheet.")
+                                "Automatic centering needs an optical XY mapping.")
         alignment_help.setWordWrap(True)
         alignment_layout.addWidget(alignment_help)
         self.center_btn = QPushButton("Center chart… (bounded XY motion)")
@@ -474,7 +473,7 @@ class FocusFieldPanel(QWidget):
                                   "Their results stay. Scans are measurements and are never removed.")
         self.space_btn.clicked.connect(lambda: self.free_up_space())
         review_layout.addWidget(self.space_btn)
-        self.start_btn = QPushButton("Review scan…")
+        self.start_btn = QPushButton("Start scan…")
         action_button(self.start_btn, ACCENT, ACCENT_DARK)
         self.stop_btn = QPushButton("STOP")
         action_button(self.stop_btn, STOP, STOP_DARK)
@@ -858,7 +857,7 @@ class FocusFieldPanel(QWidget):
         self.update_visible_field()
         self.alignment_box.setVisible(not dry_run or self.scout_proposal is not None)
         self.space_btn.setEnabled(idle)
-        self.start_btn.setText("Run dry run…" if dry_run else "Run scan" if simulated else "Review scan…")
+        self.start_btn.setText("Run dry run…" if dry_run else "Run scan" if simulated else "Start scan…")
         self.preview_btn.setEnabled(idle and not dry_run)
         self.check_group.setVisible(not simulated)
         self.profile_controls.setEnabled(idle and self.profiles is not None and not self.profiles.error)
@@ -874,7 +873,8 @@ class FocusFieldPanel(QWidget):
         self.half_span.setEnabled(not self.manual_bounds.isChecked())
         for key in ("wd_start_mm", "wd_end_mm"):
             self.fields[key].setEnabled(self.manual_bounds.isChecked())
-            self.advanced_form.setRowVisible(self.fields[key], self.manual_bounds.isChecked())
+            if self.advanced_form.indexOf(self.fields[key]) >= 0:       # the Camera focus tab has them in its main form
+                self.advanced_form.setRowVisible(self.fields[key], self.manual_bounds.isChecked())
         for key in ("frames_per_position", "repetitions"):
             self.fields[key].setEnabled(not quick)
             self.advanced_form.setRowVisible(self.fields[key], not quick)
@@ -897,13 +897,13 @@ class FocusFieldPanel(QWidget):
         if self._chart_check_state == "running":
             self.chart_check_note.setText("Capturing and checking one frame…")
         elif self._chart_check_state == "failed":
-            self.chart_check_note.setText("Chart check failed. See the details below the image, adjust the setup, and try again.")
+            self.chart_check_note.setText("Chart check failed. The reason is in the log below.")
         elif self._chart_check_state == "setup":
             self.chart_check_note.setText(
                 "Setup preview. Use the checkerboard to measure XY and calibrate the lens, then recheck the MTF panel."
                 if self.checkerboard else "Setup preview. Recheck the MTF panel with a measured lens profile.")
         elif valid_preview:
-            self.chart_check_note.setText("All four markers and the chart field fit. Review the sweep below.")
+            self.chart_check_note.setText("Chart found: all four markers are in view.")
         else:
             self.chart_check_note.setText("Check the simulated chart before the sweep." if simulated else
                                           "Set the chart at the working distance. Check that all four markers fit.")
@@ -931,7 +931,7 @@ class FocusFieldPanel(QWidget):
             if needs_native:
                 label += "\nSelect a verified native format in Advanced scan settings."
             if not simulated and not (self.fixture_profile.enabled and self.fixture_profile.measured):
-                label += "\nConfigure the measured fixture before running. See Physical fixture and safety checks."
+                label += "\nFinish the distance reference and fixture settings first."
             if needs_calibration:
                 label += "\nCalibrate the lens from the checkerboard or load a matching lens.json."
             elif needs_chart_check:
@@ -995,8 +995,7 @@ class FocusFieldPanel(QWidget):
         self.load_lens.setText("Replace lens calibration…" if lens else "Load lens calibration…")
         if lens is None:
             if self.checkerboard is not None and not self.simulate.isChecked():
-                self.lens_label.setText("No lens calibration loaded. Use Calibrate lens "
-                                        "under Prepare the target sheet.")
+                self.lens_label.setText("No lens calibration loaded. Use Calibrate lens.")
             else:
                 context = "for a real measurement" if self.simulate.isChecked() else "for this camera setup"
                 self.lens_label.setText(f"No lens calibration loaded. Take the checkerboard calibration test "

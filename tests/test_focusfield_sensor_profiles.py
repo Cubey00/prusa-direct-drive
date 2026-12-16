@@ -6,6 +6,7 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QInputDialog, QMessageBox
 import pytest
 
+from tests.focusfield_base import add_base_panel
 from focusfield.calibration import WDReference, validate_reference
 from machine_settings import SETTINGS
 from pathprogrammer.ui import focusfield_panel, main_window
@@ -71,6 +72,7 @@ def window(qtbot, tmp_path, monkeypatch, verified_optical_fixture):
     monkeypatch.setattr(QMessageBox, "warning", lambda parent, title, message: pytest.fail(f"{title}: {message}"))
     window = main_window.MainWindow(QSettings(str(tmp_path / "preferences.ini"), QSettings.IniFormat))
     qtbot.addWidget(window)
+    add_base_panel(window)
     window.focusfield.simulate.setChecked(False)
     yield window
     window.server.close()

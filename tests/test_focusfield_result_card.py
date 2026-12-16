@@ -1,4 +1,5 @@
 """The result card, the list of saved scans and the way to them."""
+from dataclasses import replace
 import json
 
 import pytest
@@ -6,6 +7,7 @@ from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QFileDialog
 
 from focusfield.result import card, plain_reasons, saved_scans
+from pathprogrammer.ui import guided_focusfield_panel
 from pathprogrammer.ui.guided_focusfield_panel import Step
 from pathprogrammer.ui.main_window import MainWindow
 
@@ -86,10 +88,11 @@ def window(qtbot, tmp_path):
 
 def test_results_open_from_the_first_page_and_back_returns_there(window, tmp_path, monkeypatch):
     panel = window.guided_focusfield
+    start = panel.step
     panel.show_results()
     assert panel.card.title.text() == "No scans yet" and not panel.report_btn.isEnabled() and not panel.analyze_btn.isEnabled()
     panel.back()
-    assert panel.step is Step.MODE
+    assert panel.step is start
     missed = save(tmp_path, "a", "2026-12-15T13:54:44+00:00", analysis(MISSED, focus_range=dict(
         suggested_recipe=dict(wd_start_mm=14.0, wd_end_mm=20.5, step_mm=0.25))))
     found = save(tmp_path, "b", "2026-12-16T09:29:58+00:00", analysis(FOUND))
@@ -106,19 +109,22 @@ def test_results_open_from_the_first_page_and_back_returns_there(window, tmp_pat
     panel.analyze_btn.click()
     assert started == [str(missed)]
     panel.back()
-    assert panel.step is Step.MODE
+    assert panel.step is start
     panel.results_btn.click()
     assert panel.run_path == missed         # the scan chosen last
 
 
-def test_scanning_from_the_results_starts_at_the_first_step_not_done(window, tmp_path):
+def test_scanning_from_the_results_starts_at_the_first_step_not_done(window, tmp_path, monkeypatch):
     panel = window.guided_focusfield
     sweep = dict(wd_start_mm=14.0, wd_end_mm=20.5, step_mm=0.25)
     save(tmp_path, "a", "2026-12-15T13:54:44+00:00", analysis(MISSED, focus_range=dict(suggested_recipe=sweep)))
-    for action in (panel.after_run_btn.click, panel.change_sweep_btns[2].click, panel.proposal_btn.click):
+    monkeypatch.setattr(guided_focusfield_panel, "validate_reference", lambda fixture: None)
+    panel.fixture_profile = replace(panel.fixture_profile, enabled=True, measured=True, motion_safety_verified=True)
+    for action, step in ((panel.after_run_btn.click, Step.TARGET), (panel.change_sweep_btns[0].click, Step.SWEEP),
+                         (panel.proposal_btn.click, Step.TARGET)):
         panel.show_results()
         action()
-        assert panel.step is Step.REFERENCE         # nothing is confirmed yet
+        assert panel.step is step                   # nothing is confirmed yet
     assert panel.fields["wd_start_mm"].value() == 14.0 and panel.fields["step_mm"].value() == 0.25
     panel.simulate.setChecked(True)
     panel.show_results()

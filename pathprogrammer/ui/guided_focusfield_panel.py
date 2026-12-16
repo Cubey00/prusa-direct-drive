@@ -1,15 +1,20 @@
-"""A separate step-by-step view of the existing Focus-Field controls."""
+"""The Camera focus tab: Setup (once per camera mount), Measure (per scan) and Results.
+
+Each page is a list of steps with their state on one line; one step is open at a time. The controls and the
+operations come from FocusFieldPanel. What guards the hardware does not depend on the page: every operation
+asks for its own confirmations again (`_motion_run_blocker`, `_prepare_imaging_motion`)."""
 from dataclasses import replace
 from enum import Enum
+import json
 from pathlib import Path
 
-from PySide6.QtCore import QSignalBlocker
+from PySide6.QtCore import QSignalBlocker, Qt
 from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QMessageBox, QPushButton,
-                               QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
+                               QScrollArea, QSizePolicy, QStackedWidget, QToolButton, QVBoxLayout, QWidget)
 
 from focusfield.acquisition import CameraAdapter
 from focusfield.calibration import validate_reference
-from focusfield.config import simulation_fixture
+from focusfield.config import DEFAULT_CHART, centered_scan_bounds
 from focusfield.controller import OperatorChecks, RunResult
 from machine_settings import load as load_settings
 from focusfield.flat_calibration import LENS_NEEDS_RAW
@@ -18,19 +23,25 @@ from ..guided_focusfield import DryRun, motion_identity, reference_identity, sca
 from .focusfield_panel import FocusFieldPanel
 from .optical_setup_dialogs import scout_recipe_dialog
 from .result_card import ResultCard
+from .sensor_profiles import SweepDefaults
 
 
 class Step(Enum):
-    MODE = "Choose mode"
-    REFERENCE = "Confirm working-distance reference"
-    SWEEP = "Plan the sweep"
-    TARGET = "Prepare the target sheet"
-    MOTION = "Verify fixture and run motion check"
-    LENS = "Prepare the lens"
-    CHART = "Check the MTF chart"
-    REVIEW = "Review and run"
+    REFERENCE = "Distance reference"
+    SHEET = "Chart"
+    LENS = "Lens"
+    SWEEP = "Distances"
+    TARGET = "Place the chart"
+    MOTION = "Motion check"
+    CHART = "Check the chart"
+    REVIEW = "Scan"
     RESULTS = "Results"
 
+
+SETUP = (Step.REFERENCE, Step.SHEET, Step.LENS)
+MEASURE = (Step.SWEEP, Step.TARGET, Step.MOTION, Step.CHART, Step.REVIEW)
+SIMULATED = (Step.SHEET, Step.SWEEP, Step.CHART, Step.REVIEW, Step.RESULTS)
+PLAN_KEY = "camera_focus/plan"      # QSettings: the chart and sweep used last
 
 def _note(text=""):
     note = QLabel(text)
@@ -44,7 +55,7 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
     def __init__(self, main_window):
         self._guided_ready = False
         super().__init__(main_window)
-        self.step = Step.MODE
+        self.step = Step.SWEEP
         self._reference = None
         self._dry_run = None
         self._pending_dry_run = None
@@ -63,10 +74,22 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         body = QHBoxLayout()
         self.steps = QStackedWidget()
         self.setup = self.steps
-        self.pages = {}
-        self.heading = _note()
-        self.layout().addWidget(self.heading)
-        self.layout().addWidget(self.profile_controls)
+        self.pages, self.headers = {}, {}
+        top = QHBoxLayout()
+        self.page_btns = {}
+        for name, show in (("Setup", lambda: self.show_page(SETUP)), ("Measure", lambda: self.show_page(MEASURE)),
+                           ("Results", lambda: self.show_results())):
+            button = self.page_btns[name] = QPushButton(name)
+            button.setCheckable(True)
+            button.clicked.connect(show)
+            top.addWidget(button)
+        self.results_btn = self.page_btns["Results"]
+        self.results_btn.setToolTip("Results of this and earlier scans.")
+        top.addStretch()
+        self.simulate.setText("Simulation")
+        self.simulate.setToolTip("Simulated camera and printer, to try the steps.")
+        top.addWidget(self.simulate)
+        self.layout().addLayout(top)
         body.addWidget(self.steps, 3)
         body.addWidget(self.preview, 2)
         self.layout().addLayout(body, 1)
@@ -80,38 +103,35 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         self.next_btn = QPushButton("Continue")
         self.back_btn.clicked.connect(self.back)
         self.next_btn.clicked.connect(self.advance)
-        self.results_btn = QPushButton("Results")
-        self.results_btn.setToolTip("Results of this and earlier scans.")
-        self.results_btn.clicked.connect(lambda: self.show_results())
-        self._before_results = Step.MODE        # where Back goes from the results
+        self._before_results = Step.SWEEP       # where Back goes from the results
+        self._last = {SETUP: None, MEASURE: Step.SWEEP}     # the step last open on each page
         navigation.addWidget(self.back_btn)
-        navigation.addWidget(self.results_btn)
         navigation.addStretch()
         navigation.addWidget(self.next_btn)
         self.layout().addLayout(navigation)
 
         self.reference_note = _note()
-        self.reference_ok = QCheckBox("The reference matches the mounted camera, lens, and target surface")
-        self.reference_ok.toggled.connect(self.update_controls)
+        self.reference_ok = QCheckBox("Camera, lens and chart surface are the ones of the distance reference")
+        self.reference_ok.toggled.connect(self._reference_confirmed)
         self.serial_btn = QPushButton("Read camera serial")
         self.serial_btn.clicked.connect(self.read_camera_serial)
         self.wd_btn.setText("Record measured reference…")
-        self.target_preview_btn = QPushButton("Preview target and lens focus")
+        self.target_preview_btn = QPushButton("Show camera image")
         self.target_preview_btn.clicked.connect(self.preview_target)
-        self.target_ok = QCheckBox("The target is mounted flat, its scale is verified, and the lens is locked")
+        self.target_ok = QCheckBox("The chart lies flat, its 10 mm scale is checked and the lens is locked")
         self.target_ok.toggled.connect(self._target_confirmation_changed)
-        self.dry_run_btn = QPushButton("Run motion-only check…")
+        self.dry_run_btn = QPushButton("Run motion check…")
         self.dry_run_btn.clicked.connect(self.run_motion_check)
         self.motion_note = _note()
         self.motion_ok = self.checks["collision_free_dry_run"]
-        self.motion_ok.setText("I confirmed clearance throughout the completed motion-only run")
+        self.motion_ok.setText("Nothing touched or came close during the motion check")
         for name, box in self.checks.items():
             box.toggled.connect(self.update_controls)
         self.calibration_path = QCheckBox("Calibrate from the checkerboard")
         self.calibration_path.toggled.connect(self.update_controls)
         self.checkerboard_btn = QPushButton("Check checkerboard")
         self.checkerboard_btn.clicked.connect(self.check_checkerboard)
-        self.clearance_check = QCheckBox("I verified clearance for the checkerboard and MTF panel positions")
+        self.clearance_check = QCheckBox("Nothing can touch the camera above the checkerboard and the chart")
         self.clearance_check.toggled.connect(self.update_controls)
         self.after_run_btn = QPushButton("Scan again")
         self.after_run_btn.clicked.connect(self.review_another)
@@ -119,14 +139,12 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         self.proposal_btn = QPushButton()
         self.proposal_btn.clicked.connect(lambda: self.use_range(self.proposal))
         self.change_sweep_btns = []
-        for _ in (Step.MOTION, Step.REVIEW, Step.RESULTS):
-            button = QPushButton("Change sweep…")
-            button.setToolTip("Go to the working distance, range and step.")
-            button.clicked.connect(lambda: self.change_sweep())
-            self.change_sweep_btns.append(button)
-        self.placement_btn = QPushButton("Target moved")
+        button = QPushButton("Change distances…")
+        button.clicked.connect(lambda: self.change_sweep())
+        self.change_sweep_btns.append(button)
+        self.placement_btn = QPushButton("Chart was moved")
         self.placement_btn.clicked.connect(lambda: self.reset_target_setup())
-        self.focus_changed_btn = QPushButton("Lens focus changed")
+        self.focus_changed_btn = QPushButton("Lens focus was changed")
         self.focus_changed_btn.clicked.connect(self.reset_lens_setup)
         self.review_scout.clicked.disconnect()
         self.review_scout.clicked.connect(self.apply_scout)
@@ -140,51 +158,218 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         self.reanalyze_btn.setText("Other folder…")
         self.reanalyze_btn.setToolTip("Analyze a scan from another folder.")
         next_actions, result_actions = QWidget(), QWidget()
-        for row, buttons in ((next_actions, (self.proposal_btn, self.change_sweep_btns[2], self.after_run_btn)),
+        for row, buttons in ((next_actions, (self.proposal_btn, self.change_sweep_btns[0], self.after_run_btn)),
                              (result_actions, (self.report_btn, self.analyze_btn, self.reanalyze_btn))):
             line = QHBoxLayout(row)
             line.setContentsMargins(0, 0, 0, 0)
             for button in buttons:
                 line.addWidget(button)
 
-        self._page(Step.MODE, _note("Run in simulation?"), self.mode_group)
-        self._page(Step.REFERENCE, self.reference_note, self.reference_ok, self.serial_btn, self.wd_btn)
-        self._page(Step.SWEEP, self.plan_group)
-        self._page(Step.TARGET, self.chart_group, self.target_preview_btn, self.target_ok)
-        self._page(Step.MOTION, self.check_group, self.motion_note, self.dry_run_btn, self.motion_ok,
-                   self.change_sweep_btns[0])
-        self._page(Step.LENS, self.lens_controls, self.calibration_path, self.checkerboard_btn,
-                   self.clearance_check, self.xy_controls, self.flat_controls)
-        self._page(Step.CHART, self.chart_check_group, self.placement_btn,
-                   self.focus_changed_btn, self.alignment_box)
-        self._page(Step.REVIEW, self.review_group, self.change_sweep_btns[1])
-        self._page(Step.RESULTS, self.scans, self.card, next_actions, result_actions, self.results)
+        self._simplify_sweep()
+        reference = QWidget()
+        column = QVBoxLayout(reference)
+        column.setContentsMargins(0, 0, 0, 0)
+        for widget in (self.reference_note, self.serial_btn, self.wd_btn, self.fixture_btn, self.fixture_state):
+            column.addWidget(widget)
+        self._page(SETUP, self.profile_controls, {
+            Step.REFERENCE: (reference,), Step.SHEET: (self.chart_group,),
+            Step.LENS: (self.lens_controls, self.calibration_path, self.checkerboard_btn, self.clearance_check,
+                        self.xy_controls, self.flat_controls)})
+        self._page(MEASURE, None, {
+            Step.SWEEP: (self.plan_group,), Step.TARGET: (self.target_preview_btn, self.reference_ok, self.target_ok),
+            Step.MOTION: (self.check_group, self.motion_note, self.dry_run_btn, self.motion_ok),
+            Step.CHART: (self.chart_check_group, self.placement_btn, self.focus_changed_btn, self.alignment_box),
+            Step.REVIEW: (self.review_group,)})
+        self._page((Step.RESULTS,), None, {Step.RESULTS: (self.scans, self.card, next_actions, result_actions, self.results)})
+        self.mode_group.setParent(self)         # still updated by the base panel
+        self.mode_group.hide()
         legacy_layout.hide()
         legacy_layout.deleteLater()
         self._guided_ready = True
         self.update_controls()
 
-    def _page(self, step, *widgets):
+    def _page(self, steps, top, contents):
+        """One page: `top`, then per step a line with its state that opens its controls."""
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
-        content = QWidget()
-        layout = QVBoxLayout(content)
-        for widget in widgets:
-            layout.addWidget(widget)
+        page = QWidget()
+        layout = QVBoxLayout(page)
+        if top is not None:
+            layout.addWidget(top)
+        for step in steps:
+            if len(steps) > 1:
+                header = self.headers[step] = QToolButton()
+                header.setObjectName("collapsibleHeader")
+                header.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+                header.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.Fixed)
+                header.clicked.connect(lambda _=False, step=step: self._open(step))
+                layout.addWidget(header)
+            content = self.pages[step] = QWidget()
+            column = QVBoxLayout(content)
+            for widget in contents[step]:
+                column.addWidget(widget)
+            layout.addWidget(content)
         layout.addStretch()
-        scroll.setWidget(content)
+        scroll.setWidget(page)
         self.steps.addWidget(scroll)
-        self.pages[step] = scroll
+        for step in steps:
+            self.pages[step].setProperty("page", self.steps.count() - 1)
+
+    def _simplify_sweep(self):
+        """From / to / step instead of a middle and a half-span; the rest under Advanced."""
+        form, advanced = self.plan_group.layout(), self.advanced_form
+        for row, (key, label) in enumerate((("wd_start_mm", "From (mm)"), ("wd_end_mm", "To (mm)"),
+                                            ("step_mm", "Step (mm)"), ("nominal_wd_mm", "Planned distance (mm)"))):
+            taken = (form if form.indexOf(self.fields[key]) >= 0 else advanced).takeRow(self.fields[key])
+            taken.labelItem.widget().deleteLater()
+            form.insertRow(row, label, self.fields[key])
+            form.setRowVisible(row, True)       # start and end were a hidden row under Advanced
+            self.fields[key].show()
+        self.fields["nominal_wd_mm"].setToolTip("The distance you plan to use. The result compares it with the sharpest one.")
+        form.takeRow(self.auto_light)
+        advanced.insertRow(0, self.auto_light)
+        form.setRowVisible(self.half_span, False)
+        advanced.setRowVisible(self.manual_bounds, False)
+        self._keep_bounds()
+
+    def _keep_bounds(self):
+        """Switch to from / to without changing the distances."""
+        if not self.manual_bounds.isChecked():
+            try:
+                low, high = self.scan_bounds()
+            except ValueError:
+                low, high = self.fields["wd_start_mm"].value(), self.fields["wd_end_mm"].value()
+            with QSignalBlocker(self.manual_bounds):
+                self.manual_bounds.setChecked(True)
+            for key, value in (("wd_start_mm", low), ("wd_end_mm", high)):
+                with QSignalBlocker(self.fields[key]):
+                    self.fields[key].setValue(value)
+
+    def _set_sweep_defaults(self, sweep):
+        if not sweep.manual_bounds:
+            low, high = centered_scan_bounds(sweep.nominal_wd_mm, sweep.half_span_mm, sweep.step_mm)
+            sweep = replace(sweep, manual_bounds=True, wd_start_mm=low, wd_end_mm=high)
+        super()._set_sweep_defaults(sweep)
+
+    def open_start(self):
+        """At start-up, once the sensor profile is known: the standard lens, the chart and sweep used last, and the
+        first step that needs the operator. Nothing counts as confirmed or checked."""
+        if not self.simulate.isChecked():
+            self.apply_standard_lens()
+        self._restore_plan()
+        self._target = self._chart_identity()
+        self._plan_distance = self.fields["nominal_wd_mm"].value()
+        self._setup_note = ""
+        missing = [s for s in SETUP if s in self._route() and not self._ready(s)]
+        if not self._lens_needed() and Step.LENS in missing:
+            missing.remove(Step.LENS)
+        self._show_step(missing[0] if missing else Step.SWEEP)
+
+    def _plan(self):
+        values = {key: self.fields[key].value() for key in ("nominal_wd_mm", "step_mm", "wd_start_mm", "wd_end_mm")}
+        chart = self.chart.text()
+        # The supplied chart is not stored: its path belongs to this copy of the program.
+        return dict(profile=self.profiles.active_id if self.profiles else None,
+                    chart="" if Path(chart) == Path(DEFAULT_CHART) else chart, **values)
+
+    def _restore_plan(self):
+        try:
+            plan = json.loads(self.main.settings.value(PLAN_KEY, "", type=str))
+            chart, profile = plan.pop("chart"), plan.pop("profile")
+            sweep = SweepDefaults(half_span_mm=self.half_span.value(), manual_bounds=True, **plan)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return          # nothing saved, or not usable
+        if Path(chart).is_file():
+            self.chart.setText(chart)
+        if profile == (self.profiles.active_id if self.profiles else None):
+            self._set_sweep_defaults(sweep)
+
+    def _remember_plan(self):
+        if not self.simulate.isChecked():
+            self.main.settings.setValue(PLAN_KEY, json.dumps(self._plan()))
 
     def _route(self):
-        if self.simulate.isChecked():
-            return (Step.MODE, Step.SWEEP, Step.TARGET, Step.CHART, Step.REVIEW, Step.RESULTS)
-        return tuple(Step)
+        return SIMULATED if self.simulate.isChecked() else tuple(Step)
+
+    def _page_of(self, step):
+        return SETUP if step in SETUP else MEASURE if step in MEASURE else (Step.RESULTS,)
+
+    def show_page(self, steps):
+        """Setup or Measure, at the step that was open there."""
+        if self.thread:
+            self.update_controls()
+            return
+        route = [s for s in steps if s in self._route()]
+        last = self._last[steps]
+        self._show_step(last if last in route else next((s for s in route if not self._ready(s)), route[0]))
+
+    def _open(self, step):
+        if not self.thread:
+            self._show_step(step)
 
     def _show_step(self, step):
         self.step = step
-        self.steps.setCurrentWidget(self.pages[step])
+        page = self._page_of(step)
+        if page in self._last:
+            self._last[page] = step
+        self.steps.setCurrentIndex(self.pages[step].property("page"))
         self.update_controls()
+
+    def _reference_problem(self):
+        try:
+            validate_reference(self.fixture_profile)
+        except (OSError, TypeError, ValueError) as exc:
+            return str(exc)
+        if self._camera_mismatch():
+            return "The detected camera does not match the saved reference. Use that camera or record a new reference."
+        return None
+
+    def _lens_fits(self):
+        lens = self.recipe.lens_calibration
+        return lens is not None and lens.camera_serial == self.fixture_profile.camera_serial
+
+    def _lens_needed(self):
+        """A measurement on a sheet with a checkerboard; on another chart a lens only improves the result."""
+        return (not self.simulate.isChecked() and self.checkerboard is not None
+                and self.preset.currentText() == "Measurement")
+
+    def _reference_confirmed(self, confirmed):
+        self._reference = reference_identity(self.fixture_profile) if confirmed else None
+        self.update_controls()
+
+    def _ready(self, step):
+        """Is this step done? Shown on its line; the operations ask for themselves."""
+        if step is Step.REFERENCE:
+            return self._reference_problem() is None and all(
+                getattr(self.fixture_profile, flag) for flag in self.fixture_profile.MOTION_FLAGS)
+        if step is Step.SHEET:
+            return self._target[1] is not None
+        if step is Step.LENS:
+            return self._lens_fits()
+        if step is Step.SWEEP:
+            try:
+                return bool(self.current_recipe())
+            except (OSError, ValueError, KeyError):
+                return False
+        if step is Step.TARGET:
+            return (self._reference == reference_identity(self.fixture_profile) and self.reference_ok.isChecked()
+                    and self.target_ok.isChecked() and not self._reference_problem())
+        if step is Step.MOTION:
+            return self._motion_check_covers() and self.motion_ok.isChecked()
+        return step is Step.CHART and self._chart_passed()
+
+    def _state_text(self, step):
+        f = self.fixture_profile
+        if step is Step.REFERENCE:
+            return f"{f.reference_wd_mm:g} mm at Z {f.reference_z_mm:g}" if self._ready(step) else "not ready"
+        if step is Step.SHEET:
+            return Path(self.chart.text()).name
+        if step is Step.LENS:
+            return "OK" if self._ready(step) else "not loaded"
+        if step is Step.SWEEP:
+            return "–".join(f"{self.fields[k].value():g}" for k in ("wd_start_mm", "wd_end_mm")) + (
+                f" mm, step {self.fields['step_mm'].value():g} mm")
+        return {Step.REVIEW: ""}.get(step, "OK" if self._ready(step) else "to do")
 
     def show_results(self, run=None):
         """The results page with `run` (default: the scan shown last, else the newest) chosen."""
@@ -227,7 +412,7 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
 
     def back(self):
         if self.step is Step.RESULTS and not self.thread:
-            self._show_step(self._before_results if self._before_results in self._route() else Step.MODE)
+            self._show_step(self._before_results if self._before_results in self._route() else Step.SWEEP)
         elif not self.thread:
             route = self._route()
             index = route.index(self.step)
@@ -244,9 +429,7 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         if reason:
             self.notice.setText(reason)
             return
-        if self.step is Step.REFERENCE:
-            self._reference = reference_identity(self.fixture_profile)
-        elif self.step in (Step.TARGET, Step.MOTION, Step.CHART):
+        if self.step in (Step.TARGET, Step.MOTION, Step.CHART):
             self._setup_note = ""
         route = self._route()
         self._show_step(route[route.index(self.step) + 1])
@@ -263,13 +446,13 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         if self.simulate.isChecked():
             return None
         if self._camera_mismatch():
-            return "The detected camera does not match the saved reference. Verify the camera on the reference step."
+            return "The detected camera does not match the distance reference (Setup)."
         try:
             self.fixture_profile.validate_physical()
         except (OSError, TypeError, ValueError) as exc:
             return str(exc)
         if self.preset.currentText() == "Measurement" and self.capture_format(self.fixture_profile) == "RGB8":
-            return "Choose a native measurement pixel format, or select Quick check, on Plan the sweep."
+            return "Choose a native pixel format under Distances, Advanced."
         return None
 
     def _camera_mismatch(self):
@@ -278,37 +461,29 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
     def _step_blocker(self):
         simulated = self.simulate.isChecked()
         if self.step is Step.REFERENCE:
-            try:
-                validate_reference(self.fixture_profile)
-            except (OSError, TypeError, ValueError) as exc:
-                return str(exc)
-            if self._camera_mismatch():
-                return "The detected camera does not match the saved reference. Use the matching camera or record a new reference."
-            if not self.reference_ok.isChecked():
-                return "Confirm the saved reference matches the mounted setup."
+            return self._reference_problem()
         elif self.step is Step.SWEEP:
             try:
                 self.current_recipe()
             except (OSError, ValueError, KeyError) as exc:
                 return str(exc)
-        elif self.step is Step.TARGET and not simulated and not self.target_ok.isChecked():
-            return "Confirm the mounted target and locked lens before motion."
+        elif self.step is Step.TARGET and not simulated:
+            if problem := self._reference_problem():
+                return f"Setup, Distance reference: {problem}"
+            if not self._ready(Step.TARGET):
+                return "Confirm both lines once they are true."
         elif self.step is Step.MOTION:
             if not self._motion_check_covers():
-                return "Run the motion-only check for the current sweep."
+                return "Run the motion check for these distances."
             if not self.motion_ok.isChecked():
-                return "Confirm clearance throughout the completed motion check."
-        elif self.step is Step.LENS:
-            if self.checkerboard is not None and self.preset.currentText() == "Measurement":
-                lens = self.recipe.lens_calibration
-                if lens is None or lens.camera_serial != self.fixture_profile.camera_serial:
-                    return "Load a matching lens profile or calibrate from the checkerboard."
-            return self._capture_ready()
+                return "Confirm that nothing came close."
         elif self.step in (Step.CHART, Step.REVIEW):
+            if self._lens_needed() and not self._lens_fits():
+                return "Load or calibrate the lens first (Setup, Lens)."
             if not self._chart_passed():
-                return "Check the MTF chart before reviewing the scan."
+                return "Check the chart first."
             if not simulated and (not self._motion_check_covers() or not self.motion_ok.isChecked()):
-                return "Repeat the motion check and confirm clearance before scanning."
+                return "Repeat the motion check first."
             return self._capture_ready()
         return None
 
@@ -331,17 +506,19 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         return self._dry_run.covers(self._motion_setup(self.fixture_profile), low, high)
 
     def _motion_run_blocker(self):
-        if self._reference != reference_identity(self.fixture_profile) or self._camera_mismatch():
-            return "Confirm the current working-distance reference first."
+        if problem := self._reference_problem():
+            return problem
+        if self._reference != reference_identity(self.fixture_profile) or not self.reference_ok.isChecked():
+            return "Confirm the distance reference first (Place the chart)."
         if not self.target_ok.isChecked():
-            return "Confirm the mounted target first."
+            return "Confirm the chart first (Place the chart)."
         try:
             self.fixture_profile.validate_motion_safety()
             OperatorChecks(**{name: box.isChecked() for name, box in self.checks.items()}).validate(dry_run=True)
             wd0, wd1 = self.scan_bounds()
             z0, z1 = self.fixture_profile.usable_z()
             if not z0 - 1e-8 <= self.fixture_profile.z_for_wd(wd0) < self.fixture_profile.z_for_wd(wd1) <= z1 + 1e-8:
-                return f"Fit the sweep inside the verified range, Z {z0:g}–{z1:g} mm."
+                return f"The distances must stay inside the safe range, Z {z0:g}–{z1:g} mm."
         except (OSError, TypeError, ValueError) as exc:
             return str(exc)
         return None
@@ -350,18 +527,24 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         super().update_controls(*args)
         if not self._guided_ready or self._applying_recipe:
             return
-        if self.step is Step.MODE:
-            self.steps.setCurrentWidget(self.pages[Step.MODE])
         route = self._route()
-        index = route.index(self.step)
         busy = self.thread is not None
-        self.profile_controls.setVisible(self.profiles is not None and not self.simulate.isChecked()
-                                         and self.step is not Step.RESULTS)
-        self.heading.setText("Results" if self.step is Step.RESULTS else
-                             f"{index + 1} of {len(route) - 1} · {self.step.value}")
-        self.results_btn.setVisible(self.step is not Step.RESULTS and not busy)
+        page = self._page_of(self.step)
+        for name, steps in (("Setup", SETUP), ("Measure", MEASURE), ("Results", (Step.RESULTS,))):
+            self.page_btns[name].setChecked(page == steps)
+            self.page_btns[name].setEnabled(not busy)
+        setup_done = all(self._ready(s) for s in SETUP if s in route)
+        self.page_btns["Setup"].setText("Setup ✓" if setup_done else "Setup")
+        for step, header in self.headers.items():
+            opened, state = step is self.step, self._state_text(step)
+            header.setVisible(step in route)
+            header.setArrowType(Qt.DownArrow if opened else Qt.RightArrow)
+            header.setText(f"{'✓' if self._ready(step) else '○'}  {step.value}" + (f": {state}" if state else ""))
+            self.pages[step].setVisible(opened)
+        self.profile_controls.setVisible(self.profiles is not None and not self.simulate.isChecked())
         self.steps.setEnabled(not busy)
-        self.back_btn.setVisible(index > 0 and not busy)
+        self.simulate.setEnabled(not busy)
+        self.back_btn.setVisible(route.index(self.step) > 0 and self.step is not Step.RESULTS and not busy)
         self.next_btn.setVisible(self.step not in (Step.REVIEW, Step.RESULTS) and not busy)
         reason = self._step_blocker()
         self.next_btn.setEnabled(not reason)
@@ -373,12 +556,10 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         # A finished scan is on the card; the log stays for what went wrong.
         told = self.step is Step.RESULTS and not busy and self.last_state in (None, "COMPLETED")
         self.status.setVisible(not told and not self.status.document().isEmpty())
-        self.check_group.setTitle("Physical fixture and safety checks")
-        self.plan_group.setTitle("Sweep settings")
-        self.chart_group.setTitle("Target layout")
-        self.chart_check_group.setTitle("MTF chart preview")
-        self.review_group.setTitle("Scan summary")
-        self.fixture_help.setText("Verify these checks for the mounted target before moving the printer.")
+        for group in (self.check_group, self.plan_group, self.chart_group, self.chart_check_group, self.review_group):
+            group.setTitle("")          # the line above it says what it is
+        self.fixture_help.setText("Check these before the printer moves.")
+        self.nominal_note.setVisible("required" in self.nominal_note.text())
         self.checks["lens_locked_and_chart_checked"].hide()
         self.motion_ok.setVisible(self._motion_check_covers())
         self.dry_run_btn.setEnabled(not busy and self._motion_run_blocker() is None)
@@ -387,19 +568,19 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         if fixture.wd_reference_record:
             seen = f" Detected camera {self.last_camera_serial}." if self.last_camera_serial else ""
             self.reference_note.setText(
-                f"Saved reference {fixture.calibration_id} · camera {fixture.camera_serial} · "
-                f"{fixture.reference_wd_mm:g} mm at printer Z {fixture.reference_z_mm:g} mm.{seen}"
+                f"{fixture.reference_wd_mm:g} mm at printer Z {fixture.reference_z_mm:g} mm, camera {fixture.camera_serial}.{seen}"
             )
         elif self.last_camera_serial:
             self.reference_note.setText(f"Detected camera {self.last_camera_serial}. Record its working-distance reference.")
         else:
             self.reference_note.setText("Record two measured distances from the mounted lens to the target.")
-        self.reference_ok.setVisible(bool(fixture.wd_reference_record))
-        self.reference_ok.setEnabled(not self._camera_mismatch())
+        self.reference_note.setToolTip(fixture.calibration_id)
+        self.reference_ok.setVisible(not self.simulate.isChecked())
+        self.reference_ok.setEnabled(not self._reference_problem())
         self.target_ok.setVisible(not self.simulate.isChecked())
         self.target_preview_btn.setVisible(not self.simulate.isChecked())
         if self.recipe.lens_calibration is None:
-            self.lens_label.setText("Load a matching lens profile, or calibrate from the checkerboard on a combined sheet.")
+            self.lens_label.setText("No lens loaded. Load one, or calibrate from the checkerboard on a combined sheet.")
         calibrating = self.checkerboard is not None and self.calibration_path.isChecked()
         calibration_ready = bool(calibrating and self._checkerboard_size and self.clearance_check.isChecked())
         mapping_ready = calibration_ready and self._mapping_matches_checkerboard()
@@ -424,7 +605,7 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         self.start_btn.setEnabled(not busy and not reason and self.step is Step.REVIEW)
         self.proposal_btn.setVisible(self.proposal is not None)
         if self.proposal:
-            self.proposal_btn.setText(f"Use proposed sweep: {self.proposal['wd_start_mm']:g}–"
+            self.proposal_btn.setText(f"Use {self.proposal['wd_start_mm']:g}–"
                                       f"{self.proposal['wd_end_mm']:g} mm")
 
     def _motion_summary(self):
@@ -438,22 +619,25 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
 
     def change_mode(self, simulated):
         if self._guided_ready:
-            self.step = Step.MODE
+            self.step = Step.SWEEP
         super().change_mode(simulated)
         if self._guided_ready:
             self._reference = None
             self.last_camera_serial = None
             self.reference_ok.setChecked(False)
-            self.reset_target_setup("Mode changed. Complete the checks for this mode.")
+            self.reset_target_setup("")
+            self._show_step(self.step)
 
     def chart_changed(self, *args):
         super().chart_changed(*args)
         if self._guided_ready and self._target != self._chart_identity():
             self._target = self._chart_identity()
-            self.reset_target_setup("Target layout changed. Confirm the placement and check the chart again.")
+            self.reset_target_setup("Chart changed. Confirm its place and check it again.")
 
     def invalidate_preview(self, *args):
         super().invalidate_preview(*args)
+        if self._guided_ready and not self._applying_recipe:
+            self._remember_plan()
         if self._guided_ready and self.step is Step.SWEEP:
             self._checkerboard_size = None
             self.clearance_check.setChecked(False)
@@ -461,15 +645,17 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
             if distance != self._plan_distance:
                 self._plan_distance = distance
                 self.panel_positions.clear()
-                self._setup_note = "Working distance changed. Recheck chart framing at the new distance."
+                self._setup_note = "Planned distance changed. Check the chart again."
             else:
-                self._setup_note = "Camera or scan settings changed. Check the chart again."
+                self._setup_note = "Settings changed. Check the chart again."
             self.update_controls()
 
     def range_changed(self, *args):
         super().range_changed(*args)
+        if self._guided_ready and not self._applying_recipe:
+            self._remember_plan()
         if self._guided_ready and self._dry_run and not self._motion_check_covers():
-            self._setup_note = "The sweep is outside the completed motion check. Repeat the check before scanning."
+            self._setup_note = "These distances go beyond the motion check. Repeat it."
             self.update_controls()
 
     def apply_recipe(self, recipe):
@@ -485,6 +671,8 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
                 return
         super().apply_recipe(recipe)
         if self._guided_ready:
+            self._keep_bounds()
+            self._remember_plan()
             if self._plan_distance != recipe.nominal_wd_mm:
                 self.panel_positions.clear()
             self._checkerboard_size = None
@@ -525,12 +713,12 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         else:
             self._clear_target_checks()
 
-    def reset_target_setup(self, message="Target changed. Confirm the setup and repeat the motion and chart checks."):
+    def reset_target_setup(self, message="Chart moved. Confirm it and repeat the checks."):
         with QSignalBlocker(self.target_ok):
             self.target_ok.setChecked(False)
         self._setup_note = message
         self._clear_target_checks()
-        if self.step in (Step.LENS, Step.CHART, Step.REVIEW):
+        if self.step in (Step.MOTION, Step.CHART, Step.REVIEW) and not self.simulate.isChecked():
             self._show_step(Step.TARGET)
 
     def reset_lens_setup(self):
@@ -539,7 +727,7 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         self.set_lens_calibration(None)
         self._reference = None
         self.reference_ok.setChecked(False)
-        self.reset_target_setup("Lens focus changed. Confirm the WD reference and prepare the lens again.")
+        self.reset_target_setup("Lens focus changed. Record the distance reference and calibrate the lens again.")
         self._show_step(Step.REFERENCE)
 
     def refresh_profile(self):
@@ -565,17 +753,18 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         if selected or reference_identity(fixture) != reference_identity(old):
             self._reference = None
             self.reference_ok.setChecked(False)
-            message = ("Sensor profile changed. Confirm the reference and repeat setup checks." if selected
-                       else "The WD reference changed. Confirm it and repeat setup checks.")
-            self.reset_target_setup(message)
-            if self.step is not Step.MODE:
+            self.reset_target_setup(("Sensor profile" if selected else "Distance reference")
+                                    + " changed. Confirm the chart and repeat the checks.")
+            if self._reference_problem():
                 self._show_step(Step.REFERENCE)
+            elif self.step in MEASURE and self.step is not Step.SWEEP:
+                self._show_step(Step.TARGET)
         elif motion_identity(fixture) != motion_identity(old):
             self._dry_run = None
             self.motion_ok.setChecked(False)
-            self._setup_note = "Fixture limits or verification changed. Repeat the motion check."
+            self._setup_note = "Fixture settings changed. Repeat the motion check."
         else:
-            self._setup_note = "Camera or fixture settings changed. Check the chart again."
+            self._setup_note = "Settings changed. Check the chart again."
         self.update_controls()
 
     def read_camera_serial(self):
@@ -643,11 +832,11 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
             return True
         reason = self._capture_ready()
         if not reason and (not self._motion_check_covers() or not self.motion_ok.isChecked()):
-            reason = "Repeat the motion check and confirm clearance before using hardware."
+            reason = "Do the motion check first (Measure, Motion check)."
         if not reason and checkerboard and not (self._checkerboard_size and self.clearance_check.isChecked()):
-            reason = "Check the checkerboard and confirm clearance before calibrating."
+            reason = "Check the checkerboard and confirm the clearance first."
         if not reason and not checkerboard and not self._chart_passed():
-            reason = "Check the MTF chart before starting."
+            reason = "Check the chart first."
         if reason:
             self.notice.setText(reason)
             return False
@@ -713,10 +902,8 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         """`step`, or the first step before it that still needs the operator: results also open before any setup."""
         if not self.simulate.isChecked():
             route = self._route()
-            for earlier, ready in ((Step.REFERENCE, self._reference is not None and self.reference_ok.isChecked()),
-                                   (Step.TARGET, self.target_ok.isChecked()),
-                                   (Step.MOTION, self._motion_check_covers() and self.motion_ok.isChecked())):
-                if not ready and route.index(earlier) < route.index(step):
+            for earlier in (Step.REFERENCE, Step.TARGET, Step.MOTION):
+                if not self._ready(earlier) and route.index(earlier) < route.index(step):
                     step = earlier
                     break
         self._show_step(step)
@@ -739,8 +926,8 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         self._scout_selected = None
         covered = self._motion_check_covers() and self.motion_ok.isChecked()
         sweep = f"{values['wd_start_mm']:g}–{values['wd_end_mm']:g} mm, step {values['step_mm']:g} mm"
-        self._setup_note = (f"Sweep set to {sweep}. Check the chart again before scanning." if covered else
-                            f"Sweep set to {sweep}. Run the motion-only check for this range.")
+        self._setup_note = (f"Distances set to {sweep}. Check the chart again." if covered else
+                            f"Distances set to {sweep}. Repeat the motion check.")
         self._go_to(Step.CHART if covered or self.simulate.isChecked() else Step.MOTION)
 
     def review_another(self):
@@ -760,7 +947,7 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         if dry_run:
             if result.state == "COMPLETED":
                 self._dry_run = dry_run
-                self._setup_note = "Motion check completed. Confirm that the target and lens cleared the entire sweep."
+                self._setup_note = "Motion check done. Confirm that nothing came close."
         elif self.step is Step.CHART and self._chart_passed():
             self._setup_note = ""
         elif self.step in (Step.REVIEW, Step.RESULTS) and result.path:

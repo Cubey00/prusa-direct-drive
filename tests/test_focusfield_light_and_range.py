@@ -7,6 +7,7 @@ import numpy as np
 import pytest
 from scipy.special import erf
 
+from tests.focusfield_base import add_base_panel
 from focusfield.acquisition import Capture, capture_metadata
 from focusfield.config import Recipe, simulation_fixture
 from focusfield.controller import ScanController
@@ -230,6 +231,7 @@ def window(qtbot, tmp_path):
     from PySide6.QtCore import QSettings
     from pathprogrammer.ui.main_window import MainWindow
     window = MainWindow(QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat))
+    add_base_panel(window)
     qtbot.addWidget(window)
     window.runs_folder = lambda: str(tmp_path / "runs")     # a failed check saves its photo
     yield window
