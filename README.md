@@ -144,6 +144,7 @@ Three tabs:
 |---|---|
 | **Print, calibration & touch** | The daily work: plates, printing, calibration, measuring, photos. |
 | **Focus-Field MTF** | Optical tests of the camera: focus over the field, MTF/SFR. See [section 6](#6-the-other-tabs). |
+| **Positioning Repeatability (Guided)** | The camera XY measurements one test at a time, step by step. Start here. See [section 6](#6-the-other-tabs). |
 | **Positioning Repeatability** | Manual dial-gauge sequences and automated camera XY measurements. See [section 6](#6-the-other-tabs). |
 
 On the first tab:
@@ -932,6 +933,40 @@ profile later restores everything without measuring again; the values stay edita
 persist after another save. **Machine settings** uses `[focusfield]` of `machine_settings.toml` as
 before. Profiles are kept on this laptop, per machine settings file.
 
+### Positioning Repeatability (Guided)
+
+Walks you through one camera test at a time. **Continue** stays grey until the step is done, and the text
+above it says what is missing.
+
+1. **Choose the test**: the tab suggests one from the tests already recorded in the runs folder and selects
+   it; you can choose another. The order is Pilot, repeatability without homing (A), with homing before every
+   trip (B), backlash, comparing speeds, and all phases A–D with the sensor assembly. Tick **Simulate** to
+   try it without the printer.
+2. **Print the targets**: with **Paper**, save the PDF, print it at 100%, trim it and measure the small squares.
+   With **3D-printed plate**, **Print the target plate…** prints white crosses on a black plate right away, with
+   the camera still off the head; leave the plate on the bed and measure the squares there. The layout file is
+   filled in when the print is done (`runs/repeatability/target_plates/`), and a plate that still lies on the
+   bed can be chosen again.
+3. **Check heights, light and run settings**: filled in from the Focus-Field settings or a sensor profile.
+4. **Prepare the printer and mount the camera**: a list to tick off.
+5. **Put the camera above the centre cross**: live image with a green mark in the middle, and buttons to
+   move the head and the bed.
+6. **Review and run**: a summary, **Start the test** and **STOP**.
+7. **Results**: the report and its graph. **Next: …** goes straight to the suggested next test (or **Repeat: …**
+   when this one was not complete), **Choose another test** to the list.
+
+Only complete runs count for the suggestion, and only those with the same sensor profile: another camera
+mount starts with the Pilot again. Simulated and real runs are counted apart. A test never starts by itself.
+
+After a test that finished, the next one starts from the same setup: steps 2, 4 and 5 are skipped. That is
+only right while nobody moved the targets, camera or head or restarted the printer; otherwise click
+**Something was moved: set up again**. After a stopped or failed run, and after A–D, the app asks for the
+setup again. Both tabs run the same measurement, described below, and only one can run at a time.
+
+If the camera stops sending photos during a Camera XY run, the app restarts it up to three times and goes on
+from the same place. The report says when that happened. If it happens often, connect the camera straight to
+the laptop instead of through a hub.
+
 ### Positioning Repeatability
 
 In **Dial gauges**, build a sequence of **Move**, **Home X/Y** and **Measure**
@@ -939,19 +974,49 @@ steps, run it for a number of cycles, and type the dial-gauge readings when it p
 **Measure** step. Sequences can be saved and reopened; every run writes a CSV
 (`repeatability_<date_time>.csv`) with the plan and all readings.
 
-In **Camera XY**, start in **Simulate** to exercise the complete workflow. On hardware, select a
-Focus-Field `lens.json`, use the same camera, focus and capture geometry, and measure the physical
-working distance to the top of a cross. Enter the measured machine-minus-bed XY offsets and the
-measurement and clearance Z values. With **3D-printed plate** selected, leave **Target layout JSON**
-empty to generate, slice and print a plate with white crosses, or select the layout of an unchanged
-plate to reuse it.
+In **Camera XY**, the page goes from top to bottom: what to measure, the targets on the bed, the
+camera on the head. Only the fields of the chosen run are shown, and the round **i** next to each field
+explains it. Start with the **Pilot**, first in **Simulate** to see the workflow.
 
-For black targets on white paper, select **Paper (A4 PDF)** and click **Save paper targets…**.
-The app saves a landscape A4 PDF and loads the matching layout JSON. Print at Actual Size (100%),
-verify the 50 mm scale, and trim along the dashed line. On the configured CORE One, the trimmed
-sheet is 200 × 153 mm. Tape it flat and square to the bed axes at the coordinates printed on the
-sheet. Measure the working distance to the paper surface. At the setup prompt for either target
-type, enter the measured centre-to-centre pitch of the squares around the centre cross.
+**Targets.** With **3D-printed plate** selected, leave **Target layout (JSON)** empty to generate,
+slice and print a plate with white crosses, or select the layout of an unchanged plate to reuse it.
+For black targets on white paper, select **Paper (A4 PDF)** and click **Save paper targets…**. The app
+saves a landscape A4 PDF and loads the matching layout JSON. Print at Actual Size (100%), verify the
+50 mm scale, trim along the dashed line and tape the sheet flat where the text on it
+says. Without the centred start (below), the crosses leave room for a camera offset that turns out up to 5 mm
+different, so the sheet can be printed before the offset is measured.
+
+**Starting above the centre cross** (paper, on by default): tick **I put the camera above the centre
+cross myself** before saving the sheet. The sheet is then made for the middle of the bed, small enough
+that the camera reaches every corner when it is taped up to 10 mm off. Home the printer without the
+camera, mount the camera, tape the sheet down, and in **Printer Controls** move until the centre cross
+is in the middle of the live image. Then press **Start**: the run reads the head position there, so the
+camera offset is not needed. Do not push the head or restart the printer in between. Because the head then
+stands in line with the sensor holder, the bed goes down and the head drives right of the holder before
+X/Y are homed. The run refuses to start when the reported position cannot be right.
+
+**The sheet may lie turned.** Every paper run first makes two short moves at the centre cross and sees
+on the photos how the sheet is turned relative to the printer's X and Y, however the camera is turned
+on the head. The corners are then looked up where they really are and all results are along the
+printer's axes. The angle is in the report. A sheet turned so far that a corner is out of reach stops the
+run before it drives there.
+
+**Distance between small squares** is the app's ruler: measure it on the printed target, centre to
+centre. It may stay empty until the setup pause of the run, which shows the drawn 12, 12 mm to replace.
+A report made with exactly 12, 12 says so. The last sheet and its distance are remembered.
+
+**Camera values are filled in** from what is already measured: the lens calibration and both heights
+from the Focus-Field settings, the camera offset from the tactile sensor's offset. That offset is
+only an estimate when the camera sits in another mount: **Work out…** calculates it from the X and Y
+on the printer's screen with the centre cross in the middle of the live image. **Save to profile…**
+stores the offset, heights and light settings in a **sensor profile**, the same profiles as in the
+Focus-Field tab; choosing one fills everything in again. A value you typed is not overwritten unless you
+choose another profile.
+
+**Set exposure and LED ring automatically** (on by default) adjusts the light at the centre target
+after homing, the way the Focus-Field tab does, and then keeps it for the whole run. In A–D it is set
+once more when the sensor assembly goes on. The values are in `session.json` (`light`) and the report.
+Speed, waiting time, cycles, photos per stop, gain and the lens file are under **Run settings**.
 
 Before a real run the app asks you to confirm that the tactile sensor hangs in its holder and that
 the head is right of the holder, and shows how many photos the run takes and the space they need in
@@ -961,7 +1026,7 @@ tab shows the latest view of each target and counts readings without a usable de
 
 Run the **Pilot** first to verify clearance, contrast, image detection and settling. **Complete
 A–D protocol** compares XY homing and camera remounts at one XY speed. Only this mode uses the
-**C/D** offset and Z. Phases C and D home X/Y with the sensor assembly on the head: the bed goes down
+**Sensor assembly** offset and Z. Phases C and D home X/Y with the sensor assembly on the head: the bed goes down
 and the head moves right of the holder first, as after a sensor pickup. This has **not been tried on
 the printer with the camera assembly yet**, so do a first run with 2 cycles, 1 remount and 2 cycles
 per remount, and keep STOP within reach. The app pauses when you must mount the assembly or
@@ -969,7 +1034,7 @@ reinstall the camera. The motors then stay on for 30 minutes: do not move the he
 home from the printer's screen. If you stop during such a pause the app no longer knows where the
 sensor is and asks before the next homing. After the run the assembly is still on the head; hang it
 back by hand. In **Speed trial (A only)**,
-enter a comma-separated list of verified speeds. The run measures a common reference at **XY speed**,
+enter a comma-separated list of verified speeds. The run measures a common reference at **Move speed**,
 then repeats the same diagonal at each listed speed. It records the firmware travel acceleration
 when available. A run folder contains the target layout, captured images, CSV logs and comparisons.
 
@@ -980,7 +1045,7 @@ for the printer to confirm. If it says the print may still be running, check the
 
 **Backlash (X and Y)** uses the first camera mount. It homes XY before the run, then approaches the
 same centre cross from both sides along one machine axis at a time, with no homing between readings.
-**Backlash approach distance** sets how far the head moves away before returning along that axis.
+**Approach distance** sets how far the head moves away before returning along that axis.
 The report gives X and Y in µm from the magnitude of the mean paired difference between opposite
 approaches, with the signed difference and valid pair count. On the CoreXY gantry these are bed-axis
 measurements of the coupled motion system. Check the centre cross and all four squares are visible
@@ -1006,7 +1071,7 @@ starts; a wrong value gives a clear error with section and key. Change values he
 | `[forces]` | Contact detection, force limits (a touch aborts above 1100 g), force guard (trip 1200 g, 2000 g while the printer homes or picks up the sensor (`guard_homing_trip_g`), drop ≤ 30 mm), `telemetry_max_age_s` (moves stop when the newest load cell sample is older; 0.25 s, not yet measured). |
 | `[calibration]` | Tolerances and the saved cone positions (`cone_F1..F3`) with where each cone lay on its plate (`cone_bed_F1..F3`): a plate with another layout shifts the saved positions by the same amount. |
 | `[camera]`, `[focusfield]` | Camera scale and orientation (written by the automatic calibration) and Focus-Field defaults. |
-| `[lighting]` | How **Balance LED ring** fills the camera (set with **Balance settings...**, see 5.5): `target_level` 0.85, `band` [0.75, 0.92], `high_percentile` 99.5, `clip_pct` 0.5 %, `exposure_min_ms` / `exposure_max_ms` 0.05 / 2000. Optional section, first choices, not measured. |
+| `[lighting]` | How **Balance LED ring** fills the camera (set with **Balance settings...**, see 5.5): `target_level` 0.85, `band` [0.75, 0.92], `high_percentile` 99.8 (default 99.5), `clip_pct` 0.5 %, `exposure_min_ms` / `exposure_max_ms` 0.05 / 2000. Optional section, first choices, not measured. |
 
 A calibration writes the new cone position and offset into this file. Commit it if your team
 should use it too; a `git pull` can bring in someone else's calibration.

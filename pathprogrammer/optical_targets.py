@@ -59,7 +59,7 @@ def paper_bounds(area):
     return tuple(bounds)
 
 
-def export_paper(positions, bounds, path):
+def export_paper(positions, bounds, path, *, centred=False):
     from focusfield.generate_chart import SVG_NS, add_text, save_a4_pdf, svg_element
 
     (left, right), (front, back) = bounds
@@ -73,8 +73,10 @@ def export_paper(positions, bounds, path):
     svg_element(svg, "rect", x=x0, y=y0, width=width, height=height, fill="none", stroke="#555555",
                 stroke_width=0.2, stroke_dasharray="2 1.5")
     add_text(svg, x0 + width / 2, y0 + height - 2, "FRONT OF PRINTER", **font, text_anchor="middle")
-    add_text(svg, x0, y0 + height + 5,
-             f"Place the front-left trim corner at bed X {left:g}, Y {front:g} mm. Tape the sheet flat.", **font)
+    place = ("Put the centre cross in the middle of the bed, less than 10 mm off and roughly straight. Tape the sheet flat."
+             if centred else
+             f"Place the front-left trim corner at bed X {left:g}, Y {front:g} mm. Tape the sheet flat.")
+    add_text(svg, x0, y0 + height + 5, place, **font)
 
     scale_y = y0 + height + 10
     svg_element(svg, "path", d=f"M {x0},{scale_y - 1} v 2 m 0,-1 h 50 m 0,-1 v 2", fill="none",
@@ -161,6 +163,8 @@ def detect_target(gray, lens, *, markers=False, dark=False):
         if x <= 1 or y <= 1 or x + w >= width - 1 or y + h >= height - 1:
             continue
         polygon = cv2.approxPolyDP(contour, 0.012 * cv2.arcLength(contour, True), True)
+        if markers and 4 < len(polygon) <= 8:       # a small or blurred turned square: rounded corners
+            polygon = cv2.approxPolyDP(contour, 0.04 * cv2.arcLength(contour, True), True)
         if len(polygon) == 12:
             hull = set(cv2.convexHull(polygon, returnPoints=False).ravel())
             inner = [point for index, point in enumerate(polygon[:, 0]) if index not in hull]
