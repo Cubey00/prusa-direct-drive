@@ -1,6 +1,6 @@
 # Integrated Focus-Field / MTF workflow
 
-New to the guided tab? Open the [interactive Focus-Field guide](focusfield-guide.html) in a browser to try a simulated Z sweep and learn how to read the maps for a fixed-distance sensor.
+The [interactive explanation of field flatness](focusfield-guide.html) shows why a fixed-distance tactile sensor benefits from a Z sweep with the lens focus locked.
 
 Implementation baseline: `development-bep-groep` at
 `086dc5f8f7a39e26a480f8c361eebc72a5c566b4`. The original patch was authored

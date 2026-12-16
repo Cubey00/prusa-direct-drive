@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Focus-Field MTF • A guide for a fixed-distance tactile sensor</title>
+<title>Focus-Field MTF • Focus across a fixed-distance tactile sensor</title>
 <style>
 :root{--ink:#112f37;--body:#34515a;--sub:#506970;--rule:#d3deda;--paper:#f7f8f4;--teal:#006b62;--mint:#8be3c6;--orange:#ffab69;--mono:ui-monospace,"SFMono-Regular",Consolas,monospace}
 *{box-sizing:border-box}
@@ -17,16 +17,16 @@ header .wrap{padding:18px 0}
 .brand,.tag,.label,small{font:600 12px/1.5 var(--mono);letter-spacing:.085em;text-transform:uppercase}
 .brand{display:flex;align-items:center;gap:11px;color:var(--ink)}
 nav{gap:24px}nav a{font-size:14px;text-decoration:none;font-weight:600;color:var(--body)}
-nav a:hover,summary:hover{text-decoration:underline;text-underline-offset:4px}
-h1,h2,h3,p,figure,ol{margin:0}
-h1,h2,h3,b,strong,summary{color:var(--ink)}
+nav a:hover,nav a:focus{text-decoration:underline;text-underline-offset:4px}
+h1,h2,h3,p,figure{margin:0}
+h1,h2,h3,b,strong{color:var(--ink)}
 h1,h2{letter-spacing:-.046em;line-height:1.07;font-weight:660;text-wrap:balance}
 h1{font-size:clamp(42px,5.3vw,70px);margin:14px 0 20px}
 h2{font-size:clamp(32px,3.8vw,46px);margin:10px 0 22px}
 h3{font-size:21px;line-height:1.3;letter-spacing:-.02em;margin-bottom:8px}
 .tag{color:var(--teal)}
 p+p{margin-top:12px}
-.hero,.cols,.charts,.target,.split{display:grid;align-items:center;gap:36px}
+.hero,.cols,.charts,.target{display:grid;align-items:center;gap:36px}
 .hero{grid-template-columns:1.5fr 1fr;padding:48px 0 40px}
 .intro{font-size:clamp(18px,1.7vw,21px);line-height:1.5;max-width:62ch}
 svg{display:block;width:100%;height:auto}
@@ -36,7 +36,7 @@ svg{display:block;width:100%;height:auto}
 .lab .tag{color:var(--mint)}
 .lab h3{margin:5px 0 0;font-size:25px}
 .switch{border:1px solid #5b787d;border-radius:10px;padding:4px;gap:3px}
-button,input,summary{cursor:pointer}
+button,input{cursor:pointer}
 button{color:inherit;font:inherit;font-weight:600;background:none;border:0}
 .switch button{border-radius:6px;padding:7px 15px;font-size:15px}
 .switch button:hover{background:#24454e}
@@ -58,30 +58,14 @@ input{width:100%;margin:0;accent-color:var(--mint);height:28px}
 .reset{border:1px solid #64858b;padding:8px 14px;border-radius:7px;font-size:14px}
 .reset:hover{color:white;border-color:white}
 #lesson{font-size:16px;min-height:3.2em;line-height:1.55}
-section.guide{padding:56px 0;border-bottom:1px solid var(--rule)}
+section.topic{padding:56px 0;border-bottom:1px solid var(--rule)}
 .cols{grid-template-columns:1fr 1fr;align-items:start}
-.split{grid-template-columns:1fr 2fr;align-items:start}
-.split h2{max-width:14ch}
 .note{border-left:3px solid var(--teal);background:#e5efea;padding:18px 22px;border-radius:0 9px 9px 0;margin-top:24px}
 .note p{font-size:16px}
-.steps{padding:0;list-style:none;counter-reset:step}
-.steps>li{position:relative;padding:0 0 22px 52px;counter-increment:step}
-.steps>li:last-child{padding-bottom:0}
-.steps>li:before{content:counter(step,decimal-leading-zero);position:absolute;left:0;top:-3px;background:#d9ebe4;color:#005e55;font:600 14px/35px var(--mono);text-align:center;width:35px;border-radius:50%}
-.steps h3{margin-bottom:5px}
-.steps p,details p,td{font-size:16px}
-details{border-top:1px solid var(--rule);padding:14px 0}
-.steps details{margin-top:10px;padding:8px 0 0;border:0}
-summary{font-size:16px;font-weight:650;color:var(--teal)}
-details p{padding:8px 0 0}
 code{font: .88em/1.4 var(--mono);overflow-wrap:anywhere}
-.target{grid-template-columns:170px 1fr;gap:16px;margin:12px 0}
+.target{grid-template-columns:minmax(210px,29%) 1fr;gap:32px;margin:12px 0}
 .target svg{background:white;border:1px solid var(--rule);border-radius:8px}
-.target p,.fine{font-size:14px;color:var(--sub)}
-table{border-collapse:collapse;width:100%;text-align:left;margin:18px 0}
-td,th{border-bottom:1px solid var(--rule);padding:13px 15px 13px 0;vertical-align:top}
-th{width:28%;color:var(--ink);font-size:16px}
-.stack{display:grid;gap:24px}
+.metrics{margin-top:30px}
 .analysis{margin:26px 0 8px;align-items:stretch}
 .analysis article{background:white;padding:22px;border:1px solid var(--rule);border-radius:14px}
 .analysis article p{font-size:16px}
@@ -89,7 +73,7 @@ th{width:28%;color:var(--ink);font-size:16px}
 footer{padding:30px 0 56px}
 footer p{font-size:14px;color:var(--sub)}
 @media(max-width:850px){
-.hero{grid-template-columns:1.2fr 1fr;gap:12px}.split{grid-template-columns:1fr;gap:25px}.split h2{max-width:none}.cols{gap:18px}.lab{padding:24px}.charts{gap:3%;grid-template-columns:1fr 1.4fr}.controls{gap:16px}.readings{font-size:13px}
+.hero{grid-template-columns:1.2fr 1fr;gap:12px}.cols{gap:18px}.lab{padding:24px}.charts{gap:3%;grid-template-columns:1fr 1.4fr}.controls{gap:16px}.readings{font-size:13px}
 }
 @media(max-width:680px){
 body{font-size:16px}nav{gap:16px}nav a{font-size:13px}header .wrap{gap:12px}
@@ -97,30 +81,29 @@ body{font-size:16px}nav{gap:16px}nav a{font-size:13px}header .wrap{gap:12px}
 .hero{padding:32px 0 20px}.diagram{max-width:340px}
 .lab{padding:20px 16px}.charts{gap:26px}.switch{width:100%;justify-content:space-between}.switch button{flex:1;padding:8px}
 .controls{grid-template-columns:1fr auto;gap:10px}.controls input{grid-row:2;grid-column:span 2}
-.steps>li{padding-left:39px}.steps>li:before{width:28px;font-size:12px;line-height:28px;top:0}
-.target svg{max-width:240px}.target{gap:8px}section.guide{padding:38px 0}.note{padding:15px}
-th,td{display:block;width:100%;padding:8px 0}th{border-bottom:0;padding:13px 0 0}.analysis article{padding:16px}
+.target svg{max-width:240px}.target{gap:8px}section.topic{padding:38px 0}.note{padding:15px}
+.analysis article{padding:16px}
 }
 @media print{
 @page{margin:14mm}body{font-size:11pt;background:white}*{print-color-adjust:exact;-webkit-print-color-adjust:exact}
 .wrap{width:100%}nav,.reset,.switch,input{display:none}.hero{padding:12px 0;grid-template-columns:1.4fr 1fr}h1{font-size:32pt}h2{font-size:23pt}
-section.guide{padding:24px 0}.lab,article,li,tr,details,.note,figure{break-inside:avoid}
-.split{display:block}.cols{gap:12px}.controls{display:block;margin:10px 0;padding:7px 0}.lab{box-shadow:none;padding:18px}
-details> *{display:block}h2,h3,summary{break-after:avoid}.charts{grid-template-columns:1fr 1.5fr}td,th,.steps p,details p{font-size:10pt}
+section.topic{padding:24px 0}.lab,article,.note,figure{break-inside:avoid}
+.cols{gap:12px}.controls{display:block;margin:10px 0;padding:7px 0}.lab{box-shadow:none;padding:18px}
+h2,h3{break-after:avoid}.charts{grid-template-columns:1fr 1.5fr}
 }
 </style>
 </head>
 <body>
 <header><div class="wrap">
 <div class="brand"><svg width="30" height="30" viewBox="0 0 32 32" style="width:30px" aria-hidden="true"><path d="M2 11V2h9m10 0h9v9m0 10v9h-9m-10 0H2v-9" fill="none" stroke="#006b62" stroke-width="2.5"/><circle cx="16" cy="16" r="7" fill="#006b62"/><circle cx="18" cy="14" r="2" fill="white"/></svg> Prusa Direct Drive</div>
-<nav aria-label="On this page"><a href="#demo">Try a sweep</a><a href="#steps">Guided tab</a><a href="#software">Software</a><a href="#results">Results</a></nav>
+<nav aria-label="On this page"><a href="#demo">Z sweep</a><a href="#flatness">Field flatness</a><a href="#measurement">Sharpness</a><a href="#sensor">Tactile sensing</a></nav>
 </div></header>
 <main class="wrap">
 <section class="hero">
-<div><div class="tag">Focus-Field MTF &nbsp; / &nbsp; Guided</div>
+<div><div class="tag">Focus-Field MTF &nbsp; / &nbsp; Optical principles</div>
 <h1>Can the center and edges focus together?</h1>
-<p class="intro">Lock the lens. Move the printed chart a little closer or farther with the printer’s Z axis. At each stop, take photos and check which parts look sharp.</p>
-<p>The finished tactile sensor has <b>one fixed gap</b>. The sweep tells you whether the whole useful image can look sharp at that gap.</p></div>
+<p class="intro">A camera can show a crisp center and blurry edges even when it’s looking at a perfectly flat sheet. Different parts of the image can come into focus at different distances.</p>
+<p>FocusField measures this by keeping the <b>lens focus locked</b> while the printer moves a chart closer and farther along the Z axis. This series of photos is a <b>Z sweep</b>. The gap between the lens and chart is the <b>working distance</b>.</p></div>
 <svg class="diagram" viewBox="0 0 420 309" role="img" aria-label="Side view. The camera and lens stay fixed above a printed chart. The bed moves along Z, changing the working distance.">
 <defs><pattern id="grid" width="16" height="16" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="#b9cfca"/></pattern></defs>
 <rect width="420" height="309" rx="18" fill="url(#grid)"/>
@@ -142,7 +125,7 @@ details> *{display:block}h2,h3,summary{break-after:avoid}.charts{grid-template-c
 </g></svg>
 </section>
 <section class="lab" id="demo" aria-label="Interactive focus example">
-<div class="line"><div><div class="tag">Illustration &nbsp; / &nbsp; Invented data</div><h3>Try a Z sweep</h3></div>
+<div class="line"><div><div class="tag">Illustration &nbsp; / &nbsp; Simulated scores from 0 to 100</div><h3>Two regions, two focus curves</h3></div>
 <div class="switch" role="group" aria-label="Shape of best focus">
 <button aria-pressed="false">Flat</button><button aria-pressed="true">Curved</button><button aria-pressed="false">Tilted</button>
 </div></div>
@@ -160,62 +143,25 @@ details> *{display:block}h2,h3,summary{break-after:avoid}.charts{grid-template-c
 <button class="reset">Back to 20 mm</button>
 </div>
 <p id="lesson" aria-live="polite"></p>
-<noscript>In the curved example, the center peaks at 20.00 mm and the right region at 20.25 mm. A fixed gap must serve both. Enable JavaScript to move through the example.</noscript>
+<noscript>In the curved example, the center peaks at 20.00 mm and the right region at 20.25 mm. A fixed gap must serve both. </noscript>
 </section>
-<section class="guide">
+<section id="flatness" class="topic">
+<div class="tag">Field flatness</div><h2>What does the peak of a curve tell us?</h2>
 <div class="cols">
-<div><div class="tag">The practical question</div><h2>Why sweep if the gap stays fixed?</h2>
-<p>In <a href="https://resolver.tudelft.nl/uuid:012aeaa6-55b9-497d-8dd5-de783d0a5c98">Y. Serrien’s photoelastic sensor research</a>, pressing on the material produces visible bands called <b>fringes</b>. A camera records them to help estimate contact location, force and shape.</p>
-<p>Imagine pressing near the rim. If the camera blurs two close bands into one there, a sharp center won’t recover that detail. A printed chart gives you known edges to test across the image before checking real fringes.</p></div>
-<div class="stack"><div><h3>1 &nbsp; How flat is the focus?</h3><p>Find the distance where each region looks sharpest. If these distances cluster together, the focus is fairly flat. In the curved example, the right side peaks 20.25 − 20.00 = <b>0.25 mm</b> farther away than the center. Compare a shift like this with the variation between repeated sweeps before drawing conclusions.</p></div>
-<div><h3>2 &nbsp; How sharp is the fixed view?</h3><p>Now compare all regions in photos taken at the actual design gap. Broad peaks can overlap enough to give a useful image even when their tops differ. Equally blurry regions can also look very uniform.</p></div>
-<div><b>Try it above.</b> Drag from 20.00 to 20.25 mm in Curved mode, then switch to Flat. Watch where the two peaks sit. The simplified grid uses a relative scale from 0 to 100. It never controls hardware.</div></div>
+<div><h3>Its position gives the best distance</h3>
+<p>Each curve follows one small part of the image. In the curved example, the center is sharpest at 20.00 mm and the right side at 20.25 mm. Their best distances differ by <b>0.25 mm</b>. The closer those distances are across the whole image, the flatter the focus field.</p></div>
+<div><h3>Its width shows how much the gap can vary</h3>
+<p>A broad peak means a small change in distance barely affects sharpness. A narrow peak means the same change can blur the image. Even when the peaks sit apart, their sharp ranges may overlap enough for one fixed gap to work.</p></div>
 </div>
+<aside class="note"><p><b>Flatness and sharpness are different.</b> Two regions can peak at exactly the same distance while one still looks softer. The height of each curve shows how much detail that region preserves.</p></aside>
 </section>
-<section id="steps" class="guide split">
-<div><div class="tag">In the app</div><h2>The guided tab, step by step</h2>
-<p>Select <b>Focus-Field MTF (Guided)</b>. These are the nine steps for a real scan. If <b>Continue</b> is grey, read the message above it for the missing check.</p>
-<aside class="note"><h3>Two numbers to keep apart</h3>
-<p><b>Z</b> is the printer’s position reading. <b>Working distance (WD)</b> is the gap from your chosen reference on the lens to the target surface.</p>
-<p>For example, if Z = 30 mm gives a 20 mm gap, Z = 30.25 mm gives a 20.25 mm gap in the app’s model. Your reference sets the offset.</p></aside></div>
-<ol class="steps">
-<li><h3>Choose mode</h3>
-<p>Tick <b>Use simulation</b> to learn with artificial photos and no printer motion. It skips steps 2, 5 and 6 below. Check this box explicitly if you want to practice.</p></li>
-<li><h3>Confirm working-distance reference</h3>
-<p>Choose a matching sensor profile or <b>Record measured reference…</b>. Enter two measured Z and gap pairs. One links the printer reading to the gap. The other checks that adding 1 mm to Z adds 1 mm to the gap, within measurement uncertainty.</p>
-<details><summary>What does a sensor profile save?</summary><p>It remembers the reference, fixture settings and sweep distances on this computer. Confirm that the camera, mounting and surface still match. Save again to keep edits. The lens calibration has a separate job in step 6.</p></details></li>
-<li><h3>Plan the sweep</h3>
-<p>Enter the sensor’s intended gap as <b>Working distance</b>. The <b>half-span</b> sets how far to look on either side. The <b>step</b> is the gap between photos at successive stops.</p>
-<details open><summary>Worked example from the 20 mm recipe</summary>
-<p>20.00 mm ± 0.50 mm gives 19.50 to 20.50 mm. At 0.05 mm steps that’s 20 intervals, or <b>21 stops</b> counting both ends. Three frames per stop and two sweeps give <b>126 saved photos</b>. Substitute your own gap and verified range.</p></details>
-<details><summary>Which settings matter most?</summary>
-<p><b>Other run options</b> lets you load a recipe or choose a preset. <b>Quick check</b> uses an 8-bit color image for a first look. <b>Measurement</b> requests native camera samples, such as 12-bit Bayer. Use it for lens calibration and measurement.</p>
-<p><b>Advanced scan settings</b> controls frames per stop, settling time and sweeps. More frames help average out noise. Repeating the sweep checks whether the result returns. Reversing direction can reveal mechanical play. With manual bounds, make sure a stop lands exactly on your design gap.</p></details></li>
-<li><h3>Prepare the target sheet</h3>
-<p><b>Generate both charts…</b> makes a sheet and matching layout file. For an existing print, load its layout. Print at actual size, check the 10 mm scale and mount it flat. Use the star in the preview to set focus at the design gap. Make the blurry center as small as possible, then <b>lock the lens</b>.</p>
-<figure class="target">
+<section class="topic" id="measurement">
+<div class="tag">Measuring sharpness</div><h2>What can a black square reveal?</h2>
+<div class="target">
+
 <svg viewBox="21 19 58 42" role="img" aria-label="Slanted squares and four square ArUco markers from the bundled chart"><rect x="25.7" y="23.2" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 27.5 25.0)"/><rect x="33.2" y="23.2" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 35.0 25.0)"/><rect x="40.7" y="23.2" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 42.5 25.0)"/><rect x="48.2" y="23.2" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 50.0 25.0)"/><rect x="55.7" y="23.2" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 57.5 25.0)"/><rect x="63.2" y="23.2" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 65.0 25.0)"/><rect x="70.7" y="23.2" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 72.5 25.0)"/><rect x="25.7" y="30.7" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 27.5 32.5)"/><rect x="40.7" y="30.7" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 42.5 32.5)"/><rect x="48.2" y="30.7" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 50.0 32.5)"/><rect x="55.7" y="30.7" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 57.5 32.5)"/><rect x="70.7" y="30.7" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 72.5 32.5)"/><rect x="25.7" y="38.2" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 27.5 40.0)"/><rect x="33.2" y="38.2" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 35.0 40.0)"/><rect x="40.7" y="38.2" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 42.5 40.0)"/><rect x="48.2" y="38.2" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 50.0 40.0)"/><rect x="55.7" y="38.2" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 57.5 40.0)"/><rect x="63.2" y="38.2" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 65.0 40.0)"/><rect x="70.7" y="38.2" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 72.5 40.0)"/><rect x="25.7" y="45.7" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 27.5 47.5)"/><rect x="40.7" y="45.7" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 42.5 47.5)"/><rect x="48.2" y="45.7" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 50.0 47.5)"/><rect x="55.7" y="45.7" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 57.5 47.5)"/><rect x="70.7" y="45.7" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 72.5 47.5)"/><rect x="25.7" y="53.2" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 27.5 55.0)"/><rect x="33.2" y="53.2" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 35.0 55.0)"/><rect x="40.7" y="53.2" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 42.5 55.0)"/><rect x="48.2" y="53.2" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 50.0 55.0)"/><rect x="55.7" y="53.2" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 57.5 55.0)"/><rect x="63.2" y="53.2" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 65.0 55.0)"/><rect x="70.7" y="53.2" width="3.6" height="3.6" fill="#343d40" transform="rotate(5 72.5 55.0)"/><g transform="translate(31.0 28.5) scale(1.33333)"><rect width="6" height="6"/><path fill="white" d="M1 1h1v1h-1ZM3 1h1v1h-1ZM4 1h1v1h-1ZM2 2h1v1h-1ZM4 2h1v1h-1ZM3 3h1v1h-1ZM4 3h1v1h-1ZM3 4h1v1h-1Z"/></g><g transform="translate(61.0 28.5) scale(1.33333)"><rect width="6" height="6"/><path fill="white" d="M1 2h1v1h-1ZM2 2h1v1h-1ZM3 2h1v1h-1ZM4 2h1v1h-1ZM1 3h1v1h-1ZM4 3h1v1h-1ZM1 4h1v1h-1ZM3 4h1v1h-1Z"/></g><g transform="translate(61.0 43.5) scale(1.33333)"><rect width="6" height="6"/><path fill="white" d="M3 1h1v1h-1ZM4 1h1v1h-1ZM3 2h1v1h-1ZM4 2h1v1h-1ZM3 3h1v1h-1ZM1 4h1v1h-1ZM2 4h1v1h-1ZM4 4h1v1h-1Z"/></g><g transform="translate(31.0 43.5) scale(1.33333)"><rect width="6" height="6"/><path fill="white" d="M1 1h1v1h-1ZM4 1h1v1h-1ZM1 2h1v1h-1ZM4 2h1v1h-1ZM2 3h1v1h-1ZM2 4h1v1h-1ZM3 4h1v1h-1Z"/></g></svg>
-<figcaption class="fine">The MTF panel has 31 slanted squares for sharpness and four coded markers for finding the chart. The separate checkerboard measures lens distortion. This thumbnail is for recognition only.</figcaption>
-</figure></li>
-<li><h3>Verify fixture and run motion check</h3>
-<p>Confirm the measured limits and clearance for the mounted setup. <b>Run motion-only check…</b> moves the real printer through the planned range without collecting test photos. Watch the entire move and confirm clearance. Repeat when the new range goes beyond the checked one.</p></li>
-<li><h3>Prepare the lens</h3>
-<p>Load a matching <code>lens.json</code> or calibrate using the checkerboard. This teaches the app where straight lines and squares appear through a distorted lens. The focus ring stays locked.</p>
-<details><summary>Why does the checkerboard need XY moves?</summary>
-<p><b>Check checkerboard</b> finds the corners. After verifying clearance, measure or load the optical XY mapping. It links a sideways printer move to a shift in the photo. Record the checkerboard position and optionally the MTF panel position for automatic transfer. <b>Calibrate lens…</b> uses several positions and depths to model the lens and checks the fit on separate views.</p></details></li>
-<li><h3>Check the MTF chart</h3>
-<p>Bring the slanted squares into view. <b>Check chart</b> looks for all four markers and checks the field fits. With a lens profile, it can also flag a tilted sheet. Auto exposure adjusts brightness before capture and can adjust the configured LED ring if needed.</p>
-<details><summary>What if the chart or range is off?</summary>
-<p><b>Center chart…</b> uses the XY mapping to line up the chart. <b>Scout focus interval…</b> tries a coarse Z sweep to suggest a finer range. Both involve real motion in hardware mode. A scout helps plan the measurement. If you move the sheet or turn the lens, use <b>Target moved</b> or <b>Lens focus changed</b> to repeat the relevant setup checks.</p></details></li>
-<li><h3>Review and run</h3>
-<p>Check the distances, number of frames and free disk space. Choose <b>Review scan…</b> to review real motion, or <b>Run scan</b> in simulation. The bed moves, settles, then the camera records each set of photos. <b>STOP</b> cancels the run and requests a motion stop. There is no automatic retreat.</p></li>
-<li><h3>Results</h3>
-<p><b>Open report</b> shows the maps, curves and checks. <b>Analyze saved run…</b> repeats the analysis from the original photos without moving hardware. If focus falls outside the scan, review <b>Use proposed sweep</b> or <b>Change sweep…</b> and verify the updated motion range.</p></li>
-</ol>
-</section>
-<section class="guide" id="software">
-<div class="tag">Behind the controls</div><h2>How does a square become a score?</h2>
-<p class="intro">Zoom in on a black square. A sharp edge switches from dark to light in a short distance. A blurry edge takes more pixels to make the same change.</p>
+<div><p>The chart repeats the same black squares across the image. Each square gives the camera a clear boundary between dark and light. A slight slant makes that boundary cross each row of pixels in a slightly different place, giving a more detailed picture of the transition.</p>
+<p><b>OpenCV</b> uses <code>cv2.aruco</code> from <code>opencv-contrib-python</code> to recognize the four coded markers. They help the software find the same squares even as the chart changes size in the photo.</p></div></div>
 <div class="cols analysis">
 <article>
 <svg viewBox="0 0 360 112" role="img" aria-label="A crisp edge and its steep brightness transition">
@@ -223,7 +169,7 @@ details> *{display:block}h2,h3,summary{break-after:avoid}.charts{grid-template-c
 <path d="M18 57h75m-7-5 7 5-7 5" fill="none" stroke="#e7833c" stroke-width="2.5"/>
 <path d="M138 93h213M138 19h213" fill="none" stroke="#aabdb9" stroke-dasharray="4 5"/>
 <path d="M138 93H231C249 93 237 19 255 19H351" fill="none" stroke="#006b62" stroke-width="4"/>
-</svg><h3>Sharp edge</h3><p>Read across the orange arrow. Brightness rises quickly, so fine black and white details stay distinct.</p></article>
+</svg><h3>Sharp edge</h3><p>Along the orange arrow, brightness changes over very few pixels. Fine lines stay distinct.</p></article>
 <article>
 <svg viewBox="0 0 360 112" role="img" aria-label="A soft edge and its gradual brightness transition">
 <defs><linearGradient id="blur" x1="13%" y1="45%" x2="87%" y2="53%"><stop stop-color="#132f37"/><stop offset="1" stop-color="#fafafa"/></linearGradient></defs>
@@ -233,68 +179,27 @@ details> *{display:block}h2,h3,summary{break-after:avoid}.charts{grid-template-c
 <path d="M138 93C263 93 221 19 351 19" fill="none" stroke="#006b62" stroke-width="4"/>
 </svg><h3>Soft edge</h3><p>Brightness rises gradually. Fine lines close together are more likely to blend into grey.</p></article>
 </div>
-<table aria-label="Software used at each stage"><tbody>
-<tr><th>Show and capture</th><td><b>PySide6</b> runs the tab and preview. The camera connection uses <b>IDS peak</b> on Windows or Linux and <b>Scientific Camera Capture (Aravis)</b> on macOS. <code>tifffile</code> saves the original photos without losing detail.</td></tr>
-<tr><th>Find the chart</th><td><b>OpenCV</b> (<code>opencv-contrib-python</code>, imported as <code>cv2</code>) reads the four coded tags with <code>cv2.aruco</code>. Their positions tell the app where to look for each square. OpenCV finds its outline again in each photo because moving the bed changes its apparent size.</td></tr>
-<tr><th>Account for distortion</th><td><b>OpenCV</b> finds checkerboard corners and projects points through the lens model. <b>SciPy</b> adjusts the model to reduce the mismatch between predicted and observed points. The app can straighten a copy to find markers while keeping the original pixels for sharpness.</td></tr>
-<tr><th>Measure the edge</th><td>The slight slant puts the boundary at a different fraction of a pixel on each row. The file <code>focusfield/sfr.py</code> combines those samples into a detailed brightness profile. <b>SciPy</b> tapers the ends of the signal. <b>NumPy</b> converts it into a curve showing how much contrast survives at different detail sizes.</td></tr>
-<tr><th>Find the peak</th><td><b>NumPy</b> averages repeated frames at each distance and fits a small, rounded curve to the best sample and two neighbors on each side. The top estimates the best gap for that edge. The app fits each edge and sweep separately. <b>Matplotlib</b> draws the saved plots.</td></tr>
-</tbody></table>
-<details><summary>What do SFR, MTF and MTF50 mean?</summary>
-<p><b>SFR</b> means spatial frequency response. It describes how the camera handles patterns from coarse to fine. <b>MTF</b> means modulation transfer function. Think of it as the share of contrast kept at a chosen detail size, relative to very broad stripes.</p>
-<p><b>Fixed-frequency MTF</b> asks how much contrast remains at one specific spacing. The example recipe uses 0.10 cycles per sensor pixel, or one dark and light pair every 10 pixels. An MTF of 0.6 means about 60% of the reference contrast remains at that spacing.</p>
-<p><b>MTF50</b> asks how fine the stripes can get before contrast drops to half. A higher number in cycles per original sensor pixel means finer detail survives. The two numbers have different units.</p>
-<p>In the version covered here, peak fits and single-distance scores use fixed-frequency MTF. The report’s moving field map uses MTF50. Check the axis label when comparing views.</p></details>
-<details><summary>Which camera pixels and calculations does it use?</summary>
-<p>For BayerRG12, the analysis takes one repeating set of green pixels, two original pixels apart in each direction. The 8-bit preview is a separate copy. For RGB8 it reads green, and for monochrome it uses the intensity samples.</p>
-<p>The code groups samples by distance across the edge at four times the sampling density. It takes the change in brightness, applies a SciPy Tukey window and runs <code>numpy.fft.rfft</code> to obtain the frequency response. It corrects for the numerical derivative. This is the repository’s own slanted-edge method. OpenCV handles chart geometry.</p></details>
-</section>
-<section id="results" class="guide">
-<div class="tag">Reading report.html</div><h2>Start with the gap you’ll actually use</h2>
-<p class="intro">Check <b>Run status</b> first. Did the camera capture the design gap? Did the center and outer regions give usable edges? Then look at the maps in this order.</p>
-<table aria-label="Which maps answer which question"><tbody>
-<tr><th>1 &nbsp; MTF at nominal WD</th><td><b>What can the mounted camera see?</b> Compare sharpness across the useful area at your chosen gap. This map uses photos commanded at that distance. A missing stop leaves a gap in the evidence. The app won’t substitute a nearby photo.</td></tr>
-<tr><th>2 &nbsp; Best-focus distance</th><td><b>Where would each region prefer to be?</b> Read distances in millimeters. Look for a common value, a side-to-side slope or a change from center to rim. Compare horizontal and vertical edges and check whether the pattern repeats across sweeps.</td></tr>
-<tr><th>3 &nbsp; Best fitted MTF</th><td><b>Can a soft region ever get sharp?</b> Each region gets its own best distance here. If the rim improves, changing the gap may help it at a cost to the center. If it stays soft, check the print, lighting and optics. These peaks may come from different photos.</td></tr>
-</tbody></table>
+<div class="cols metrics">
+<div><h3>How much contrast survives?</h3>
+<p><b>MTF</b> stands for modulation transfer function. Imagine alternating dark and light stripes. As the stripes get finer, blur makes them look more alike. MTF describes how much of their contrast the camera preserves.</p>
+<p>At one chosen stripe spacing, an MTF of 0.6 means about 60% of the contrast remains compared with very wide stripes. <b>MTF50</b> describes how fine the stripes can get before contrast falls to half.</p></div>
+<div><h3>How does the software find focus?</h3>
+<p>FocusField estimates contrast at different stripe spacings from the original edge pixels. <b>SciPy</b> gradually reduces the weight of samples at the ends of the signal so the cutoff has less influence. <b>NumPy</b> converts it into a contrast curve using a Fourier transform.</p>
+<p>For each edge, FocusField tracks contrast at a fixed spacing through the sweep. It averages scores from repeated photos and fits a curve near the highest score. If the score is still rising at the last distance, the true peak may lie beyond the sweep.</p></div>
+</div></section>
+<section id="sensor" class="topic">
+<div class="tag">Photoelastic tactile sensing</div><h2>Why sweep if the sensor stays fixed?</h2>
 <div class="cols">
-<div><h3>Which working distance is sharpest?</h3>
-<p>The <b>region of interest (ROI)</b> is the saved circle marking the useful part of the image. Select the same distance and sweep as you compare these scores.</p>
-<ul>
-<li><b>ROI average</b> gives the mean across included regions. Strong regions can hide weak ones.</li>
-<li><b>Center focus</b> looks at the middle square alone.</li>
-<li><b>ROI uniformity</b> uses P10, a score near the weak end. About 10% of values fall below it. Higher is better. The P90–P10 spread tells you how far apart the strong and weak regions are.</li>
-<li><b>Balanced</b> gives equal weight to the average and P10.</li>
-</ul>
-<p>For a fixed mount, compare the average and P10 at the design gap, then locate weak areas on the map. A high score elsewhere is useful for diagnosing the setup. Automatic recommendations stay off until the decision limits have been calibrated.</p></div>
 <div>
-<h3>What else should I check?</h3>
-<details open><summary>Did the sweep go far enough?</summary>
-<p>In <b>Explore a region</b>, look for a rise and a fall. The fit needs at least five distinct distances, including two on each side of the highest sample. <code>peak_not_bracketed</code> means the peak lacks those neighbors. A flat or noisy curve also needs scrutiny. <b>No reliable optimum</b> means you can’t rely on a winning distance.</p></details>
-<details><summary>What moves when I press Play sweep?</summary>
-<p>In <b>How sharpness moves over the photo</b>, Absolute shows each region’s MTF50. Normalized compares it with the field average at that distance. Difference compares it with the same region at a reference distance. Try your fixed gap as the reference.</p>
-<p>The field view can show squares outside the ROI. Hatched regions were rejected. Dashed regions lack consistent edge data across the sweep. Only steady regions enter the field average. A high correlation means the pattern repeats, even if everything got softer.</p></details>
-<details><summary>Are the chart and camera tilted?</summary>
-<p><b>How straight does the chart lie?</b> uses marker positions and a lens profile to estimate which side is farther away. Start with raw measurements. Straighten the setup and repeat if you can.</p>
-<p><b>Geometric tilt compensation</b> estimates each region’s score at a common depth from nearby photos. <b>Apparent tilt removal</b> subtracts a fitted slope from the best-focus distances to expose leftover bends. Neither changes the originals. A bend can come from the lens, the mounting or even curled paper.</p></details>
-<details><summary>Which regions count in the score?</summary>
-<p>The ROI scores use edges whose midpoints stay inside the circle and whose samples are usable throughout the comparison. Each region needs horizontal and vertical edges. Inspect coverage, since excluded edges can leave a blind spot. The center score tracks the chart center separately.</p></details>
-<details><summary>Where are the numbers saved?</summary>
-<p>Open the run folder. <code>frames.csv</code> lists positions and camera settings. <code>sfr_results.csv</code> holds individual edge readings. <code>focus_results.csv</code> lists fitted peaks, repeatability and rejection reasons. <code>analysis.json</code> contains the checks and scores used in <code>report.html</code>.</p></details>
-</div></div>
-<aside class="note"><h3>How can a finished scan still fail?</h3>
-<p>In a saved example, the camera recorded all <b>162 photos</b>. The 20 mm images passed the checks for usable edges, yet several corner curves lacked trustworthy peaks in both sweeps. The run could show detail at 20 mm without establishing how flat the focus was across the whole field.</p>
-<p><b>Completed</b> means the job finished. <b>QA passed</b> means the data met the software’s quality checks. <b>Measurement valid</b> also requires physical verification and an independent sharpness check. None of those sets a minimum sharpness for your tactile sensor.</p></aside>
-</section>
-<section class="guide split">
-<div><div class="tag">Back on the sensor</div><h2>The final check</h2></div>
-<div><p class="intro">Keep the intended gap fixed and capture real fringe patterns at the center and near the rim under comparable loads. Can you still separate the narrow bands where you need them?</p>
-<p>If the rim loses detail, compare that location with the chart at the same gap. If the whole field peaks elsewhere, revisit the lens setting or mounting distance and repeat the calibration and scan. The chart measures the imaging setup. You still need tactile data to test how accurately the sensor estimates contact.</p></div>
-</section>
-</main>
+<p>In <a href="https://resolver.tudelft.nl/uuid:012aeaa6-55b9-497d-8dd5-de783d0a5c98">Y. Serrien’s photoelastic sensor research</a>, pressing on the material produces visible bands called <b>fringes</b>. A camera records them to help estimate contact location, force and shape.</p>
+<p>When contact occurs near the rim, two closely spaced fringes can blur into one there, even if the camera sees the center clearly.</p></div>
+<div><p>In a fixed-distance sensor, the center and rim always share <b>one working distance</b>. On the graph, that distance is a single vertical line. Where it crosses each curve shows how sharp those regions are at the same time.</p>
+<p>The sweep helps explain why one area looks softer. A steady change from left to right can suggest tilt. A similar shift toward every edge can suggest field curvature. The chart, mounting and lens all contribute to the measured pattern.</p></div>
+</div>
+<aside class="note"><p><b>The practical question is whether the camera can distinguish the relevant fringes across the sensing area at the fixed gap.</b> A chart shows how much image detail survives. Actual fringe images are needed to judge how well the sensor estimates contact.</p></aside>
+</section></main>
 <footer class="wrap">
-<p><b>Code reference</b> &nbsp; Prusa Direct Drive · <code>37a3405</code> · <code>docs/focusfield.md</code> · <code>experiments/focusfield_20mm.toml</code></p>
-<p>Controls in <code>pathprogrammer/ui/guided_focusfield_panel.py</code> and <code>focusfield_panel.py</code>. Analysis in <code>focusfield/</code>, especially <code>chart.py</code>, <code>sfr.py</code>, <code>focus_fit.py</code>, <code>objectives.py</code> and <code>reports.py</code>. The 162-photo example summarizes the quality checks from a saved scan.</p>
+<p>Prusa Direct Drive · <code>37a3405</code> · <code>focusfield/chart.py</code> · <code>focusfield/sfr.py</code> · <code>focusfield/focus_fit.py</code></p>
 <p>Sensor context from Y. Serrien, TU Delft, 2025, <a href="https://resolver.tudelft.nl/uuid:012aeaa6-55b9-497d-8dd5-de783d0a5c98">Real-Time Multi-Task Tactile Sensing Using Photoelastic Fringe Patterns and Deep Learning</a>.</p>
 </footer>
 <script>
@@ -362,8 +267,8 @@ function render() {
   drawCurves(wd);
   byId('lesson').textContent = [
     'Flat field. Every region peaks at 20.00 mm. The right side still scores a little lower. Matching peak distances alone can’t guarantee equal sharpness.',
-    'Curved field. The center peaks at 20.00 mm and the right region at 20.25 mm. Both sides sharpen as you move away from the center’s best gap toward 20.25 mm.',
-    'Tilted field. The left peaks at 19.75 mm, the center at 20.00 mm and the right at 20.25 mm. The sharp band crosses the image as the gap grows. Check alignment first.'
+    'Curved field. The center peaks at 20.00 mm and the right region at 20.25 mm. Over that quarter millimeter, the edges sharpen while the center softens.',
+    'Tilted field. The left peaks at 19.75 mm, the center at 20.00 mm and the right at 20.25 mm. The sharp band crosses the image as the gap grows. A tilted chart can produce this pattern.'
   ][mode];
 }
 modes.forEach((button, i) => button.addEventListener('click', () => {
