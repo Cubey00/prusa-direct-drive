@@ -35,6 +35,7 @@ MIN_POSE_FRAMES = 5
 POSITION_TOLERANCE_MM = 0.05        # reported (M114) against commanded; M114 has two decimals
 STOP_CONFIRM_S = 30                 # after STOP: how long to wait for the printer to name our print
 PREVIEW_WIDTH = 400
+CAMERA_STALL_WAITS_S = (0.5, 3.0, 10.0)     # before each attempt to restart a camera that stopped sending frames
 PAPER_OFFSET_SLACK_MM = 5.0         # a saved sheet still fits when the camera offset turns out this much different
 LOCATE_STEP_MM = 8.0                # head moves at M that show how a paper sheet is turned on the bed, at most
 LOCATE_MIN_STEP_MM = 2.0            # shorter ones do not show the angle well enough
@@ -625,6 +626,7 @@ class OpticalRun:
         plan = self.plan
         self.camera = CameraAdapter(CameraRecipe(self.exposure_us, plan.gain))
         self.camera.cancel = self.cancel
+        self.camera.stall_waits_s, self.camera.on_stall = CAMERA_STALL_WAITS_S, self._camera_stalled
         self.guard = FrameGuard()
         self.motion = PrinterMotion(self.cancel, xy_speed_mm_s=self.speed, dock=self.settings.dock,
                                     mounted=self.mounted, hold=self.plan.mode == "protocol")
@@ -658,6 +660,14 @@ class OpticalRun:
                     self.motion.close(abort=not complete)
                 finally:
                     self.motion = None
+
+    def _camera_stalled(self, attempt, error):
+        self.files.manifest.setdefault("camera_stalls", []).append(dict(
+            timestamp=datetime.now(timezone.utc).isoformat(), attempt=attempt, photos_so_far=self.files.frame_number,
+            error=str(error)))
+        self.files.save()
+        self.status(f"The camera stopped sending photos. Restarting it ({attempt}/{len(CAMERA_STALL_WAITS_S)}); "
+                    "the head stays where it is")
 
     def _park(self):
         """The next homing starts right of the sensor holder. In A–D the bed also goes down, so the
@@ -1092,6 +1102,12 @@ def setup_notes(files):
     """Report lines about the setup that limits the numbers."""
     pitch = files.manifest.get("measured_marker_pitch_mm")
     notes = []
+    if files.manifest.get("error"):
+        notes.append(f"Why it ended: {files.manifest['error']}")
+    stalls = files.manifest.get("camera_stalls", [])
+    if stalls:
+        notes.append(f"The camera stopped sending photos: {len(stalls)} restart attempt(s), see camera_stalls in "
+                     "session.json. Check the USB cable and hub.")
     if pitch is not None and tuple(pitch) == (MARKER_PITCH, MARKER_PITCH):
         notes.append(f"Square distance: {MARKER_PITCH:g}, {MARKER_PITCH:g} mm, the design value. If it was not measured on "
                      "the printed target, the scale of every result has the print's scale error.")
