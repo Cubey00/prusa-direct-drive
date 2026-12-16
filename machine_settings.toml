@@ -217,26 +217,26 @@ cone_bed_F3 = [15.000, 164.000]
 [focusfield]
 # Deliberately disabled. Measure the optical fixture independently before enabling.
 # These values do NOT inherit the tactile camera scale or sensor calibration.
-enabled = false
-measured = false
+enabled = true
+measured = true
 fixture_id = "sems mount"
-calibration_id = "wd-289d4d4d6fb34269849b4a8dbb4ccdb4"
+calibration_id = "wd-df86ef170bf942cd83230db46fae143a"
 camera_serial = "4110097721"
-firmware_id = ""
-safe_z_min_mm = 37.3
-safe_z_max_mm = 253.0
-reference_z_mm = 62.0
-reference_wd_mm = 29.7
+firmware_id = "6.10.101+16394.local"
+safe_z_min_mm = 29.0
+safe_z_max_mm = 71.0
+reference_z_mm = 51.0
+reference_wd_mm = 24.0
 minimum_wd_mm = 5.0              # optical clearance, separate from safe_z_min_mm: motion uses the higher Z
 wd_uncertainty_mm = 2.0
 position_tolerance_mm = 0.02
 z_speed_mm_s = 1.0
-motion_safety_verified = false
-camera_pipeline_verified = false
+motion_safety_verified = true
+camera_pipeline_verified = true
 verified_pixel_format = ""        # native format verified for this camera and pipeline, e.g. "Mono16"
-frame_timing_verified = false
-wd_reference_record = "calibration_records/wd_reference_2026-12-02.json"   # relative: inside this folder
-lens_calibration_record = "calibration_records/lens_2026-12-09.json"   # measured lens profile, loaded for camera_serial ("" = none)
+frame_timing_verified = true
+wd_reference_record = "calibration_records/wd_reference_2026-12-16.json"   # relative: inside this folder
+lens_calibration_record = "calibration_records/lens_2026-12-15.json"   # measured lens profile, loaded for camera_serial ("" = none)
 sfr_reference_verified = false
 sfr_validation_id = ""
 # Nominal lens for the Focus-Field visible field (chart size) until a lens.json is loaded.
