@@ -500,6 +500,13 @@ uses the 20–80% edge width (`edge_width_px` in `sfr_results.csv`). Accepting f
 do a motion-only dry run for the new range, then check the chart and review the scan. The guided tab
 goes to that motion check by itself.
 
+The edges inside the run's sensor circle are judged separately (`focus_range.circle_votes` in
+`analysis.json`). When most of them are sharpest within the sweep, the message says so and
+that another sweep is mainly for the area around it. When they agree on a direction, that direction is
+used, whatever the outer squares say. The message also names what limits a closer sweep: the measured safe
+range, or the size of the chart. A chart generated for a 20 mm working distance loses its outer squares at
+about 14 mm; generate one for a shorter working distance to go closer.
+
 An optical XY profile is a separate JSON measurement, loaded with **Load measured optical
 XY mapping…**. It must map small **printer XY changes to image-center changes**, including
 axis reversals/nonorthogonal axes, at the actual working Z and image configuration. The

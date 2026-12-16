@@ -436,10 +436,13 @@ def _next_step(summary):
     if not advice.get("message"):
         return ""
     votes = advice["votes"]
+    own = advice.get("circle_votes")            # missing in older analyses
+    circle = (f" Inside the sensor circle: {own['closer']} sharper closer, {own['farther']} sharper farther, "
+              f"{own['inside']} sharpest inside the sweep." if own else "")
     return (f"<section><h2>Where to search next</h2><p>{_e(advice['message'])}</p>"
             f"<p class='note'>Scope: every edge on the whole chart, inside and outside the sensor circle. Edge widths "
             f"over the sweep: {votes['closer']} sharper closer, {votes['farther']} sharper farther, "
-            f"{votes['inside']} sharpest inside the sweep; edges without a clear trend do not vote. This says where "
+            f"{votes['inside']} sharpest inside the sweep; edges without a clear trend do not vote.{circle} This says where "
             "to look, not where best focus is.</p></section>")
 
 

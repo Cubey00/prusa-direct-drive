@@ -172,9 +172,37 @@ def test_range_moves_towards_the_sharper_side_within_the_limits():
     farther = propose_range(sweep(26), RECIPE, (13, 45))
     assert farther["direction"] == "farther" and farther["suggested_recipe"]["wd_end_mm"] == 26.5
     limited = propose_range(sweep(14), RECIPE, (13, 45), visible_from=16.03)
-    assert limited["suggested_recipe"]["wd_start_mm"] == pytest.approx(16.2) and "staying in view" in limited["message"]
+    assert limited["suggested_recipe"]["wd_start_mm"] == pytest.approx(16.2) and "size of the chart" in limited["message"]
     blocked = propose_range(sweep(14), RECIPE, (19.3, 45))
     assert blocked["suggested_recipe"] is None and "no room" in blocked["message"]
+
+
+def test_the_sensor_circle_is_judged_apart_from_the_outer_squares():
+    middle = {("m", k): v for k, v in sweep(20., n=12).items()}
+    edges = {**middle, **sweep(14, n=30)}
+    mixed = propose_range(edges, RECIPE, (7, 45), visible_from=19.5, circle=set(middle))
+    assert mixed["circle"] == "inside" and mixed["circle_votes"] == dict(closer=0, farther=0, inside=12)
+    assert mixed["votes"]["closer"] == 30 and mixed["suggested_recipe"] is None
+    assert "sharpest within this sweep (12 of 12 with a clear trend)" in mixed["message"]
+    assert "30 of 30 edges with a clear trend outside the sensor circle" in mixed["message"]
+    assert "size of the chart" in mixed["message"] and "goes on to 7.0 mm" in mixed["message"]
+    # The circle's own direction wins over the (more numerous) outer edges.
+    other = propose_range({**{("m", k): v for k, v in sweep(26, n=12).items()}, **sweep(14, n=30)}, RECIPE, (7, 45),
+                          circle=set(middle))
+    assert other["direction"] == "farther" and "inside the sensor circle" in other["message"]
+    # No circle, or too few edges in it: the whole chart decides, as before.
+    for circle in (None, set(), set(list(middle)[:3])):
+        assert propose_range(sweep(14), RECIPE, (13, 45), circle=circle)["suggested_recipe"]["wd_start_mm"] == 13.5
+
+
+def test_edges_that_cross_the_circle_do_not_count_as_inside_it():
+    from focusfield.reports import _in_circle
+    row = lambda region, x: dict(region=region, edge="top", x_px=x, y_px=1520)
+    rows = [row("a", 2000), row("a", 2100), row("b", 600), row("b", 400), row("c", 100),
+            dict(region="d", edge="top", valid=False)]
+    camera = dict(camera=dict(roi_centre=[.5, .5], roi_radius=.5))
+    assert _in_circle(rows, camera, (4056, 3040)) == {("a", "top")}
+    assert _in_circle(rows, None, (4056, 3040)) is None
 
 
 def test_no_proposal_for_a_peak_inside_or_noise():
