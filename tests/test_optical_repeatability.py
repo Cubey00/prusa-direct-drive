@@ -376,6 +376,8 @@ def printer_run(plan, tmp_path, monkeypatch):
                 at = middle + back @ (np.array(gantry.at[:2]) - camera - place - middle)
             target = min(run.targets, key=lambda name: np.linalg.norm(np.subtract(run.targets[name], at)))
             gray = draw_sheet(run.lens, at - run.targets[target], target, run.camera_turn - (run.sheet[0] if run.sheet else 0))
+            if run.plan.target_medium == "3d":      # white crosses on a black plate
+                gray = 255 - gray
             gray = np.clip(gray * run.brightness * run.exposures[-1] / 10000, 0, 255).astype(np.uint8)
             return cv2.cvtColor(gray, cv2.COLOR_GRAY2RGB)
 
@@ -881,7 +883,7 @@ def test_turned_sheet_is_followed_whatever_the_camera_orientation(centred_run, a
     assert (turned + 180) % 360 - 180 == pytest.approx(0, abs=0.3)
     for row in read_rows(path / "measurements.csv"):
         assert abs(float(row["xy_x_mm"])) < 0.6 and abs(float(row["xy_y_mm"])) < 0.6
-    assert "The sheet was turned" in (path / "report.md").read_text()
+    assert "The target sheet or plate was turned" in (path / "report.md").read_text()
     assert len(read_rows(path / "frames.csv")) == run.plan.frame_count()
 
 
@@ -919,3 +921,50 @@ def test_wrong_square_distance_is_noticed(centred_run):
     centred_run.checkpoint = lambda text, **kwargs: (16.0, 16.0)
     with pytest.raises(ValueError, match="distance between the small squares"):
         centred_run.run()
+
+
+def test_centred_start_works_on_a_printed_plate(centred_run, tmp_path):
+    """The plate was put back a little turned and the camera was centred by hand, 2 mm off."""
+    run = centred_run
+    plate = tmp_path / "targets.json"
+    optical_repeatability.atomic_json(plate, optical_repeatability.make_layout(
+        run.settings, optical_repeatability._with_slack(((-14.43, 38.86),)), "3d"))
+    run.plan = replace(run.plan, target_medium="3d", existing_plate=str(plate))
+    run.plan.validate(run.settings)
+    run.layout = run.plan.layout(run.settings)
+    run.positions = run.layout["targets"]
+    run.targets.clear()
+    run.targets.update(run.positions)
+    run.files.planned_frames = run.plan.frame_count()
+    run.sheet = 1.0, np.array([-14, 39]), np.array([0, 0])
+    x, y = run.positions["M"]
+    run.gantry.at[:] = [x - 14 + 2, y + 39, 47.0]
+    path = run.run()
+    manifest = json.loads((path / "session.json").read_text())
+    assert manifest["measurement_quality"]["status"] == "complete"
+    assert manifest["sheet"]["rotation_deg"] == pytest.approx(1, abs=0.3)
+    assert manifest["plan"]["first"]["offset"] == pytest.approx([-14, 39], abs=0.1)
+    assert len(read_rows(path / "frames.csv")) == run.plan.frame_count()
+
+
+def test_target_plate_is_printed_on_its_own(tmp_path, monkeypatch):
+    settings, said, printed = machine_settings.load(), [], []
+    monkeypatch.setattr(optical_repeatability, "_slice_targets", lambda plate, *args: plate.with_suffix(".bgcode"))
+    monkeypatch.setattr(optical_repeatability, "print_targets", lambda link, gcode, name, *args: printed.append(name))
+    layout_file = optical_repeatability.print_target_plate(settings, ((-14.43, 38.86),), "white", object(),
+                                                           tmp_path, Event(), said.append)
+    assert printed == [layout_file.parent.name + ".bgcode"] and (layout_file.parent / "targets.3mf").is_file()
+    OpticalPlan(True, "pilot", Mount((-11, 42), 50), Mount((0, 0), 50), 60, 20, 1, 5, 1, 2, 1, 20, (12, 12), 1e4, 1,
+                existing_plate=str(layout_file)).validate(settings)     # also with a somewhat different offset
+
+    def stopped(*args):
+        raise InterruptedError("stopped")
+
+    monkeypatch.setattr(optical_repeatability, "print_targets", stopped)
+    with pytest.raises(InterruptedError):
+        optical_repeatability.print_target_plate(settings, ((0, 0),), "white", object(), tmp_path / "b", Event(), said.append)
+    assert not list((tmp_path / "b").rglob("targets.json"))             # no layout for a plate that is not there
+    dock.set_state(dock.UNKNOWN)
+    with pytest.raises(RuntimeError, match="homing is refused"):
+        optical_repeatability.print_target_plate(settings, ((0, 0),), "white", object(), tmp_path / "c", Event(), said.append)
+    assert not (tmp_path / "c").exists()

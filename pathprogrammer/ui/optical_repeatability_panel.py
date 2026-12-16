@@ -84,6 +84,7 @@ class OpticalWorker(QThread):
 class OpticalRepeatabilityPanel(QWidget):
     activeChanged = Signal(bool)
     KEY = "camera_xy"                   # QSettings group
+    DEFAULT_MEDIUM = "3d"
     SPEEDS_MODE = "baseline"            # the choice that shows the speeds to compare
     MODES = (("Pilot (five cycles)", "pilot"), ("Backlash (X and Y)", "backlash"),
              ("Speed trial (A only)", "baseline"), ("Complete A–D protocol", "protocol"))
@@ -388,7 +389,7 @@ class OpticalRepeatabilityPanel(QWidget):
     def _load_sheet(self):
         """The sheet used last: its type, layout file and measured square distance."""
         if self.settings is not None:
-            index = self.medium.findData(self.settings.value(f"{self.KEY}/medium", "3d"))
+            index = self.medium.findData(self.settings.value(f"{self.KEY}/medium", self.DEFAULT_MEDIUM))
             self.medium.setCurrentIndex(max(index, 0))
             plate = str(self.settings.value(f"{self.KEY}/plate", "") or "")
             if plate and Path(plate).is_file():
@@ -670,17 +671,20 @@ class OpticalRepeatabilityPanel(QWidget):
     def _start_centred(self):
         return self.medium.currentData() == "paper" and self.centred.isChecked()
 
+    def _layout_offsets(self):
+        """The camera offsets that new targets must be within reach of."""
+        offsets = (self._pair(self.first_offset, "the camera offset", (0, 0)),)
+        if self.mode.currentData() == "protocol":
+            offsets += (self._pair(self.assembled_offset, "the sensor assembly offset", (0, 0)),)
+        return offsets
+
     def _save_paper_targets(self):
         path, _ = QFileDialog.getSaveFileName(self, "Save target sheet", "camera_xy_targets.pdf", "A4 PDF (*.pdf)")
         if not path:
             return
         output = Path(path).with_suffix(".pdf")
         try:
-            first = self._pair(self.first_offset, "the camera offset", (0, 0))
-            offsets = (first,)
-            if self.mode.currentData() == "protocol":
-                offsets += (self._pair(self.assembled_offset, "the sensor assembly offset", (0, 0)),)
-            manifest = save_paper_targets(output, machine_settings.load(), offsets,
+            manifest = save_paper_targets(output, machine_settings.load(), self._layout_offsets(),
                                           centred=self._start_centred())
         except (OSError, ValueError, RuntimeError) as error:
             QMessageBox.warning(self, "Save target sheet", str(error))
@@ -790,7 +794,10 @@ class OpticalRepeatabilityPanel(QWidget):
         if problem:
             self.status.setText(problem)
             return
-        self.worker = OpticalWorker(plan, settings, folder, link, self)
+        self._launch(OpticalWorker(plan, settings, folder, link, self), "Starting Camera XY…")
+
+    def _launch(self, worker, text):
+        self.worker = worker
         self.worker.progress.connect(self.status.setText)
         self.worker.waiting.connect(self._waiting)
         self.worker.preview.connect(self._show_preview)
@@ -805,7 +812,7 @@ class OpticalRepeatabilityPanel(QWidget):
         self.preview.hide()
         self.print_unconfirmed = False
         self.status.setStyleSheet("")
-        self.status.setText("Starting Camera XY…")
+        self.status.setText(text)
         self.activeChanged.emit(True)
         self.worker.start()
 

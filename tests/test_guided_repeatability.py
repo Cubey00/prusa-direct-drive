@@ -1,5 +1,7 @@
 """The guided Camera XY tab: its steps, what they ask for, and the setup kept between tests."""
 import json
+import os
+import threading
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -9,13 +11,15 @@ import pytest
 from PySide6.QtCore import QSettings
 from PySide6.QtWidgets import QMessageBox
 
+import dock
 import machine_settings
 from pathprogrammer import optical_repeatability
 from pathprogrammer.ipc import MANUAL_JOG
-from pathprogrammer.ui import main_window, optical_repeatability_panel
+from pathprogrammer.ui import guided_repeatability_panel, main_window, optical_repeatability_panel
 from pathprogrammer.ui.guided_repeatability_panel import Step
 from pathprogrammer.ui.main_window import MainWindow
 from pathprogrammer.ui.sensor_profiles import SensorProfiles
+from pathprogrammer.repeatability_history import ORDER, read_history, suggest
 
 
 @pytest.fixture
@@ -69,7 +73,7 @@ def walk_to_review(panel, sheet):
          lambda: panel.sheet_ok.setChecked(True))
     step(Step.SETTINGS)
     step(Step.MOUNT, *(lambda box=box: box.setChecked(True) for box in
-                       (panel.holder_ok, panel.homed_ok, panel.mounted_ok, panel.taped_ok)))
+                       (panel.holder_ok, panel.homed_ok, panel.mounted_ok, panel.placed_ok)))
     step(Step.CENTRE, lambda: panel.centred_ok.setChecked(True))
     assert panel.step is Step.REVIEW
     return asked
@@ -117,7 +121,7 @@ def test_steps_ask_for_everything_the_run_needs(window, sheet):
     panel.back_btn.click()
     assert panel.step is Step.CENTRE
     panel.plate.setText(str(sheet) + "x")               # another sheet: nothing confirmed still counts
-    assert not panel.sheet_ok.isChecked() and not panel.taped_ok.isChecked()
+    assert not panel.sheet_ok.isChecked() and not panel.placed_ok.isChecked()
 
 
 def test_start_keeps_the_final_question_and_the_confirmed_pitch(window, sheet, tmp_path, monkeypatch):
@@ -240,3 +244,187 @@ def test_stop_and_close_reach_the_guided_run(window, monkeypatch):
         assert not window.close()
         assert stopped.call_count == 2
     window._close_after_repeatability = False
+
+
+def record(folder, name, mode, *, state="complete", quality="complete", simulate=False, profile="", speeds=(), at=0):
+    run = folder / name
+    run.mkdir(parents=True)
+    path = run / "session.json"
+    path.write_text(json.dumps(dict(
+        state=state, plan=dict(mode=mode, simulate=simulate, profile=profile, trial_speeds=list(speeds)),
+        measurement_quality=dict(status=quality, valid=10 if quality == "complete" else 7, expected=10))))
+    os.utime(path, (1_800_000_000 + at,) * 2)
+    return path
+
+
+def test_suggestions_follow_the_order_and_only_count_complete_runs(tmp_path):
+    assert suggest(read_history(tmp_path / "missing")).test == "pilot"
+    record(tmp_path, "a", "pilot", quality="partial")
+    again = suggest(read_history(tmp_path))
+    assert again.test == "pilot" and again.failed.readings == "7/10"
+    modes = dict(pilot="pilot", baseline="baseline", homing="homing", backlash="backlash", speeds="baseline",
+                 protocol="protocol")
+    for number, test in enumerate(ORDER, 1):
+        assert suggest(read_history(tmp_path)).test == test
+        record(tmp_path, f"run{number}", modes[test], speeds=(10, 20) if test == "speeds" else (), at=number)
+    assert suggest(read_history(tmp_path)).test is None
+
+
+def test_other_setups_simulations_and_broken_files_do_not_count(tmp_path):
+    record(tmp_path, "simulated", "pilot", simulate=True)
+    record(tmp_path, "other", "pilot", profile="Other mount")
+    record(tmp_path, "stopped", "pilot", state="stopped")
+    (tmp_path / "broken").mkdir()
+    (tmp_path / "broken" / "session.json").write_text("{")
+    (tmp_path / "list").mkdir()
+    (tmp_path / "list" / "session.json").write_text("[]")
+    assert suggest(read_history(tmp_path)).test == "pilot"
+    assert suggest(read_history(tmp_path, simulated=True)).test == "baseline"
+    assert suggest(read_history(tmp_path, profile="Other mount")).test == "baseline"
+
+
+def test_a_later_test_makes_the_pilot_unnecessary_and_ad_covers_a_and_b(tmp_path):
+    record(tmp_path, "a", "backlash")
+    assert suggest(read_history(tmp_path)).test == "baseline"
+    record(tmp_path, "b", "protocol")
+    assert suggest(read_history(tmp_path)).test == "speeds"
+
+
+def test_first_page_selects_the_suggestion_but_not_over_a_choice(window, tmp_path):
+    panel = window.guided_repeatability
+    assert panel.mode.currentData() == "pilot" and "No finished tests" in panel.suggestion_note.text()
+    record(tmp_path / "runs" / "repeatability" / "camera_xy", "a", "pilot")
+    tabs = window.centralWidget()
+    tabs.setCurrentIndex(0)
+    tabs.setCurrentWidget(panel)                    # recorded meanwhile, for example in the other tab
+    assert panel.mode.currentData() == "baseline" and "Done" in panel.suggestion_note.text()
+    choose(panel, "backlash")
+    panel.mode.activated.emit(panel.mode.currentIndex())
+    tabs.setCurrentIndex(0)
+    tabs.setCurrentWidget(panel)
+    assert panel.mode.currentData() == "backlash"
+
+
+def test_results_lead_straight_to_the_next_test(window, sheet, tmp_path):
+    panel = window.guided_repeatability
+    runs = tmp_path / "runs" / "repeatability" / "camera_xy"
+    walk_to_review(panel, sheet)
+    finish(panel, record(runs, "a", "pilot").parent)
+    assert panel.next_test_btn.isVisible() and panel.next_test_btn.text().startswith("Next: Repeatability without")
+    panel.next_test_btn.click()
+    assert panel.step is Step.REVIEW and panel._plan().mode == "baseline"       # the setup still stands
+    assert panel.start.isVisible() and not panel.active                         # but nothing starts by itself
+    finish(panel, record(runs, "b", "baseline", state="stopped", quality="partial", at=1).parent, state="stopped")
+    assert panel.next_test_btn.text().startswith("Repeat: Repeatability without")
+    assert "7/10" in panel.next_note.text()
+    panel.next_test_btn.click()
+    assert panel.step is Step.MOUNT                 # after a stopped run: home and centre again
+    for number, mode in enumerate(("baseline", "homing", "backlash"), 2):
+        path = record(runs, f"run{number}", mode, at=number).parent
+    finish(panel, path)
+    panel.next_test_btn.click()
+    assert panel.step is Step.TEST and "speeds" in panel.blocker()              # this one needs an answer first
+
+
+def test_simulated_tests_lead_on_to_each_other(window, qtbot):
+    panel = window.guided_repeatability
+    panel.simulate.setChecked(True)
+    panel.frames.setValue(1)
+    panel.cycles.setValue(2)
+    panel._show_step(Step.REVIEW)
+    panel.start.click()
+    qtbot.waitUntil(lambda: not panel.active, timeout=20000)
+    panel.next_test_btn.click()
+    assert panel.step is Step.REVIEW and panel.mode.currentData() == "baseline"
+    panel._show_step(Step.TEST)
+    panel.simulate.setChecked(False)                # on the printer nothing was done yet
+    assert panel.mode.currentData() == "pilot"
+
+
+def printed_plate(folder):
+    layout = folder / "targets.json"
+    optical_repeatability.atomic_json(layout, optical_repeatability.make_layout(
+        machine_settings.load(), ((-14.43, 38.86),), "3d"))
+    return layout
+
+
+def test_plate_is_printed_in_step_two_and_then_used(window, qtbot, tmp_path, monkeypatch):
+    panel = window.guided_repeatability
+    panel._show_step(Step.SHEET)
+    assert not panel.print_btn.isVisible() and panel.save_paper.isVisible()
+    panel.medium.setCurrentIndex(panel.medium.findData("3d"))
+    assert panel.print_btn.isVisible() and panel.filament.isVisible() and not panel.save_paper.isVisible()
+    assert "Print the target plate" in panel.blocker()
+
+    asked, calls, answer = [], [], [QMessageBox.No]
+    go = threading.Event()
+
+    def printing(settings, offsets, filament, link, folder, cancel, status):
+        calls.append((offsets, filament, folder))
+        status("Target print · PRINTING · 40%")
+        go.wait(10)
+        if cancel.is_set():
+            raise InterruptedError("Target print ended (STOPPED).")
+        return printed_plate(tmp_path)
+
+    monkeypatch.setattr(guided_repeatability_panel, "print_target_plate", printing)
+    monkeypatch.setattr(QMessageBox, "question", lambda parent, title, text: (asked.append(text), answer[0])[1])
+    panel.printer_link = lambda: None
+    panel.print_btn.click()
+    assert not asked and "printer connection" in panel.status.text()
+    panel.printer_link = lambda: object()
+    panel.print_btn.click()
+    assert "NOT on the head" in asked[0] and "White filament" in asked[0] and not panel.active
+
+    answer[0] = QMessageBox.Yes
+    dock.set_state(dock.UNKNOWN)
+    panel.print_btn.click()
+    assert panel.physical and dock.state() == dock.IN_HOLDER                # it owns the printer, and the user confirmed
+    qtbot.waitUntil(lambda: "40%" in panel.status.text())
+    assert panel.stop.isVisible() and not panel.next_btn.isVisible() and window._other_tab_active
+    go.set()
+    qtbot.waitUntil(lambda: not panel.active, timeout=10000)
+    assert calls == [(((-14.43, 38.86),), panel.filament.text(), tmp_path / "runs" / "repeatability" / "target_plates")]
+    assert panel.step is Step.SHEET and panel.plate.text() == str(tmp_path / "targets.json")
+    assert "printed" in panel.status.text()
+
+    panel.pitch.setText("12.03, 11.98")
+    panel.sheet_ok.setChecked(True)
+    panel.next_btn.click()
+    panel.next_btn.click()
+    assert panel.step is Step.MOUNT and "as it was printed" in panel.placed_ok.text()
+    plan = panel._plan()
+    assert plan.target_medium == "3d" and plan.start_centred and plan.locates_sheet
+    plan.validate(machine_settings.load())
+
+
+def test_stopped_plate_print_leaves_no_targets(window, qtbot, monkeypatch):
+    panel = window.guided_repeatability
+    panel.medium.setCurrentIndex(panel.medium.findData("3d"))
+    panel._show_step(Step.SHEET)
+
+    def printing(settings, offsets, filament, link, folder, cancel, status):
+        cancel.wait(10)
+        raise optical_repeatability.PrintUnconfirmed("may still be running")
+
+    monkeypatch.setattr(guided_repeatability_panel, "print_target_plate", printing)
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Yes)
+    panel.printer_link = lambda: object()
+    panel.print_btn.click()
+    panel.stop.click()
+    qtbot.waitUntil(lambda: not panel.active, timeout=10000)
+    assert panel.plate.text() == "" and panel.print_unconfirmed and "may still be running" in panel.status.text()
+    assert panel.step is Step.SHEET and not panel.next_btn.isEnabled()
+
+
+def test_a_layout_belongs_to_its_target_type(window, sheet, tmp_path):
+    panel = window.guided_repeatability
+    panel._show_step(Step.SHEET)
+    panel.plate.setText(str(sheet))
+    panel.sheet_ok.setChecked(True)
+    panel.medium.setCurrentIndex(panel.medium.findData("3d"))
+    assert panel.plate.text() == "" and not panel.sheet_ok.isChecked()
+    panel.plate.setText(str(sheet))
+    assert "other target type" in panel.blocker()
+    panel.plate.setText(str(printed_plate(tmp_path)))
+    assert "Measure the distance" in panel.blocker()

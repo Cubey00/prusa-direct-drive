@@ -936,22 +936,30 @@ before. Profiles are kept on this laptop, per machine settings file.
 Walks you through one camera test at a time. **Continue** stays grey until the step is done, and the text
 above it says what is missing.
 
-1. **Choose the test**: Pilot (do this first), repeatability without homing (A), with homing before every
-   trip (B), backlash, comparing speeds, or all phases A–D with the sensor assembly. Tick **Simulate** to
+1. **Choose the test**: the tab suggests one from the tests already recorded in the runs folder and selects
+   it; you can choose another. The order is Pilot, repeatability without homing (A), with homing before every
+   trip (B), backlash, comparing speeds, and all phases A–D with the sensor assembly. Tick **Simulate** to
    try it without the printer.
-2. **Print the target sheet**: save the PDF, print it at 100%, trim it and measure the small squares.
+2. **Print the targets**: with **Paper**, save the PDF, print it at 100%, trim it and measure the small squares.
+   With **3D-printed plate**, **Print the target plate…** prints white crosses on a black plate right away, with
+   the camera still off the head; leave the plate on the bed and measure the squares there. The layout file is
+   filled in when the print is done (`runs/repeatability/target_plates/`), and a plate that still lies on the
+   bed can be chosen again.
 3. **Check heights, light and run settings**: filled in from the Focus-Field settings or a sensor profile.
-4. **Home the printer, then mount the camera and the sheet**: a list to tick off.
+4. **Prepare the printer and mount the camera**: a list to tick off.
 5. **Put the camera above the centre cross**: live image with a green mark in the middle, and buttons to
    move the head and the bed.
 6. **Review and run**: a summary, **Start the test** and **STOP**.
-7. **Results**: the report and its graph, and **Do another test**.
+7. **Results**: the report and its graph. **Next: …** goes straight to the suggested next test (or **Repeat: …**
+   when this one was not complete), **Choose another test** to the list.
+
+Only complete runs count for the suggestion, and only those with the same sensor profile: another camera
+mount starts with the Pilot again. Simulated and real runs are counted apart. A test never starts by itself.
 
 After a test that finished, the next one starts from the same setup: steps 2, 4 and 5 are skipped. That is
-only right while nobody moved the sheet, camera or head or restarted the printer; otherwise click
+only right while nobody moved the targets, camera or head or restarted the printer; otherwise click
 **Something was moved: set up again**. After a stopped or failed run, and after A–D, the app asks for the
-setup again. This tab uses paper targets; for a 3D-printed target plate use the tab below. Both tabs run the
-same measurement, described below, and only one can run at a time.
+setup again. Both tabs run the same measurement, described below, and only one can run at a time.
 
 ### Positioning Repeatability
 
