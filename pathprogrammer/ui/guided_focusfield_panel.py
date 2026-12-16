@@ -4,7 +4,7 @@ from enum import Enum
 from pathlib import Path
 
 from PySide6.QtCore import QSignalBlocker
-from PySide6.QtWidgets import (QCheckBox, QHBoxLayout, QLabel, QMessageBox, QPushButton,
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QHBoxLayout, QLabel, QMessageBox, QPushButton,
                                QScrollArea, QStackedWidget, QVBoxLayout, QWidget)
 
 from focusfield.acquisition import CameraAdapter
@@ -13,9 +13,11 @@ from focusfield.config import simulation_fixture
 from focusfield.controller import OperatorChecks, RunResult
 from machine_settings import load as load_settings
 from focusfield.flat_calibration import LENS_NEEDS_RAW
+from focusfield.result import read_run, saved_scans
 from ..guided_focusfield import DryRun, motion_identity, reference_identity, scan_z_bounds
 from .focusfield_panel import FocusFieldPanel
 from .optical_setup_dialogs import scout_recipe_dialog
+from .result_card import ResultCard
 
 
 class Step(Enum):
@@ -78,7 +80,12 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         self.next_btn = QPushButton("Continue")
         self.back_btn.clicked.connect(self.back)
         self.next_btn.clicked.connect(self.advance)
+        self.results_btn = QPushButton("Results")
+        self.results_btn.setToolTip("Results of this and earlier scans.")
+        self.results_btn.clicked.connect(lambda: self.show_results())
+        self._before_results = Step.MODE        # where Back goes from the results
         navigation.addWidget(self.back_btn)
+        navigation.addWidget(self.results_btn)
         navigation.addStretch()
         navigation.addWidget(self.next_btn)
         self.layout().addLayout(navigation)
@@ -106,7 +113,7 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         self.checkerboard_btn.clicked.connect(self.check_checkerboard)
         self.clearance_check = QCheckBox("I verified clearance for the checkerboard and MTF panel positions")
         self.clearance_check.toggled.connect(self.update_controls)
-        self.after_run_btn = QPushButton("Review another scan")
+        self.after_run_btn = QPushButton("Scan again")
         self.after_run_btn.clicked.connect(self.review_another)
         self.proposal = None        # sweep proposed by the last scan
         self.proposal_btn = QPushButton()
@@ -123,7 +130,22 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         self.focus_changed_btn.clicked.connect(self.reset_lens_setup)
         self.review_scout.clicked.disconnect()
         self.review_scout.clicked.connect(self.apply_scout)
-        self.results.set_expanded(True)
+        self.results.hide()         # its two buttons move to the results page
+        self.card = ResultCard()
+        self.scans = QComboBox()
+        self.scans.setToolTip("Scans in the runs folder, newest first.")
+        self.scans.currentIndexChanged.connect(self._show_scan)
+        self.analyze_btn = QPushButton("Analyze again")
+        self.analyze_btn.clicked.connect(lambda: self.reanalyze(self.scans.currentData()))
+        self.reanalyze_btn.setText("Other folder…")
+        self.reanalyze_btn.setToolTip("Analyze a scan from another folder.")
+        next_actions, result_actions = QWidget(), QWidget()
+        for row, buttons in ((next_actions, (self.proposal_btn, self.change_sweep_btns[2], self.after_run_btn)),
+                             (result_actions, (self.report_btn, self.analyze_btn, self.reanalyze_btn))):
+            line = QHBoxLayout(row)
+            line.setContentsMargins(0, 0, 0, 0)
+            for button in buttons:
+                line.addWidget(button)
 
         self._page(Step.MODE, _note("Run in simulation?"), self.mode_group)
         self._page(Step.REFERENCE, self.reference_note, self.reference_ok, self.serial_btn, self.wd_btn)
@@ -136,7 +158,7 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         self._page(Step.CHART, self.chart_check_group, self.placement_btn,
                    self.focus_changed_btn, self.alignment_box)
         self._page(Step.REVIEW, self.review_group, self.change_sweep_btns[1])
-        self._page(Step.RESULTS, self.proposal_btn, self.change_sweep_btns[2], self.after_run_btn, self.results)
+        self._page(Step.RESULTS, self.scans, self.card, next_actions, result_actions, self.results)
         legacy_layout.hide()
         legacy_layout.deleteLater()
         self._guided_ready = True
@@ -164,8 +186,49 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         self.steps.setCurrentWidget(self.pages[step])
         self.update_controls()
 
+    def show_results(self, run=None):
+        """The results page with `run` (default: the scan shown last, else the newest) chosen."""
+        if self.thread:
+            return
+        if self.step is not Step.RESULTS:
+            self._before_results = self.step
+        run = run or self.scans.currentData()
+        scans = saved_scans(Path(self.main.runs_folder()) / "focusfield")
+        if run and str(run) not in {str(folder) for folder, _ in scans} and (Path(run) / "manifest.json").is_file():
+            scans.append((Path(run), Path(run).name))       # analyzed from another folder
+        with QSignalBlocker(self.scans):
+            self.scans.clear()
+            for folder, label in scans:
+                self.scans.addItem(label, str(folder))
+            self.scans.setCurrentIndex(max(0, self.scans.findData(str(run))) if scans else -1)
+        self._show_scan()
+        self._show_step(Step.RESULTS)
+
+    def _show_scan(self, *args):
+        run = self.scans.currentData()
+        self.scans.setVisible(run is not None)
+        if run is None:
+            self.card.clear()
+            self.report_path = self.proposal = None
+        else:
+            summary, manifest = read_run(run)
+            self.card.show_run(summary, manifest)
+            self.analyze_btn.setText("Analyze" if summary is None else "Analyze again")
+            current = summary is not None and "focus_result" in summary
+            same_mode = manifest.get("simulated") == self.simulate.isChecked()
+            self.proposal = ((summary.get("focus_range") or {}).get("suggested_recipe")
+                             if current and same_mode else None)
+            self.run_path = Path(run)
+            report = self.run_path / "report.html"
+            self.report_path = report if report.is_file() else None
+        self.report_btn.setEnabled(self.report_path is not None)
+        self.analyze_btn.setEnabled(run is not None and bool(manifest.get("frames")))
+        self.update_controls()
+
     def back(self):
-        if not self.thread:
+        if self.step is Step.RESULTS and not self.thread:
+            self._show_step(self._before_results if self._before_results in self._route() else Step.MODE)
+        elif not self.thread:
             route = self._route()
             index = route.index(self.step)
             if index:
@@ -292,8 +355,11 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         route = self._route()
         index = route.index(self.step)
         busy = self.thread is not None
-        self.profile_controls.setVisible(self.profiles is not None and not self.simulate.isChecked())
-        self.heading.setText(f"{index + 1} of {len(route)} · {self.step.value}")
+        self.profile_controls.setVisible(self.profiles is not None and not self.simulate.isChecked()
+                                         and self.step is not Step.RESULTS)
+        self.heading.setText("Results" if self.step is Step.RESULTS else
+                             f"{index + 1} of {len(route) - 1} · {self.step.value}")
+        self.results_btn.setVisible(self.step is not Step.RESULTS and not busy)
         self.steps.setEnabled(not busy)
         self.back_btn.setVisible(index > 0 and not busy)
         self.next_btn.setVisible(self.step not in (Step.REVIEW, Step.RESULTS) and not busy)
@@ -304,6 +370,9 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         self.preview.setVisible(physical_target or self.step in (Step.LENS, Step.CHART)
                                 or (self.step is Step.REVIEW and busy))
         self.stop_btn.setVisible(busy)
+        # A finished scan is on the card; the log stays for what went wrong.
+        told = self.step is Step.RESULTS and not busy and self.last_state in (None, "COMPLETED")
+        self.status.setVisible(not told and not self.status.document().isEmpty())
         self.check_group.setTitle("Physical fixture and safety checks")
         self.plan_group.setTitle("Sweep settings")
         self.chart_group.setTitle("Target layout")
@@ -640,14 +709,26 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
                 self.report_path = None
                 self.report_btn.setEnabled(False)
 
+    def _go_to(self, step):
+        """`step`, or the first step before it that still needs the operator: results also open before any setup."""
+        if not self.simulate.isChecked():
+            route = self._route()
+            for earlier, ready in ((Step.REFERENCE, self._reference is not None and self.reference_ok.isChecked()),
+                                   (Step.TARGET, self.target_ok.isChecked()),
+                                   (Step.MOTION, self._motion_check_covers() and self.motion_ok.isChecked())):
+                if not ready and route.index(earlier) < route.index(step):
+                    step = earlier
+                    break
+        self._show_step(step)
+
     def change_sweep(self):
         if not self.thread:
-            self._show_step(Step.SWEEP)
+            self._go_to(Step.SWEEP)
 
     def offer_range(self, advice):
+        """No question: the results page names the sweep and has a button for it."""
         self.proposal = advice["suggested_recipe"]
         self.update_controls()
-        super().offer_range(advice)
 
     def use_range(self, values):
         """Fill in the sweep and go straight to what it needs next: the motion check, or the chart
@@ -660,11 +741,11 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         sweep = f"{values['wd_start_mm']:g}–{values['wd_end_mm']:g} mm, step {values['step_mm']:g} mm"
         self._setup_note = (f"Sweep set to {sweep}. Check the chart again before scanning." if covered else
                             f"Sweep set to {sweep}. Run the motion-only check for this range.")
-        self._show_step(Step.CHART if covered or self.simulate.isChecked() else Step.MOTION)
+        self._go_to(Step.CHART if covered or self.simulate.isChecked() else Step.MOTION)
 
     def review_another(self):
         if not self.thread:
-            self._show_step(Step.CHART)
+            self._go_to(Step.CHART)
 
     def after_task_finished(self, result):
         dry_run, self._pending_dry_run = self._pending_dry_run, None
@@ -683,8 +764,5 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         elif self.step is Step.CHART and self._chart_passed():
             self._setup_note = ""
         elif self.step in (Step.REVIEW, Step.RESULTS) and result.path:
-            report = Path(result.path) / "report.html"
-            self.report_path = report if report.is_file() else None
-            self.report_btn.setEnabled(self.report_path is not None)
-            self._show_step(Step.RESULTS)
+            self.show_results(result.path)
         self.update_controls()

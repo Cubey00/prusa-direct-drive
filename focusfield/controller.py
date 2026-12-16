@@ -272,9 +272,8 @@ class ScanController:
                             'nominal_plane_qa_passed', 'separate_nominal_plane_required'):
                     if key in summary:
                         self.writer.manifest[key] = summary[key]
-                message = (f"Acquisition complete: {len(self.writer.manifest['frames'])} frames; "
-                           f"{(summary.get('focus_result') or {}).get('headline', 'No focus result')}. "
-                           f"Measurement valid: {self.writer.manifest['measurement_valid']}")
+                message = (f"{len(self.writer.manifest['frames'])} photos. "
+                           f"{(summary.get('focus_result') or {}).get('headline', 'No result')}.")
             elif self.dry_run:
                 message = "Motion-only dry run completed; no images acquired"
             else:

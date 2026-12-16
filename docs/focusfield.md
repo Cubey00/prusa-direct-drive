@@ -878,7 +878,8 @@ sensor processing remain contributors to measured system performance.
 | `not_reached` | Sharpest at the end of the sweep; `direction` says which way to scan |
 | `unclear` / `unavailable` | No distance; `reason` says why |
 
-`next` is the next step in one line. The distance is measured, not recommended; its absolute value carries `wd_uncertainty_mm`.
+`next` is the next step in one line. `result.card()` turns it into the text of the Results page, with the rejection
+reasons in plain words (`plain_reasons`). The distance is measured, not recommended; its absolute value carries `wd_uncertainty_mm`.
 
 ### Choosing one working distance
 
@@ -1019,7 +1020,7 @@ Each unique folder under `logs/runs/focusfield/` contains:
   curves and a local `report.html` linking to originals and CSV.
 
 The manifest is authoritative if a crash happens between its atomic update and CSV append.
-No hardware connection is opened during reanalysis. **Analyze saved run** can select a
+No hardware connection is opened during reanalysis. **Analyze again** (a scan in the runs folder) or **Other folder…** can select a
 historical folder; **Open report** opens its local HTML. Failed and aborted runs retain
 their originals; reanalysis never rewrites acquired TIFFs.
 

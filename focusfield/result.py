@@ -3,6 +3,10 @@
 Pure; rests on the circle average of focusfield.objectives. It describes what was measured and is
 never a recommendation (see objectives.CRITERIA).
 """
+from datetime import datetime
+import json
+from pathlib import Path
+
 import numpy as np
 
 GOOD_PART = 0.95        # of the best MTF50: the range that is about as sharp. A choice, not a requirement.
@@ -71,3 +75,89 @@ def next_step(result, advice):
     if result["direction"]:
         return f"Scan {result['direction']}."
     return "Check the chart and the light, then scan a wider range."
+
+
+# How a rejection reason of analysis.json reads on the card; the first match counts.
+_PLAIN = (("peripheral peak coverage", "The corners of the chart have no clear peak."),
+          ("center peak missing", "The center of the chart has no clear peak."),
+          ("frames with usable center", "In too many photos the center or corners are not sharp enough to measure."),
+          ("missing markers", "The chart was not found in too many photos."),
+          ("Separate measurement at requested", "There are no photos at the planned {nominal:g} mm."),
+          ("nominal-plane center", "The edges at the planned {nominal:g} mm could not be measured."),
+          ("SFR reference validation", "Sharpness values are not yet checked against other MTF software."),
+          ("Physical fixture, WD", "The fixture, distance reference or camera timing is not verified."),
+          ("Partial acquisition", "The scan stopped early."),
+          ("Synthetic data", "The photos are simulated."),
+          ("RGB8", "RGB photos are less exact than raw ones."))
+
+
+def plain_reasons(summary):
+    """Why the result is provisional, each reason once, in plain words."""
+    nominal, found = summary["requested_nominal_wd_mm"], []
+    for reason in summary["measurement_rejection_reasons"]:
+        text = next((plain.format(nominal=nominal) for part, plain in _PLAIN if part in reason), reason)
+        if text not in found:
+            found.append(text)
+    return found
+
+
+def card(summary, manifest):
+    """What to show of a run: dict(title, note, lines, next, reasons). `summary`: its analysis.json or None."""
+    if summary is None:
+        ended = {"FAILED": "Scan failed", "ABORTED": "Scan stopped"}.get(manifest.get("state"))
+        photos = len(manifest.get("frames") or ())
+        return dict(title=ended or "Not analyzed yet", note=f"{photos} photos", lines=[],
+                    next="Analyze this scan." if photos else "Scan again.", reasons=[])
+    result = summary.get("focus_result")
+    if result is None:
+        return dict(title="Analyzed by an older version", note="", lines=[], next="Analyze this scan again.", reasons=[])
+    labels = ["simulated" if summary["simulated"] else "" if summary["measurement_valid"] else "provisional",
+              "scan stopped early" if summary["partial"] else ""]
+    lines = [result["reason"]] if result["reason"] else []
+    if result["state"] == "found":
+        labels.insert(0, "average over the sensor circle")
+        low, high = result["good_range_mm"]
+        lines.append(f"Good range: {low:g}–{high:g} mm" + (" or beyond this sweep" if result["good_range_open"] else ""))
+        apart, sweeps = result["sweep_difference_mm"], len(result["sweep_peaks_mm"])
+        lines.append("Only one sweep, so not repeated" if apart is None else
+                     f"{sweeps} sweeps, at most {max(apart, 0.01):.2f} mm apart")
+        if result["nominal_part_of_best"] is not None:
+            lines.append(f"At {result['nominal_wd_mm']:g} mm: {100 * result['nominal_part_of_best']:.0f}% of the best sharpness")
+        if result["center_wd_mm"] is not None:
+            lines.append(f"Center alone: {result['center_wd_mm']:.1f} mm")
+        lines.append(f"Absolute distance: ±{result['wd_uncertainty_mm']:g} mm")
+    elif limit := (summary.get("focus_range") or {}).get("limit"):
+        lines.append(f"Limit: {limit}")
+    note = ", ".join(label for label in labels if label)
+    return dict(title=result["headline"], note=note[:1].upper() + note[1:], lines=lines, next=result["next"],
+                reasons=plain_reasons(summary))
+
+
+def read_run(run):
+    """(analysis.json or None, manifest.json or {}) of a run folder."""
+    found = []
+    for name in ("analysis.json", "manifest.json"):
+        try:
+            content = json.loads((Path(run) / name).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            content = None
+        found.append(content if isinstance(content, dict) else None)
+    return found[0], found[1] or {}
+
+
+def saved_scans(root):
+    """[(folder, label)] of the scans with photos under the runs folder, newest first; setup work and motion
+    checks are left out."""
+    found, root = [], Path(root)
+    for folder in root.iterdir() if root.is_dir() else ():
+        summary, manifest = read_run(folder)
+        if manifest.get("operation") or not manifest.get("frames"):
+            continue
+        try:
+            started = datetime.fromisoformat(manifest["started"]).astimezone()
+            shown = card(summary, manifest)
+        except (KeyError, TypeError, ValueError):       # damaged or not ours
+            continue
+        found.append((started, folder, f"{started:%Y-%m-%d %H:%M} · {shown['title']}"
+                      + (" (simulated)" if manifest.get("simulated") else "")))
+    return [(folder, label) for _, folder, label in sorted(found, key=lambda f: f[0], reverse=True)]

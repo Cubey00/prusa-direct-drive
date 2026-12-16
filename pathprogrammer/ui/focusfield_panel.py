@@ -453,6 +453,7 @@ class FocusFieldPanel(QWidget):
         if photo is not None:
             photo.frameReady.connect(self.on_live_frame)
             photo.stateChanged.connect(self.on_live_state)
+        self.last_state = None          # how the last task ended
         self.status = QTextEdit()
         self.status.setReadOnly(True)
         self.status.setFixedHeight(88)
@@ -490,7 +491,7 @@ class FocusFieldPanel(QWidget):
         self.start_btn.clicked.connect(lambda: self.start_scan())
         self.preview_btn.clicked.connect(self.check_preview)
         self.stop_btn.clicked.connect(self.stop)
-        self.reanalyze_btn.clicked.connect(self.reanalyze)
+        self.reanalyze_btn.clicked.connect(lambda: self.reanalyze())
         self.report_btn.clicked.connect(self.open_report)
         review_layout.addLayout(buttons)
         layout.addWidget(self.review_group)
@@ -1693,7 +1694,8 @@ class FocusFieldPanel(QWidget):
     @Slot(str, object)
     def on_event(self, kind, args):
         if kind == "state":
-            self.status.append(f"{args[0]} {args[1]}")
+            if args[0] not in ("COMPLETED", "FAILED", "ABORTED"):       # finished() reports the end
+                self.status.append(f"{args[0]} {args[1]}".strip())
         elif kind == "progress":
             self.progress.setRange(0, args[1])
             self.progress.setValue(args[0])
@@ -1745,6 +1747,8 @@ class FocusFieldPanel(QWidget):
         self.setup.setEnabled(True)
         self.reanalyze_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
+        self.progress.hide()
+        self.last_state = result.state
         if result.path:
             self.run_path = Path(result.path)
             if (self.run_path / "report.html").is_file():
@@ -1777,9 +1781,6 @@ class FocusFieldPanel(QWidget):
                 if nominal_message:
                     self.status.append(nominal_message)
                 self.scout_proposal = dict(path=result.path, **details)
-        elif result.acquisition_complete or result.analysis_complete:
-            self.status.append(f"Acquisition complete: {result.acquisition_complete}; analysis complete: "
-                               f"{result.analysis_complete}; measurement valid: {result.measurement_valid}")
 
         advice = result.details.get("focus_range") or {}
         if advice.get("message"):
@@ -1826,8 +1827,11 @@ class FocusFieldPanel(QWidget):
             self._task_cancel.set()
         self.status.append("STOP requested; waiting for any current camera call to return before cleanup (frame timeout 5 s)")
 
-    def reanalyze(self):
-        path = QFileDialog.getExistingDirectory(self, "Select optical run folder", str(Path(self.main.runs_folder()) / "focusfield"))
+    def reanalyze(self, path=None):
+        if self.thread is not None:
+            return
+        path = str(path) if path else QFileDialog.getExistingDirectory(
+            self, "Select optical run folder", str(Path(self.main.runs_folder()) / "focusfield"))
         if not path:
             return
         try:

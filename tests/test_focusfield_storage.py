@@ -130,13 +130,18 @@ def test_summary_says_when_the_scan_does_not_fit(window, monkeypatch):
 
 
 def test_proposed_sweep_goes_straight_to_the_motion_check(window, monkeypatch):
+    from PySide6.QtCore import QSignalBlocker
     from PySide6.QtWidgets import QMessageBox
     from pathprogrammer.ui.guided_focusfield_panel import Step
     panel, sweep = window.guided_focusfield, dict(wd_start_mm=13.5, wd_end_mm=20.5, step_mm=.25)
+    with QSignalBlocker(panel.reference_ok), QSignalBlocker(panel.target_ok):      # as after a scan
+        panel.reference_ok.setChecked(True)
+        panel.target_ok.setChecked(True)
+    panel._reference = "confirmed"
     panel._show_step(Step.RESULTS)
-    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.No)
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: pytest.fail("The button is enough, no question"))
     panel.offer_range(dict(message="Sharper closer.", suggested_recipe=sweep))
-    assert panel.step is Step.RESULTS and "13.5–20.5" in panel.proposal_btn.text()     # still there after No
+    assert panel.step is Step.RESULTS and "13.5–20.5" in panel.proposal_btn.text()
     panel.proposal_btn.click()
     assert panel.step is Step.MOTION and panel.scan_bounds() == (13.5, 20.5)
     assert panel.fields["step_mm"].value() == .25 and "13.5–20.5" in panel._setup_note

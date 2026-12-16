@@ -886,7 +886,7 @@ Measures how sharp the camera image is across the field while the bed moves the 
 focus (apparent best-focus surface and system SFR/MTF). It works fully in **simulation** first.
 For real hardware the steps are numbered top to bottom: the physical fixture and safety checks
 first, then the measurement distance, generate and print the chart, check it with **Check chart**,
-then **Run scan**; results are under **Results**. The same analysis runs without the
+then **Run scan**. The same analysis runs without the
 GUI: `python -m focusfield simulate --quick`, `python -m focusfield analyze <run folder>`.
 Chart: `python generate_focus_chart.py --output focus_field_chart.svg --field-width 60 --field-height 45`.
 Read [docs/focusfield.md](docs/focusfield.md) before using it on hardware.
@@ -901,10 +901,16 @@ default), **Check chart**, **Check checkerboard** and every scan first set the e
 bright but not clipped. The LED ring changes only when the exposure is not enough; click **Apply** on
 it once in Photo control so the app knows its setting. When a scan did not reach best focus and the
 edges get sharper towards one end, the app proposes a sweep that way, inside the measured safe range.
-Accepting fills in the sweep and goes to the motion-only check for the new range; **Use proposed sweep**
-stays on the Results page, and **Change sweep…** there, on the motion check and on the review page goes
+**Use proposed sweep** on the Results page fills it in and goes to the motion-only check for the new range.
+**Change sweep…** there, on the motion check and on the review page goes
 to the sweep settings. A failed
 **Check chart** keeps its photo in `runs/focusfield/check-<time>/`.
+
+**Results** (button at the bottom of every page): choose a scan; the newest comes first. The card shows the sharpest
+distance for the sensor circle, the range that is about as sharp (at least 95% of the best), how far the sweeps are apart, the
+sharpness at the planned distance and the next step. **Why provisional?** lists what is not verified yet. *Focus not
+reached* means the sharpest distance lies outside the sweep: **Use proposed sweep** fills in the next one. After an
+app update, click **Analyze again** for older scans; **Other folder…** opens a scan from elsewhere.
 
 **Report** (`report.html`, **Open report**): starts with the question which single distance is sharpest over the
 sensor circle. Choose an objective (ROI average, center, weak regions, balanced), a distance and a sweep; the curves and
@@ -914,8 +920,7 @@ MTF50 of every region through the sweep: absolute, relative to the field average
 Below it are the pattern's correlation, its relative standard deviation and the sharpest region against distance. **How straight does the chart lie?** shows
 the chart's tilt and which side is farther from the lens (a loaded lens profile is needed); **Check chart** gives the same before a scan, so the
 chart can be straightened first. With **Analysis mode** at the top, the results can be shown raw (default), compensated for the
-chart's tilt, or with the apparent tilt taken off the best-focus distances. The saved measurements never change. For a scan analyzed before, click
-**Analyze saved run** to get the new report. Method: [docs/focusfield.md](docs/focusfield.md#choosing-one-working-distance).
+chart's tilt, or with the apparent tilt taken off the best-focus distances. The saved measurements never change. Method: [docs/focusfield.md](docs/focusfield.md#choosing-one-working-distance).
 
 **Storage**: the scan summary shows how much space a scan needs and how much is free. **Free up
 space…** deletes, after asking, the photos of failed chart checks, XY mappings, lens calibrations, centering and

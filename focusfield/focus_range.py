@@ -91,13 +91,13 @@ def propose_range(widths, recipe, wd_limits, *, visible_from=None, circle=None, 
     (closest, farthest) WD; `circle`: the names in `widths` inside the sensor circle, None when the run
     has no circle; `focused`: the MTF50 of the circle already peaks within this sweep. The circle decides
     alone when it is in focus or its own edges agree; only otherwise does the whole chart.
-    Returns dict(direction, votes, circle_votes, circle, message, suggested_recipe or None); `circle` is
+    Returns dict(direction, votes, circle_votes, circle, message, limit, suggested_recipe or None); `circle` is
     what the edges in the circle say: "closer", "farther", "inside" (the sweep) or None."""
     votes = _count(widths, widths)
     in_circle = _count(widths, [n for n in widths if n in circle]) if circle is not None else None
     verdict = _leaning(in_circle) if in_circle is not None else None
     result = dict(direction=None, votes=votes, circle_votes=in_circle, circle=verdict, message="",
-                  suggested_recipe=None)
+                  limit=None, suggested_recipe=None)
     if focused or verdict == "inside":
         return dict(result, circle="inside", message="The sensor circle is sharpest within this sweep.")
     direction, counted, where = _leaning(votes), votes, ""
@@ -132,6 +132,7 @@ def propose_range(widths, recipe, wd_limits, *, visible_from=None, circle=None, 
     if last - first < 4:
         result["message"] = f"{seen} No room for a new sweep: {why}."
         return result
+    result["limit"] = why if limited else None
     result["suggested_recipe"] = dict(wd_start_mm=lo, wd_end_mm=hi, step_mm=step)
     result["message"] = (f"{seen} Proposed sweep: {lo:g}–{hi:g} mm, step {step:g} mm."
                          + (f" Limit: {why}." if limited else ""))
