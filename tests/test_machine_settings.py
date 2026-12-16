@@ -88,7 +88,10 @@ def test_bad_values_are_refused(data, section, key, value, msg):
 
 
 def test_lighting_section_is_optional(data):
-    assert ms.parse(data).lighting == ms.Lighting()          # the file holds the defaults
+    # the file's own values are used; they may be tuned (Balance settings...), so not compared with the defaults
+    read = ms.parse(data).lighting
+    for key, value in data["lighting"].items():
+        assert getattr(read, key) == (tuple(value) if isinstance(value, list) else value)
     del data["lighting"]
     assert ms.parse(data).lighting == ms.Lighting()
     data["lighting"] = {"target_level": 0.8}

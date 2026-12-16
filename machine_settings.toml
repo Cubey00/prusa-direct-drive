@@ -155,7 +155,7 @@ roi_radius = 0.5
 # First choices, NOT measured.
 target_level = 0.85                # the brightest part of each channel, fraction of full scale
 band = [0.750, 0.920]              # every channel in here and nothing clipped: balanced
-high_percentile = 99.5             # which percentile of the sensor circle counts as its brightest part
+high_percentile = 99.8             # which percentile of the sensor circle counts as its brightest part
 clip_pct = 0.5                     # more pixels at full scale than this (%): the channel clips
 exposure_min_ms = 0.05             # the balance keeps the exposure in this range (the panel allows
 exposure_max_ms = 2000.0           # 0.05..2000 ms): below it the ring dims, above it raise the gain
