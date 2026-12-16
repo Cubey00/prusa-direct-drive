@@ -163,7 +163,8 @@ def detect_target(gray, lens, *, markers=False, dark=False):
         if x <= 1 or y <= 1 or x + w >= width - 1 or y + h >= height - 1:
             continue
         polygon = cv2.approxPolyDP(contour, 0.012 * cv2.arcLength(contour, True), True)
-        if markers and 4 < len(polygon) <= 8:       # a small or blurred turned square: rounded corners
+        # Retry rounded squares with a coarser fit, preserving the 12-vertex cross.
+        if markers and 4 < len(polygon) < 12:
             polygon = cv2.approxPolyDP(contour, 0.04 * cv2.arcLength(contour, True), True)
         if len(polygon) == 12:
             hull = set(cv2.convexHull(polygon, returnPoints=False).ravel())
