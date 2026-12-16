@@ -621,8 +621,6 @@ class OpticalRun:
         if refusal:
             raise RuntimeError(refusal)
         printer = self._idle_printer()
-        import gantry_controls
-        gantry_controls.keep_link_open()    # opening the port sometimes restarts the printer (macOS)
         plan = self.plan
         self.camera = CameraAdapter(CameraRecipe(self.exposure_us, plan.gain))
         self.camera.cancel = self.cancel

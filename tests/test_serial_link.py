@@ -288,6 +288,60 @@ def test_position_snapshots_reuse_a_kept_link(fake_port, monkeypatch):
     assert not opened[1].is_open
 
 
+def test_repeatability_runs_share_one_port_with_position_snapshots(fake_port, monkeypatch):
+    from pathprogrammer.repeatability import PrinterMotion
+
+    opened = []
+
+    def open_port(*args, **kwargs):
+        opened.append(_PositionSerial())
+        return opened[-1]
+
+    monkeypatch.setattr(gc.serial, "Serial", open_port)
+    try:
+        for _ in range(2):
+            motion = PrinterMotion(threading.Event())
+            motion.open()
+            motion.close(abort=False)
+            assert gc.read_position_snapshot() == (1., 2., 3.)
+        assert len(opened) == 1 and opened[0].is_open
+        assert opened[0].written.count("M84 S120") == 2
+    finally:
+        gc.release_kept_link()
+    assert not opened[0].is_open
+
+
+def test_repeatability_abort_does_not_reopen_a_lost_port(fake_port):
+    from pathprogrammer.repeatability import PrinterMotion
+
+    fake_port.append(_PositionSerial())
+    motion = PrinterMotion(threading.Event())
+    motion.open()
+    gc._drop_link(OSError(6, "Device not configured"))
+    replacement = _PositionSerial()
+    fake_port.append(replacement)
+    try:
+        motion.close(abort=True)
+        assert not replacement.written and not gc._connected()
+    finally:
+        gc.disconnect(force=True)
+
+
+def test_repeatability_discards_a_port_when_stop_cannot_resync(fake_port, monkeypatch):
+    from pathprogrammer.repeatability import PrinterMotion
+
+    def failed_stop():
+        raise gc.PrinterError("Could not resync")
+
+    fake_port.append(_PositionSerial())
+    motion = PrinterMotion(threading.Event())
+    motion.open()
+    monkeypatch.setattr(gc, "motionstop", failed_stop)
+    with pytest.raises(gc.PrinterError, match="resync"):
+        motion.close(abort=True)
+    assert not fake_port[0].is_open and not gc._connected()
+
+
 def test_a_dead_link_is_closed_even_when_kept(fake_port):
     port = FakeSerial()
     fake_port.append(port)

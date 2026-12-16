@@ -152,13 +152,16 @@ def test_connect_logs_the_open_bytes_already_waiting_and_the_close(serial_lines,
     assert serial_lines[-1] == "* closing the USB port"
 
 
-def test_a_failed_connect_logs_why(serial_lines, monkeypatch):
-    monkeypatch.setattr(gc.serial, "Serial",
-                        lambda *a, **k: ChattySerial(fail=OSError(6, "Device not configured")))
-    with pytest.raises(OSError):
+@pytest.mark.parametrize("error", [OSError(6, "Device not configured"),
+                                   Exception(6, "Device not configured")])  # macOS termios.error isn't an OSError
+def test_a_failed_connect_logs_why(serial_lines, monkeypatch, error):
+    port = ChattySerial(fail=error)
+    monkeypatch.setattr(gc.serial, "Serial", lambda *a, **k: port)
+    gc.keep_link_open()
+    with pytest.raises(gc.PrinterError, match="USB.*restart"):
         gc.connect()
-    assert serial_lines[-2] == "! connecting failed: OSError: [Errno 6] Device not configured"
-    assert gc._ser is None
+    assert serial_lines[-2] == f"! connecting failed: {type(error).__name__}: {error}"
+    assert not port.is_open and gc._ser is None and gc._device_lease is None
 
 
 def test_a_port_that_cannot_be_opened_logs_why(serial_lines, monkeypatch):

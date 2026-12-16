@@ -7,6 +7,7 @@ can safely go.
 """
 import atexit
 import contextlib
+import errno
 import os, queue, re, socket, tempfile, threading, time
 
 import serial
@@ -194,6 +195,10 @@ def connect():
                 _ser.close()
                 _ser = None
             lease.release()
+            # macOS tcflush can raise termios.error, which carries errno in args, not .errno.
+            if e.args and e.args[0] == errno.ENXIO:
+                raise PrinterError("The printer disappeared while opening USB. It may have restarted. "
+                                   "Verify homing and Z before retrying.") from e
             raise
 
 
