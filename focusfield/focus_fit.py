@@ -1,4 +1,4 @@
-"""Bracketed local focus fits and separately labelled apparent tilt residuals."""
+"""Bracketed local focus fits."""
 import numpy as np
 
 
@@ -40,15 +40,3 @@ def fit_peak(distances, metrics, *, min_peak=0.0, min_span=1e-5, min_change=0.0)
     return {"valid": True, "reason": "", "best_wd_mm": float(peak),
             "fit_uncertainty_mm": sigma, "fit_rmse": residual,
             "best_metric": float(np.polyval(coeff, peak - origin))}
-
-
-def apparent_plane(points):
-    """points are (x_mm, y_mm, best_wd_mm), not intrinsic lens curvature."""
-    points = np.asarray(points, float)
-    if len(points) < 3:
-        return None
-    design = np.column_stack([points[:, :2], np.ones(len(points))])
-    if np.linalg.matrix_rank(design) < 3:
-        return None
-    coeff = np.linalg.lstsq(design, points[:, 2], rcond=None)[0]
-    return coeff, points[:, 2] - design @ coeff

@@ -912,15 +912,12 @@ sharpness at the planned distance and the next step. **Why provisional?** lists 
 reached* means the sharpest distance lies outside the sweep: **Use proposed sweep** fills in the next one. After an
 app update, click **Analyze again** for older scans; **Other folder…** opens a scan from elsewhere.
 
-**Report** (`report.html`, **Open report**): starts with the question which single distance is sharpest over the
-sensor circle. Choose an objective (ROI average, center, weak regions, balanced), a distance and a sweep; the curves and
-maps follow. **No reliable optimum** means the scan does not support an answer, and the reasons are listed. The report never
-recommends a distance yet: its decision limits still have to be calibrated. **How sharpness moves over the photo** plays the
-MTF50 of every region through the sweep: absolute, relative to the field average, or as the difference from a reference distance.
-Below it are the pattern's correlation, its relative standard deviation and the sharpest region against distance. **How straight does the chart lie?** shows
-the chart's tilt and which side is farther from the lens (a loaded lens profile is needed); **Check chart** gives the same before a scan, so the
-chart can be straightened first. With **Analysis mode** at the top, the results can be shown raw (default), compensated for the
-chart's tilt, or with the apparent tilt taken off the best-focus distances. The saved measurements never change. Method: [docs/focusfield.md](docs/focusfield.md#choosing-one-working-distance).
+**Report** (`report.html`, **Open report**): starts with the same card. Below it one curve of sharpness against distance, with
+the good range in green, and one map of the photo: move the slider, click the curve or press **Play** to change the distance.
+Hatched squares were rejected; nothing between the squares is filled in. The rest is folded under **Details**: single edges (or click a
+square on the map), the center and the weakest areas, the checks behind the result, the chart's tilt, what was rejected, the method
+and the files. **Check chart** names the tilt before a scan, so the chart can be straightened first. Method:
+[docs/focusfield.md](docs/focusfield.md#the-result-in-short).
 
 **Storage**: the scan summary shows how much space a scan needs and how much is free. **Free up
 space…** deletes, after asking, the photos of failed chart checks, XY mappings, lens calibrations, centering and

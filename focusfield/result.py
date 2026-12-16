@@ -86,6 +86,7 @@ _PLAIN = (("peripheral peak coverage", "The corners of the chart have no clear p
           ("nominal-plane center", "The edges at the planned {nominal:g} mm could not be measured."),
           ("SFR reference validation", "Sharpness values are not yet checked against other MTF software."),
           ("Physical fixture, WD", "The fixture, distance reference or camera timing is not verified."),
+          ("Distance discrepancy", "The camera and the printer do not agree on the distance."),
           ("Partial acquisition", "The scan stopped early."),
           ("Synthetic data", "The photos are simulated."),
           ("RGB8", "RGB photos are less exact than raw ones."))
@@ -128,6 +129,10 @@ def card(summary, manifest):
         lines.append(f"Absolute distance: ±{result['wd_uncertainty_mm']:g} mm")
     elif limit := (summary.get("focus_range") or {}).get("limit"):
         lines.append(f"Limit: {limit}")
+    verification = summary.get("working_distance_verification") or {}
+    if verification.get("potentially_invalid"):
+        lines.insert(0, f"Warning: in {verification['warning_frames']} of {verification['total_frames']} photos the camera measured "
+                        "another distance than the printer")
     note = ", ".join(label for label in labels if label)
     return dict(title=result["headline"], note=note[:1].upper() + note[1:], lines=lines, next=result["next"],
                 reasons=plain_reasons(summary))

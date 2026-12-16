@@ -298,7 +298,10 @@ def test_scan_persists_optical_pose_and_reports_warning_without_relabelling_mtf(
     assert optical["optical_distance_status"] == "Warning" and float(optical["printer_working_distance_mm"]) == 20
     with (path / "sfr_results.csv").open() as stream:
         assert sorted({float(row["wd_mm"]) for row in csv.DictReader(stream)}) == pytest.approx(recipe.distances())
-    assert "Working-distance verification" in (path / "report.html").read_text()
+    page = (path / "report.html").read_text()
+    assert "Distance measured with the camera" in page
+    # A warning on the card itself, not only in a fold.
+    assert "Warning: in 5 of 5 photos the camera measured another distance" in page[:page.index("Why provisional?")]
 
 
 @pytest.mark.parametrize("printer", ["available", "offline", "stop"])

@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from focusfield.focus_fit import apparent_plane, fit_peak
+from focusfield.focus_fit import fit_peak
 
 
 def test_known_peak_and_repeated_frames():
@@ -19,11 +19,3 @@ def test_known_peak_and_repeated_frames():
 def test_invalid_peaks_are_flagged(x, y, reason):
     result = fit_peak(x, y)
     assert not result["valid"] and result["reason"] == reason
-
-
-def test_apparent_tilt_is_fitted_and_labelled_separately():
-    points = [[x, y, 20+0.1*x-0.2*y] for x in [-1, 0, 1] for y in [-1, 0, 1]]
-    coefficients, residuals = apparent_plane(points)
-    np.testing.assert_allclose(coefficients, [0.1, -0.2, 20], atol=1e-12)
-    assert np.max(np.abs(residuals)) < 1e-12
-    assert apparent_plane([[0, 0, 1], [1, 1, 2], [2, 2, 3]]) is None

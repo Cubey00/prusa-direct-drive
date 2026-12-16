@@ -3,123 +3,38 @@
 <title>Focus-Field results</title><style>{{STYLE}}</style></head><body>
 <h1>Focus-Field / MTF</h1>
 {{NOTICE}}
-<div id="mode-bar" class="needs-js"><label>Analysis mode <select id="analysis"></select></label> <span id="analysis-text" role="status"></span></div>
-<ul id="analysis-reasons" class="note needs-js"></ul>
-<section><h2>Which working distance is sharpest?</h2>
-<p>One distance for the whole sensor circle. Advice only: it does not move the printer, change the recipe or replace the
-measurement at {{NOMINAL}} mm.</p>
-<div class="controls needs-js"><label>Objective <select id="objective"></select></label></div>
-<div class="columns"><div id="result" aria-live="polite">{{RESULT}}</div>
-<div><h3>Run status</h3>{{STATUS}}{{REASONS}}</div></div></section>
+{{CARD}}
 <section class="needs-js"><h2>Sharpness against distance</h2>
-<div class="controls">
-<label class="wide"><span>Distance: <output id="position-text"></output></span><input id="position" type="range" min="0" step="1"></label>
-<label>Sweep on the map and band <select id="sweep"></select></label>
-<label class="check"><input id="band" type="checkbox"> Show spatial variation (P10 to P90)</label></div>
-<p class="notice" id="score-mode" hidden></p>
 <div class="legend" id="score-legend"></div>
 <div id="score-curve"></div>
-<p class="note">Mean MTF50 over the valid photos of one distance. Higher is sharper. The dashed
-reference is the minimum used for the peak of a single edge; it has not been shown to hold for averages. Click the chart to choose
-a distance. The band shows how much the regions differ in one sweep, not how well the sweeps repeat.</p>
-<div id="readout"></div>
-<h3>Map at the chosen distance</h3>
-<div class="controls">
-<label>Value <select id="quantity"></select></label>
-<label>View <select id="view"><option value="sensor">Sensor: as in the photo</option><option value="chart">Chart: as printed</option></select></label></div>
-<p id="map-title"></p>
-<div class="columns"><div><h4>Horizontal edges</h4><div id="map-horizontal"></div></div>
-<div><h4>Vertical edges</h4><div id="map-vertical"></div></div></div>
-<div id="map-legend"></div></section>
-<section class="needs-js"><h2>How sharpness moves over the photo</h2>
-<p>One square per region, at its place in the photo: image x to the right, image y down, equal scales. MTF50 is the
-detail at which half the contrast is left; higher is sharper. Nothing between the regions is filled in.</p>
-{{FIELD_NOTE}}
-<p class="notice" id="field-mode" hidden></p>
-<div class="controls">
-<label>Show <select id="mode"><option value="mtf50">Absolute sharpness (MTF50)</option>
-<option value="relative">Normalized: relative to the field average</option>
-<option value="difference">Difference from a reference distance</option></select></label>
-<label>Sweep <select id="field-sweep"></select></label>
-<label>Reference distance <select id="reference"></select></label></div>
-<div class="controls"><button id="play" type="button">▶ Play sweep</button>
-<label>Speed <select id="speed"><option value="1000">slow</option><option value="500" selected>normal</option><option value="200">fast</option></select></label>
-<label class="wide"><span>Distance: <output id="field-position-text"></output></span><input id="field-position" type="range" min="0" step="1"></label></div>
-<div class="field-columns"><div><div id="field-map"></div><div id="field-legend"></div></div>
-<div><div id="field-readout" aria-live="polite"></div>
-<details><summary>Values of all regions at this distance</summary><div class="scroll" id="field-table"></div></details></div></div>
-<h3>The pattern against distance</h3>
-<div class="legend" id="field-curves-legend"></div>
-<div class="columns" id="field-curves"></div>
-<p class="note">Only regions measured at every distance of a sweep enter these curves and the field average. Correlation compares the
-pattern, not the level: 1 is the same pattern, 0 is unrelated, −1 is reversed. The relative standard deviation is the spread of the
-regions divided by their average: lower is more even.</p>
-<details open><summary>How to read this</summary><ul>
-<li><strong>Check the sweeps first.</strong> Where the correlation between sweeps is low, the pattern does not repeat and changes in it may be noise.</li>
-<li>A ring that is sharp at the center at one distance and at the outside at another can point to field curvature.</li>
-<li>A sharpest region that moves steadily from one side to the other with distance can point to tilt of the chart, the bed or the camera.</li>
-<li>One side that stays sharper at every distance can point to asymmetry of the lens or the light, or to a chart that is not flat.</li>
-<li>These are hints about the whole system. This view cannot separate the lens from the chart, the bed and the alignment, and it does not choose a distance.</li>
-</ul></details></section>
-<section><h2>How straight does the chart lie?</h2>
-<p>From the four markers and the lens profile, so from where the chart lies and not from how sharp it is. Every photo is checked.</p>
-{{ALIGNMENT}}
-<div class="needs-js" id="alignment-view">
-<h3>Distance of each region compared with the chart center</h3>
-<div class="field-columns"><div><div id="depth-map"></div><div id="depth-legend"></div></div>
-<div><p>The arrow points to the side that lies farther from the lens. Move that side closer, or turn the camera, to make them square.</p>
-<p class="note">Distances are measured along the optical axis. The position in the photo is that at the chosen distance.</p></div></div>
-<h3>Alignment during the sweeps</h3><div class="legend" id="stability-legend"></div><div class="columns" id="stability"></div></div>
-<div class="needs-js" id="residual-view" hidden><h3>Best focus after removing the apparent tilt</h3>
-<p>Each point is one accepted peak, at its distance from the chart center. A line that bends up or down towards the outside can point to
-field curvature; points that scatter do not support a conclusion.</p><div class="columns" id="residuals"></div></div>
-<details><summary>Distance per region</summary>{{DEPTH_TABLE}}</details></section>
-<section><h2>Compare the objectives</h2>{{COMPARISON}}
-<p class="note">MTF50 values in brackets. A highest sample is only where the measured curve is highest; it is not a focus distance unless
-the evidence supports it.</p>
-{{MODE_COMPARISON}}
-<details><summary>Which edges are scored</summary>{{CIRCLE}}</details></section>
-{{NEXT}}
-<section><h2>Fit coverage</h2>{{COVERAGE}}{{FIT_REASONS}}</section>
-<section class="needs-js"><h2>Explore a region</h2>
-<p>Sharpness (MTF50) against printer-derived working distance (WD).
-Higher is sharper. Each point is the mean of the valid frames at one distance; gaps are distances without a valid sample.</p>
-<div class="controls">
-<label>Region <select id="region"></select></label>
-<label>Edge <select id="edge"></select></label></div>
-<div class="columns">
-<div><div id="region-map"></div><p class="note">Chart view: the chart as printed, seen from above. Click a square to choose it.
-Color: accepted fits out of all edges and sweeps of that region.</p></div>
-<div><div class="legend" id="region-legend"></div><div class="curve" id="region-curve"></div><div id="region-detail" aria-live="polite"></div></div>
-</div></section>
-<section class="static-only"><h2>Plots</h2><p>These images hold the main results without the interactive charts.</p>{{PLOTS}}</section>
-<section><h2>Diagnostics</h2>
-{{EDGE_REASONS}}{{FRAME_REASONS}}
-<h3>All focus fits</h3>
-<div class="controls needs-js"><label>Filter <input id="filter" type="search" placeholder="r2_c3 or peak_not_bracketed"></label>
-<label>Show <select id="filter-fit"><option value="">all fits</option><option>accepted</option><option>rejected</option></select></label>
-<span id="filter-count" role="status"></span></div>
-<div class="long">{{FIT_TABLE}}</div>
-{{DISTANCES}}</section>
-<section><h2>Method and limits</h2>
-<p>Scores and peaks use MTF50; MTF at {{FREQUENCY}} cycles per sensor pixel is only in the CSV. RGB8 uses the green channel; BayerRG uses one green sublattice with
-pitch 2 sensor pixels (Nyquist 0.25 cycles/sensor pixel). No demosaicing or geometric resampling in SFR. Gaussian-reference tested
-algorithm; ISO conformance is not established.</p>
-<p>Tilt compensation shifts each edge's measured curve by the distance of its region from the chart center's and reads it at the common
-distances, between two neighbouring samples only. It never goes beyond the sweep, sharpens an image or changes a saved measurement.
-The status, the QA and the validity of this run always rest on the raw measurements.</p>
-<p>Best-focus variation includes chart/bed tilt, target flatness, alignment, lens and sensor effects; it is an apparent variation of
-the whole system, not intrinsic Petzval curvature of the lens.</p>
-<p>Three separate uncertainties: the fit uncertainty is statistical only; the difference between sweeps shows repeatability; the
-absolute working distance also carries the calibration uncertainty of ±{{WD_UNCERTAINTY}} mm. Command precision and reported position
-do not establish physical stage accuracy.</p></section>
-<section><h2>Files</h2><p>Numbers on this page are rounded; the files hold full precision.</p>
-<p><a href="analysis.json">Analysis</a> · <a href="frames.csv">Frames</a> · <a href="chart_detection.csv">Chart detections</a> ·
-<a href="sfr_results.csv">Per-edge SFR</a> · <a href="focus_results.csv">Focus fits</a> · <a href="alignment.csv">Alignment per photo</a>{{COMPENSATED_LINK}} ·
-<a href="manifest.json">Manifest</a></p>
-<p>Images: <a href="through_focus_curves.png">through-focus curves</a> · <a href="focus_distance_map.png">best-focus distance</a> ·
-<a href="mtf_20mm_map.png">MTF50 at nominal {{NOMINAL}} mm</a> · <a href="best_mtf_map.png">best fitted MTF50</a> ·
-<a href="apparent_tilt_residual_map.png">apparent tilt residual</a></p></section>
+<p class="note">Average over the sensor circle. MTF50: the detail at which half the contrast is left, so higher is sharper.</p></section>
+<section class="needs-js"><h2>Sharpness over the photo</h2>
+<div class="controls"><button id="play" type="button">▶ Play</button>
+<label><span>Distance: <output id="position-text"></output></span><input id="position" type="range" min="0" step="1"></label></div>
+<div id="map"></div><div id="map-legend"></div>
+{{EVENNESS}}</section>
+<section><h2>Details</h2>
+<details class="needs-js" id="edge-view"><summary>Single edges</summary>
+<div class="controls"><label>Region <select id="region"></select></label><label>Edge <select id="edge"></select></label></div>
+<p class="note">Or click a square on the map.</p>
+<div class="legend" id="edge-legend"></div><div id="edge-curve"></div><div id="edge-detail" aria-live="polite"></div></details>
+<details><summary>Center and weakest areas</summary>{{OTHERS}}</details>
+<details><summary>Checks behind the result</summary>{{CHECKS}}</details>
+<details><summary>Chart tilt: {{TILT}}</summary>{{ALIGNMENT}}</details>
+<details><summary>Rejected photos and edges</summary>{{REJECTED}}</details>
+<details><summary>Method and limits</summary><ul>
+<li>MTF50 is in cycles per original sensor pixel, measured on the original pixels of one green channel. The method is tested on simulated
+edges; ISO conformance is not established.</li>
+<li>Each sweep is fitted on its own. Only edges measured at every distance count, so an edge that drops out cannot move the result.</li>
+<li>The result is for the whole system: lens, sensor, focus and how the chart lies. It is not the lens alone.</li>
+<li>The distance comes from the printer. Its absolute value is uncertain by ±{{WD_UNCERTAINTY}} mm; differences between distances are far
+more certain.</li></ul>{{DISTANCES}}</details>
+<details><summary>Files</summary><p>Numbers here are rounded; the files are exact.</p><ul>
+<li><a href="analysis.json">Results</a>, <a href="manifest.json">run settings</a></li>
+<li><a href="sfr_results.csv">Every edge in every photo</a>, <a href="focus_results.csv">peak of every edge</a></li>
+<li><a href="frames.csv">Photos</a>, <a href="chart_detection.csv">chart detection</a>, <a href="alignment.csv">chart tilt</a></li>
+<li>Plots: <a href="through_focus_curves.png">all edges</a>, <a href="focus_distance_map.png">best distance</a>,
+<a href="best_mtf_map.png">best MTF50</a>, <a href="mtf_20mm_map.png">MTF50 at {{NOMINAL}} mm</a></li></ul></details></section>
 <div id="tip" hidden></div>
 <script type="application/json" id="data">{{DATA}}</script>
 <script>{{SCRIPT}}</script>

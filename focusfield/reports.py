@@ -10,14 +10,13 @@ from machine_settings import FocusFixture
 
 from . import __version__
 from .acquisition import Capture, FrameGuard, stream_epoch_change
-from .alignment import (COMPENSATED_FIELDS, FRAME_FIELDS, alignment, focal_tilt, frame_alignment,
-                        tilt_compensation)
+from .alignment import FRAME_FIELDS, alignment, frame_alignment
 from .chart import edge_rois, load_chart, register_capture
 from .config import Recipe
 from .data import atomic_json
 from .field_maps import field_distribution
 from .focus_range import closest_visible_wd, propose_range
-from .focus_fit import MIN_PEAK_CHANGE, MIN_PEAK_MTF50, apparent_plane, fit_peak
+from .focus_fit import MIN_PEAK_CHANGE, MIN_PEAK_MTF50, fit_peak
 from .objectives import focus_objectives, inside, saved_roi
 from .optical_distance import verify_working_distance
 from .sfr import edge_width, slanted_edge
@@ -208,15 +207,6 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
                  and f["edge"] == fit["edge"]]
         fit["repeatability_std_mm"] = float(np.std(peers, ddof=1)) if len(peers) > 1 else None
         fit["wd_calibration_uncertainty_mm"] = manifest["wd_calibration"]["wd_uncertainty_mm"]
-    for orientation, edges in (("horizontal", {"top", "bottom"}), ("vertical", {"left", "right"})):
-        valid = [f for f in fits if f["valid"] and f["edge"] in edges]
-        plane = apparent_plane([[f["x_mm"], f["y_mm"], f["best_wd_mm"]] for f in valid])
-        if plane:
-            coeff, residual = plane
-            for fit, delta in zip(valid, residual):
-                fit.update(orientation=orientation, apparent_plane_x=float(coeff[0]),
-                           apparent_plane_y=float(coeff[1]), apparent_plane_intercept=float(coeff[2]),
-                           apparent_plane_residual_mm=float(delta))
     _csv(path / "chart_detection.csv", detection,
          ["image_id", "repetition", "wd_mm", "commanded_wd_mm", "valid", "reason", "marker_error_px"])
     if recipe.measure_optical_distance:
@@ -226,8 +216,7 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
           "valid", "reason", "mtf50_cpp", "fixed_mtf", "angle_deg", "contrast", "edge_width_px"])
     fields = ["region", "edge", "repetition", "scan_direction", "x_mm", "y_mm", "valid", "reason", "best_wd_mm",
               "fit_uncertainty_mm", "fit_rmse", "best_metric", "nominal_fixed_mtf", "nominal_mtf50_cpp",
-              "repeatability_std_mm", "wd_calibration_uncertainty_mm", "orientation", "apparent_plane_x",
-              "apparent_plane_y", "apparent_plane_intercept", "apparent_plane_residual_mm"]
+              "repeatability_std_mm", "wd_calibration_uncertainty_mm"]
     _csv(path / "focus_results.csv", fits, fields)
     valid_count = sum(f["valid"] for f in fits)
     qa_reasons = assess_field(chart, fits, detection, recipe)
@@ -299,29 +288,16 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
                                               focused=result["state"] == "found")
     summary["focus_result"] = dict(result, next=next_step(result, summary.get("focus_range")))
     summary["field_distribution"] = field_distribution(results, detection, recipe, chart, frame_size)
-    # Beside the raw results, never in their place; QA and validity above do not know about it.
-    objectives = summary["focus_objectives"]
-    summary["alignment"] = alignment(poses, chart, recipe, objectives["regions"])
-    summary["tilt_compensation"], compensated = tilt_compensation(
-        results, detection, recipe, chart, summary["alignment"], objectives, manifest.get("settings"), frame_size=frame_size,
-        raw_field=summary["field_distribution"], context=_run_checks(summary))
-    summary["focal_tilt"] = focal_tilt(fits, chart, recipe, summary["alignment"])
+    summary["alignment"] = alignment(poses, chart, recipe, summary["focus_objectives"]["regions"])
     _csv(path / "alignment.csv", poses, FRAME_FIELDS)
-    if compensated:
-        _csv(path / "compensated_results.csv", compensated, COMPENSATED_FIELDS)
-    else:
-        (path / "compensated_results.csv").unlink(missing_ok=True)      # of an earlier analysis
+    for old in ("compensated_results.csv", "apparent_tilt_residual_map.png"):      # of an earlier analysis
+        (path / old).unlink(missing_ok=True)
     if should_abort():
         raise InterruptedError("Analysis stopped")
-    # Preserve the raw plane fits in the CSV. Only supported directions belong in the plots and page.
-    directions = summary["focal_tilt"]["directions"]
-    display_fits = [dict(f, apparent_plane_residual_mm=None)
-                    if f.get("apparent_plane_residual_mm") is not None and not directions[f["orientation"]]["available"]
-                    else f for f in fits]
-    _plots(path, display_fits, results, recipe.nominal_wd_mm)
+    _plots(path, fits, results, recipe.nominal_wd_mm)
     atomic_json(path / "analysis.json", summary)
-    write_page(path, summary, recipe, chart, results, display_fits, detection,
-               manifest["wd_calibration"]["wd_uncertainty_mm"], compensated)
+    write_page(path, summary, recipe, chart, results, fits, detection,
+               manifest["wd_calibration"]["wd_uncertainty_mm"])
     # Keep online and offline status consistent without touching acquired originals.
     manifest.update({k: summary[k] for k in ("acquisition_complete", "analysis_complete", "qa_passed", "qa_rejection_reasons", "measurement_valid", "measurement_validated",
                                            "requested_nominal_wd_mm", "nominal_plane_measured", "nominal_plane_qa_passed", "separate_nominal_plane_required",
@@ -337,11 +313,11 @@ def _run_checks(summary):
          if not summary["partial"] else "The run stopped early."),
         ("real_data", "Real photos", not summary["simulated"], "Photos of the real chart." if not summary["simulated"]
          else "Simulated data say nothing about the real camera."),
-        ("nominal", "Nominal-plane QA passed", summary["nominal_plane_qa_passed"],
-         f"The requested {summary['requested_nominal_wd_mm']:g} mm plane."),
-        ("field_qa", "Full-field QA passed", summary["qa_passed"], "Center and corner peaks in every sweep."),
-        ("physical", "Physical validation passed", summary["measurement_valid"],
-         "Fixture, camera, timing and independent reference checks, together with the QA."),
+        ("nominal", f"Edges at {summary['requested_nominal_wd_mm']:g} mm can be measured", summary["nominal_plane_qa_passed"],
+         "This does not mean that they are sharp."),
+        ("field_qa", "The whole photo can be judged", summary["qa_passed"], "Needs center and corner peaks in every sweep."),
+        ("physical", "Setup and software are validated", summary["measurement_valid"],
+         "Needs all checks above, the fixture, the camera and a comparison with other MTF software."),
     ]
 
 
@@ -375,8 +351,7 @@ def _plots(path, fits, rows, nominal):
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     maps = [("best_wd_mm", "focus_distance_map.png", "Apparent best-focus WD (mm)"),
             ("nominal_mtf50_cpp", "mtf_20mm_map.png", f"MTF50 at fixed nominal {nominal:g} mm plane"),
-            ("best_metric", "best_mtf_map.png", "Best fitted regional MTF50"),
-            ("apparent_plane_residual_mm", "apparent_tilt_residual_map.png", "Residual after apparent tilt plane (mm)")]
+            ("best_metric", "best_mtf_map.png", "Best fitted regional MTF50")]
     for metric, filename, title in maps:
         fig = Figure(figsize=(11, 4.5), layout="constrained")
         FigureCanvasAgg(fig)

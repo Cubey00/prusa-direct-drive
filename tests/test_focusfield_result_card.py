@@ -52,6 +52,7 @@ def test_every_reason_the_analysis_can_give_has_plain_words():
                "Separate measurement at requested 20 mm WD is required; no complete acquisition at that commanded plane",
                "Sweep 1: requested nominal-plane center/peripheral edges are unusable",
                "Insufficient frames with usable center/peripheral edges (blur, clipping or edge-fit failure)", "Partial acquisition",
+               "Distance discrepancy on 5 frame(s); scan potentially invalid",
                "Synthetic data; physical measurement not validated", "RGB8 processing is provisional for quantitative MTF",
                "Independent same-image SFR reference validation has not been verified",
                "Physical fixture, WD reference, camera pipeline or exposure timing not verified"]
