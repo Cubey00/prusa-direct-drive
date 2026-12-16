@@ -5,10 +5,9 @@ import json
 import re
 import time
 from contextlib import contextmanager
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from types import SimpleNamespace
 from uuid import uuid4
 
 import cv2
@@ -19,9 +18,11 @@ import dock
 from device_session import DeviceLease
 from focusfield.acquisition import CameraAdapter, Capture, FrameGuard, capture_metadata
 from focusfield.data import atomic_json, storage_preflight
+from focusfield.exposure import LightTarget, adjust, describe
 from focusfield.lens import LensCalibration
+from machine_settings import project_path
 from prusalink import PrusaLinkError, safe_name
-from .optical_targets import (CROSS, HEIGHT, MARKER_PITCH, MARKER_SIZES, PAPER_MAX_SIZE, detect_target,
+from .optical_targets import (CROSS, CROSS_LENGTH, HEIGHT, MARKER_PITCH, MARKER_SIZES, PAPER_MAX_SIZE, detect_target,
                               export_paper, export_plate, marker_centres, optical_xy, paper_bounds,
                               target_layout, target_pose)
 from .repeatability import HOME, MOVE, PrinterMotion, Step, sensor_refusal
@@ -34,6 +35,12 @@ MIN_POSE_FRAMES = 5
 POSITION_TOLERANCE_MM = 0.05        # reported (M114) against commanded; M114 has two decimals
 STOP_CONFIRM_S = 30                 # after STOP: how long to wait for the printer to name our print
 PREVIEW_WIDTH = 400
+PAPER_OFFSET_SLACK_MM = 5.0         # a saved sheet still fits when the camera offset turns out this much different
+LOCATE_STEP_MM = 8.0                # head moves at M that show how a paper sheet is turned on the bed, at most
+LOCATE_MIN_STEP_MM = 2.0            # shorter ones do not show the angle well enough
+LOCATE_TOLERANCE = 0.15             # their length on the photos against the commanded length
+CENTRED_SLACK_MM = 10.0             # how far from the middle of the bed a centred sheet may be taped
+CROSS_MARGIN_MM = 10.0              # corner cross centre to the edge of a centred sheet
 HOUSING_MARGIN_MM = 2.0             # sensor housing above the targets while measuring in C and D
 OWN_MOTION_WAIT_S = 15              # PrusaLink says BUSY for some seconds after our own USB moves
 KEEP_STILL = ("The motors stay on for 30 minutes: do not move the head or the bed, and do not home from the printer's "
@@ -59,12 +66,70 @@ def make_layout(settings, offsets, medium):
     return layout
 
 
-def save_paper_targets(path, settings, offsets):
-    layout = make_layout(settings, offsets, "paper")
-    export_paper(layout["targets"], layout["paper_bounds_mm"], path)
+def save_paper_targets(path, settings, offsets, *, centred=False):
+    if centred:
+        layout = centred_paper_layout(settings, offsets)
+    else:
+        slack = (-PAPER_OFFSET_SLACK_MM, PAPER_OFFSET_SLACK_MM)
+        layout = make_layout(settings, tuple((x + dx, y + dy) for x, y in offsets for dx in slack for dy in slack),
+                             "paper")
+    export_paper(layout["targets"], layout["paper_bounds_mm"], path, centred=centred)
     manifest = path.with_name(path.stem + "_layout.json")
     atomic_json(manifest, layout)
     return manifest
+
+
+def centred_paper_layout(settings, offsets):
+    """A sheet with the centre cross in the middle of the bed. The head can reach every cross with the
+    camera at any of `offsets`, also when the sheet is taped up to CENTRED_SLACK_MM off."""
+    centre = tuple(size / 2 for size in settings.printer.bed_size)
+    half = []
+    for axis, (low, high) in enumerate(settings.printer.travel):
+        reach = min(min(centre[axis] + offset[axis] - (low + 4), high - 4 - (centre[axis] + offset[axis]))
+                    for offset in offsets) - CENTRED_SLACK_MM
+        half.append(int(min(reach, PAPER_MAX_SIZE[axis] / 2 - CROSS_MARGIN_MM,
+                            centre[axis] - CROSS_MARGIN_MM)))
+    if min(half) < 2 * MARKER_PITCH:
+        raise ValueError("The camera reaches too little around the middle of the bed. Check the camera offset.")
+    (x, y), (dx, dy) = centre, half
+    return dict(format=PLATE_FORMAT, medium="paper", placement="centred", nominal_marker_pitch_mm=MARKER_PITCH,
+                paper_bounds_mm=tuple((c - h - CROSS_MARGIN_MM, c + h + CROSS_MARGIN_MM) for c, h in zip(centre, half)),
+                targets=dict(P=(x - dx, y - dy), Q=(x + dx, y + dy), M=centre, R=(x - dx, y + dy), S=(x + dx, y - dy)))
+
+
+def fixture_z(fixture, distance):
+    """Bed Z that puts the target `distance` mm from the lens (measured Focus-Field reference)."""
+    return fixture.reference_z_mm + distance - fixture.reference_wd_mm
+
+
+def fixture_distance(fixture, z):
+    return fixture.reference_wd_mm + z - fixture.reference_z_mm
+
+
+def setup_defaults(settings, nominal_wd_mm):
+    """Camera XY values that follow from what is already measured, as {name: value}; what is not
+    known is left out. The offsets are the tactile sensor's: an estimate for another camera mount."""
+    values = {}
+    sensor, fixture = settings.sensor, settings.focusfield
+    if sensor.measured:
+        values["first_offset"] = values["assembled_offset"] = (round(-sensor.offset_x, 2), round(-sensor.offset_y, 2))
+    if fixture.enabled and fixture.measured:
+        low, high = fixture.safe_z_min_mm, fixture.safe_z_max_mm
+        values["first_z"] = round(min(max(fixture_z(fixture, nominal_wd_mm), low), high), 2)
+        values["clearance_z"] = high
+    if fixture.lens_calibration_record:
+        path = project_path(fixture.lens_calibration_record)
+        if path.is_file():
+            values["lens"] = str(path)
+    return values
+
+
+@dataclass(frozen=True)
+class CameraRecipe:
+    exposure_us: float
+    gain: float
+    pixel_format: str = "RGB8"
+    discard_frames: int = 2
 
 
 @dataclass(frozen=True)
@@ -96,6 +161,9 @@ class OpticalPlan:
     trial_speeds: tuple[float, ...] = ()
     target_medium: str = "3d"
     approach_mm: float = 10.0
+    auto_light: bool = False       # set exposure (and LED ring) at M before the first measurement
+    start_centred: bool = False    # the operator put the camera above M: that position gives the first offset
+    profile: str = ""              # name of the sensor profile, for the log
 
     @property
     def mounts(self):
@@ -113,8 +181,16 @@ class OpticalPlan:
         return {**dict.fromkeys("ABC", self.cycles),
                 **{f"D{i}": self.remount_cycles for i in range(1, self.remounts + 1)}}
 
+    @property
+    def locates_sheet(self):
+        """A taped sheet is never exactly square to the bed: its rotation is measured first."""
+        return self.target_medium == "paper" and not self.simulate
+
     def frame_count(self):
-        """Photos of the whole run: centre poses, P/Q references and every arrival."""
+        """Photos of the whole run: sheet rotation, centre poses, P/Q references and every arrival."""
+        return (3 * self.frames if self.locates_sheet else 0) + self._measuring_frames()
+
+    def _measuring_frames(self):
         pose = max(MIN_POSE_FRAMES, self.frames)
         arrivals = sum(self.series().values())
         if self.mode == "backlash":
@@ -166,10 +242,13 @@ class OpticalPlan:
                 or self.working_distance_mm <= 0):
             raise ValueError("Check cycle counts, speed, settling, camera settings and measured dimensions")
         if not self.simulate:
+            if self.start_centred and not self.existing_plate:
+                raise ValueError("Starting above the centre cross needs targets that are already on the bed: save "
+                                 "paper targets or choose their layout JSON")
             if self.target_medium == "paper" and not self.existing_plate:
                 raise ValueError("Save paper targets or browse to their layout JSON before starting")
             if not self.lens:
-                raise ValueError("Select a Focus-Field lens profile")
+                raise ValueError("Select a Focus-Field lens.json under Run settings")
             if self.target_medium == "3d" and not self.existing_plate and not self.filament:
                 raise ValueError("Enter the loaded white filament preset")
             LensCalibration.load(self.lens)
@@ -184,7 +263,8 @@ class OpticalPlan:
     def layout(self, settings):
         if self.target_medium not in {"3d", "paper"}:
             raise ValueError("Choose a target type for Camera XY")
-        offsets = tuple(mount.offset for mount in self.mounts)
+        # A centred start measures the first offset at the printer and checks the layout again then.
+        offsets = tuple(mount.offset for mount in (self.mounts[1:] if self.start_centred else self.mounts))
         if not self.existing_plate:
             document = make_layout(settings, offsets, self.target_medium)
         else:
@@ -194,6 +274,8 @@ class OpticalPlan:
         if document.get("medium", "3d") != self.target_medium:
             raise ValueError("The target layout JSON does not match the selected target type")
         area = settings.work_area.usable
+        if document.get("placement") == "centred":          # on paper, nothing is printed there
+            area = tuple((0, size) for size in settings.printer.bed_size)
         if self.target_medium == "paper":
             try:
                 bounds = tuple(tuple(float(value) for value in pair) for pair in document["paper_bounds_mm"])
@@ -203,7 +285,7 @@ class OpticalPlan:
             except (KeyError, TypeError, ValueError):
                 valid = False
             if not valid:
-                raise ValueError("Paper layout trim bounds must fit the configured usable bed area and A4")
+                raise ValueError("Paper layout trim bounds must fit the configured bed area and A4")
             area = bounds
         targets = document.get("targets")
         if not isinstance(targets, dict) or set(targets) != {"P", "Q", "M", "R", "S"}:
@@ -220,14 +302,17 @@ class OpticalPlan:
                 lo, hi = settings.printer.travel[axis]
                 if ((self.mode != "backlash" or name == "M")
                         and not all(lo + 4 <= xy[axis] + offset[axis] <= hi - 4 for offset in offsets)):
-                    raise ValueError("Target manifest falls outside the common camera travel")
+                    raise ValueError(f"The camera cannot reach target {name} with this camera offset: it is outside "
+                                     "the common camera travel. "
+                                     + ("Save and print a new target sheet." if self.target_medium == "paper"
+                                        else "Make a new target plate, or check the offset."))
         if len(set(positions.values())) != len(positions):
             raise ValueError("Target manifest must use five distinct positions")
         if self.mode == "backlash":
             if not 0.1 <= self.approach_mm <= 100:
                 raise ValueError("Backlash approach distance must be between 0.1 and 100 mm")
             for coord, offset, (lo, hi) in zip(positions["M"], self.first.offset, settings.printer.travel):
-                if not lo + 4 + self.approach_mm <= coord + offset <= hi - 4 - self.approach_mm:
+                if not self.start_centred and not lo + 4 + self.approach_mm <= coord + offset <= hi - 4 - self.approach_mm:
                     raise ValueError("Backlash approach exceeds camera travel. Reduce the approach distance.")
         return dict(document, targets=positions)
 
@@ -397,7 +482,11 @@ def _rotation_change(reference, pose):
 
 
 class OpticalRun:
-    def __init__(self, plan, settings, folder, cancel, status, checkpoint, *, link=None, preview=None):
+    def __init__(self, plan, settings, folder, cancel, status, checkpoint, *, link=None, preview=None,
+                 ring=None):
+        self.ring = ring                    # LED ring for the automatic exposure (focusfield.exposure.adjust)
+        self.exposure_us = plan.exposure_us
+        self.turn = np.eye(2)               # sheet axes -> printer X/Y axes (paper: measured by _locate_sheet)
         self.preview = preview or (lambda gray: None)
         self.attempted = self.missed = 0
         self.reported = None
@@ -454,12 +543,15 @@ class OpticalRun:
             with DeviceLease("printer"):
                 remote = print_targets(self.link, gcode, name, self.cancel, self.status)
             self.files.save(print_file=remote)
-        target_setup = ("Tape the trimmed sheet flat, align it with the bed axes at the marked coordinates, "
+        target_setup = ("The camera is above the centre cross: leave it there and do not push the head. The trimmed "
+                        "sheet is taped flat and its front faces the door. " if self.plan.start_centred else "Tape the trimmed sheet flat, align it with the bed axes at the marked coordinates, "
                         "and frame the centre cross and all four squares. Measure work distance to the paper. "
                         if paper else "Verify the target plate and measure work distance to the top of a cross. ")
-        pitch = self.checkpoint(target_setup + "Mount the camera rigidly on the head. Verify stable bed temperature, "
+        pitch = self.checkpoint(target_setup + ("" if self.plan.start_centred else "Mount the camera rigidly on the head. ")
+                                + "Verify stable bed temperature, "
                                 "referenced Z and clearance for X/Y moves and homing. "
-                                "Enter the measured centre-to-centre pitch of the squares at M.",
+                                "Enter the measured distance between the centres of the small squares around the "
+                                "centre cross.",
                                 request_pitch=True)
         if pitch is None or not np.isfinite(pitch).all() or min(pitch) <= 0:
             raise ValueError("Measured M square pitch is required before camera motion")
@@ -501,9 +593,7 @@ class OpticalRun:
         import gantry_controls
         gantry_controls.keep_link_open()    # opening the port sometimes restarts the printer (macOS)
         plan = self.plan
-        recipe = SimpleNamespace(pixel_format="RGB8", exposure_us=plan.exposure_us,
-                                 gain=plan.gain, discard_frames=2)
-        self.camera = CameraAdapter(recipe)
+        self.camera = CameraAdapter(CameraRecipe(self.exposure_us, plan.gain))
         self.camera.cancel = self.cancel
         self.guard = FrameGuard()
         self.motion = PrinterMotion(self.cancel, xy_speed_mm_s=self.speed, dock=self.settings.dock,
@@ -549,6 +639,95 @@ class OpticalRun:
             self.motion.execute(Step(MOVE, (x, y, low)), (x, y, low), low)
             self.parked_z = low
 
+    def _take_centre(self):
+        """The head stands where the operator centred the camera on M: everything is measured from
+        there, so neither the camera offset nor the exact place of the sheet has to be known."""
+        if self.motion is None:
+            head = tuple(sum(limits) / 2 for limits in self.settings.printer.travel)
+        else:
+            head = self.motion.position()[:2]
+        offset = tuple(round(at - bed, 3) for at, bed in zip(head, self.positions["M"]))
+        plan = replace(self.plan, first=replace(self.plan.first, offset=offset))
+        try:
+            replace(plan, start_centred=False).layout(self.settings)
+        except ValueError as error:
+            raise ValueError(f"The run cannot start from here. The printer reports the head at X{head[0]:.1f} "
+                             f"Y{head[1]:.1f}. If that is not where it stands, the printer restarted or was not homed: "
+                             "home it without the camera. Otherwise tape the sheet closer to the middle of the bed. "
+                             f"({error})") from None
+        self.plan = plan
+        self.files.save(plan=asdict(plan), centred_start=dict(head_xy_mm=head, offset_mm=offset))
+        if self.motion is not None:
+            # The reported position is real (confirmed at Start), and the head may stand in front of
+            # the sensor holder: the first homing must drive right of it first too.
+            self.motion.homed = True
+
+    def _locate_sheet(self, phase, pose):
+        """Measure how the sheet is turned relative to the printer's X and Y, and where M really is.
+
+        The photos give the head's position in the sheet's own axes, however the camera is turned on
+        the head. Two known moves, one per axis, give the angle between those axes and the printer's."""
+        mount, centre = self.plan.first, self.positions["M"]
+        steps, seen = [(0.0, 0.0)], []
+        while len(seen) < 3:
+            step = steps[len(seen)]
+            crosses = self._capture(phase, mount, "M", 0, 0, "locate",
+                                    at=tuple(value + delta for value, delta in zip(centre, step)))
+            if not crosses:
+                raise ValueError(f"The centre cross was not detected while measuring the sheet's rotation ({self.light})")
+            seen.append(np.mean([optical_xy(cross, pose, self.lens) for cross, _ in crosses], axis=0))
+            if len(seen) == 1:              # as far as the whole cross stays in view, whichever way it goes
+                short_side = min(self.lens.image_size_px) / 2 / self.lens.camera_matrix[0][0]
+                room = (pose.camera_center_perpendicular_distance_mm * short_side - CROSS_LENGTH / 2 - 1
+                        - float(np.linalg.norm(seen[0])))
+                length = round(min(LOCATE_STEP_MM, room), 2)
+                if length < LOCATE_MIN_STEP_MM:
+                    raise ValueError("The centre cross is too close to the edge of the image to measure how the sheet "
+                                     "is turned. Centre the camera better, or lower the bed for photos.")
+                steps += [(length, 0.0), (0.0, length)]
+        moved, commanded = np.array(seen[1:]) - seen[0], np.array(steps[1:])
+        # Best rotation from sheet to printer axes over both moves.
+        angle = np.arctan2(np.sum(moved[:, 0] * commanded[:, 1] - moved[:, 1] * commanded[:, 0]),
+                           np.sum(moved * commanded))
+        turn = np.array([[np.cos(angle), -np.sin(angle)], [np.sin(angle), np.cos(angle)]])
+        error = float(np.linalg.norm(moved @ turn.T - commanded, axis=1).max())
+        if error > LOCATE_TOLERANCE * length:
+            raise ValueError(f"The centre cross does not move in the photos as the head does ({error:.1f} mm off in a "
+                             f"{length:g} mm move). Check the distance between the small squares, the lens "
+                             "calibration and that the sheet and camera are fixed.")
+        # The camera looks at seen[0] from the cross: aim it at the cross itself from now on.
+        offset = tuple(round(value, 3) for value in (np.array(mount.offset) - turn @ seen[0]).tolist())
+        positions = {name: tuple((np.array(centre) + turn @ (np.array(xy) - centre)).tolist())
+                     for name, xy in self.positions.items()}
+        degrees = float(np.degrees(angle))
+        plan = replace(self.plan, first=replace(mount, offset=offset))
+        self._check_reach(plan, positions, degrees)
+        self.plan, self.positions, self.turn = plan, positions, turn
+        self.files.save(plan=asdict(plan), sheet=dict(rotation_deg=degrees, offset_mm=offset, move_error_mm=error,
+                                                      targets=positions))
+        self.status(f"{phase} · The sheet is turned {degrees:+.2f}°: corrected")
+
+    def _check_reach(self, plan, positions, degrees):
+        """Every stop of the run on the turned sheet, before driving to any of them."""
+        if plan.mode == "backlash":
+            x, y = positions["M"]
+            d = plan.approach_mm
+            stops = {"the approach to M": ((x - d, y), (x + d, y), (x, y - d), (x, y + d))}
+        else:
+            stops = {f"target {name}": (positions[name],) for name in ("P", "Q", "M")}
+        for name, points in stops.items():
+            for point in points:
+                if not all(low <= value + shift <= high for mount in plan.mounts
+                           for value, shift, (low, high) in zip(point, mount.offset, self.settings.printer.travel)):
+                    raise ValueError(f"The sheet is turned {degrees:+.1f}°, so the camera cannot reach {name}. Tape it "
+                                     "straighter and closer to the middle of the bed.")
+        if plan.mode == "protocol":
+            plan._check_mounted(self.settings, positions)
+
+    def _xy(self, cross, pose):
+        """Head position relative to the target, in mm along the printer's X and Y."""
+        return self.turn @ optical_xy(cross, pose, self.lens)
+
     def _go(self, mount, target, *, clearance=False):
         return self._move_to(mount, self.positions[target], clearance=clearance)
 
@@ -576,11 +755,12 @@ class OpticalRun:
                                              clearance_z_mm=max(self.plan.clearance_z, self.settings.dock.pickup[2])
                                              if self.mounted else self.plan.clearance_z))
 
-    def _capture(self, phase, mount, target, cycle, remount, purpose, *, frame_count=None, direction=""):
+    def _capture(self, phase, mount, target, cycle, remount, purpose, *, frame_count=None, direction="",
+                 at=None):
         self.status(f"{phase} · {target} · {direction or purpose}" + (f" · cycle {cycle}" if cycle else "")
                     + (f"\n{self.missed} of {self.attempted} readings so far had no usable target detection. "
                        "Check framing, focus and light." if self.missed else ""))
-        x, y, z = self._go(mount, target)
+        x, y, z = self._go(mount, target) if at is None else self._move_to(mount, at)
         if not self.plan.simulate and self.cancel.wait(self.plan.settle_s):
             self._check()
         after = time.monotonic_ns()
@@ -619,6 +799,22 @@ class OpticalRun:
                 observations.append((cross, markers))
         return observations
 
+    def _set_light(self, phase, mount):
+        """Set the exposure at M once per camera mount, then leave it alone: every compared photo has
+        the same light. A result outside the band is recorded and the run goes on: detection decides."""
+        if self.plan.simulate or not self.plan.auto_light:
+            return
+        self.status(f"{phase} · Setting the exposure at the centre target")
+        self._go(mount, "M")
+        if self.cancel.wait(self.plan.settle_s):
+            self._check()
+        result = adjust(self.camera, LightTarget.from_settings(self.settings.lighting), self.ring,
+                        check_abort=self._check)
+        self.exposure_us = result["exposure_us"]
+        self.files.manifest.setdefault("light", []).append(dict(phase=phase, **result))
+        self.files.save()
+        self.status(f"{phase} · {describe(result)}")
+
     def _pose(self, phase, mount, remount):
         images = self._capture(phase, mount, "M", 0, remount, "pose", frame_count=max(MIN_POSE_FRAMES, self.plan.frames))
         if not images:
@@ -634,7 +830,7 @@ class OpticalRun:
                     frame_poses.append(target_pose(markers, self.pitch, self.lens))
                 except ValueError:
                     continue
-            xy = np.array([optical_xy(cross, pose, self.lens) * 1000 for cross, _ in images])
+            xy = np.array([self._xy(cross, pose) * 1000 for cross, _ in images])
             return pose, frame_poses, summarize(xy - xy.mean(axis=0), max(MIN_POSE_FRAMES, self.plan.frames)), ""
         except ValueError as error:
             return None, [], None, str(error)
@@ -643,7 +839,7 @@ class OpticalRun:
         obs = self._capture(phase, mount, target, cycle, remount, purpose, direction=direction)
         result = None
         if len(obs) >= (self.plan.frames + 1) // 2:
-            result = np.mean([optical_xy(cross, pose, self.lens) for cross, _ in obs], axis=0)
+            result = np.mean([self._xy(cross, pose) for cross, _ in obs], axis=0)
         group = "CD" if phase in ("C", "D") else "AB"
         if purpose == "reference" and result is not None:
             self.references[group, target] = result
@@ -709,7 +905,9 @@ class OpticalRun:
                 if pose is not None:
                     shift = np.subtract(pose.axis_intersection_chart_xy_mm,
                                         reference.axis_intersection_chart_xy_mm) * (1000, -1000)
+                    shift = self.turn @ shift
                     angles = _rotation_change(reference, pose)
+                    angles[:2] = (self.turn @ angles[:2]).tolist()
                     record.update(rotation_delta_deg=angles, axis_shift_um=shift.tolist(),
                                   angle_exceeds_baseline_noise=(None if reference_noise is None else
                                                                 float(np.linalg.norm(angles)) > reference_noise),
@@ -783,13 +981,20 @@ class OpticalRun:
             self.files.save(state="running", lens_intrinsics=asdict(self.lens))
             self._plate()
             with self._hardware():
+                if plan.start_centred:
+                    self._take_centre()
+                    plan = self.plan
                 phase = {"pilot": "Pilot", "backlash": BACKLASH_PHASE}.get(plan.mode, "A")
                 self._home(phase, "before first cycle")
+                self._set_light(phase, plan.first)
                 pose, frames, stationary, error = self._pose(phase, plan.first, 0)
                 if pose is None:
                     raise ValueError(f"Centre target pose failed: {error} ({self.light})")
                 self.files.save(first_pose=asdict(pose), stationary_frames=[asdict(p) for p in frames],
                                 first_stationary_xy=stationary)
+                if plan.locates_sheet:
+                    self._locate_sheet(phase, pose)
+                    plan = self.plan
                 if plan.mode == "backlash":
                     self._backlash(pose)
                 elif plan.mode == "baseline" and plan.trial_speeds:
@@ -806,6 +1011,7 @@ class OpticalRun:
                     "entered camera offset, work distance and clearance. " + KEEP_STILL + MOUNTED_CHECK)
                 with self._hardware():
                     self._home("C", "before centre pose")
+                    self._set_light("C", plan.assembled)
                     pose, frames, stationary, error = self._pose("C", plan.assembled, 0)
                     if pose is None:
                         raise ValueError(f"C reference pose failed: {error}")
@@ -852,12 +1058,27 @@ def summarize(values, expected):
     return result
 
 
+def setup_notes(files):
+    """Report lines about the setup that limits the numbers."""
+    pitch = files.manifest.get("measured_marker_pitch_mm")
+    notes = []
+    if pitch is not None and tuple(pitch) == (MARKER_PITCH, MARKER_PITCH):
+        notes.append(f"Square distance: {MARKER_PITCH:g}, {MARKER_PITCH:g} mm, the design value. If it was not measured on "
+                     "the printed target, the scale of every result has the print's scale error.")
+    if "sheet" in files.manifest:
+        notes.append(f"The sheet was turned {files.manifest['sheet']['rotation_deg']:+.2f}° on the bed. The targets were "
+                     "followed there and all results are along the printer's X and Y.")
+    notes.extend(f"Light in {light['phase']}: {describe(light)}" for light in files.manifest.get("light", []))
+    return [line for note in notes for line in (note, "")]
+
+
 def write_backlash_report(files):
     plan = files.manifest["plan"]
     text = ["# Camera XY backlash at M", "", f"Session: {files.manifest['state']}",
             f"Measurement quality: {quality_text(files.manifest['measurement_quality'])}", ""]
     if plan["simulate"]:
         text.extend(("Simulation with generated images and synthetic reversal offsets.", ""))
+    text.extend(setup_notes(files))
     for axis, stats in files.manifest["backlash"].items():
         count = f"{stats['valid_pairs']}/{stats['expected_pairs']} valid pairs"
         if "backlash_um" in stats:
@@ -889,6 +1110,7 @@ def write_report(files, results):
             f"Settling: {files.manifest['plan']['settle_s']:g} s", ""]
     if files.manifest["plan"]["simulate"]:
         text.extend(("Simulation with generated images.", ""))
+    text.extend(setup_notes(files))
     for label, key in (("A stationary", "first_stationary_xy"), ("C stationary", "c_stationary_xy")):
         stationary = files.manifest.get(key, {})
         if "sd_xy_um" in stationary:

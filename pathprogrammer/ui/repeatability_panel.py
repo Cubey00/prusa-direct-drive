@@ -100,7 +100,8 @@ class RepeatabilityWorker(QThread):
 class RepeatabilityPanel(QWidget):
     activeChanged = Signal(bool)
 
-    def __init__(self, runs_folder, prepare_run, parent=None, *, printer_link=lambda: None):
+    def __init__(self, runs_folder, prepare_run, parent=None, *, printer_link=lambda: None, **camera_options):
+        """camera_options: passed on to OpticalRepeatabilityPanel (settings, profiles, lighting...)."""
         super().__init__(parent)
         self.prepare_run = prepare_run
         self.worker = None
@@ -225,7 +226,7 @@ class RepeatabilityPanel(QWidget):
         layout.addLayout(buttons)
         layout.addWidget(self.status)
         self._saved_sequence = self._sequence_data()
-        self.optical = OpticalRepeatabilityPanel(runs_folder, prepare_run, printer_link)
+        self.optical = OpticalRepeatabilityPanel(runs_folder, prepare_run, printer_link, **camera_options)
         self.modes = QTabWidget()
         self.modes.addTab(manual, "Dial gauges")
         self.modes.addTab(self.optical, "Camera XY")

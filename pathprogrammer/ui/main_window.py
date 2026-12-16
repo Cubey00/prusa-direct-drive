@@ -244,6 +244,8 @@ class MainWindow(QMainWindow):
         self.repeatability = RepeatabilityPanel(
             self.runs_folder, self._prepare_repeatability,
             printer_link=lambda: link_from_settings(self.settings) if self.printer.configured() else None,
+            settings=self.settings, profiles=self.sensor_profiles, lighting=self.photo.lighting,
+            profiles_busy=lambda: any(panel.thread is not None for panel in self._focusfield_panels),
         )
         self.repeatability.activeChanged.connect(self._repeatability_activity)
         self._close_after_repeatability = False
