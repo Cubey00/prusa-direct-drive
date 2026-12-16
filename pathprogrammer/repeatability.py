@@ -174,6 +174,7 @@ class PrinterMotion:
     def open(self):
         import gantry_controls as gc
 
+        gc.keep_link_open()    # share one USB port across dial and Camera XY runs, as in Focus-Field
         gc.connect()
         self.opened = True
         gc.send_gcode(f"M84 S{gc.XY_HOLD_S}", cancel=self.cancel)
@@ -249,6 +250,11 @@ class PrinterMotion:
         try:
             if abort:
                 gc.motionstop()
-            gc.send_gcode(f"M84 S{gc.XY_HOLD_S if self.hold else 120}", timeout=2)
-        finally:
+            # send_gcode auto-connects. Never reopen a lost port just to restore the motor timer.
+            if gc._connected():
+                gc.send_gcode(f"M84 S{gc.XY_HOLD_S if self.hold else 120}", timeout=2)
+        except Exception:
+            gc.disconnect(force=True)    # a failed stop or missing reply leaves the link out of sync
+            raise
+        else:
             gc.disconnect()
