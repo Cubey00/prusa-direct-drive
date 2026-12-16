@@ -8,6 +8,7 @@ can safely go.
 import atexit
 import contextlib
 import errno
+import sys
 import os, queue, re, socket, tempfile, threading, time
 
 import serial
@@ -173,6 +174,49 @@ def busy_text():
     return "; ".join(parts) or "an earlier command"
 
 
+class _MacPrinterSerial(serial.Serial):
+    """Space out pySerial's macOS setup calls without changing baud, DTR or RTS.
+
+    The Core One stopped answering on endpoint zero twice during open. A normal open
+    took ~15 ms, both failures took ~4 s. The gaps are experimental. A stall inside
+    macOS open itself is visible here only after the system call returns.
+    """
+
+    def open(self):
+        self._opening_since = time.monotonic()
+        super().open()
+
+    def _setup_step(self, step, *, pause=True):
+        if self.is_open:  # pySerial also uses these hooks for later setting changes
+            return
+        elapsed = time.monotonic() - self._opening_since
+        serial_log("*", f"USB setup +{elapsed:.3f}s: {step}")
+        if elapsed >= 2.0:
+            # Raising inside pySerial's POSIX open closes the descriptor before any G-code.
+            raise PrinterError(f"USB setup stalled at {step} ({elapsed:.1f} s). The printer may have "
+                               "restarted. Verify homing and Z before retrying.")
+        if pause:
+            time.sleep(0.05)
+
+    def _reconfigure_port(self, *args, **kwargs):
+        self._setup_step("macOS open")
+        super()._reconfigure_port(*args, **kwargs)
+        self._setup_step("serial settings")
+
+    def _update_dtr_state(self):
+        # pySerial tolerates EINVAL/ENOTTY on modem controls. Still check for a stall.
+        try:
+            super()._update_dtr_state()
+        finally:
+            self._setup_step("DTR")
+
+    def _update_rts_state(self):
+        try:
+            super()._update_rts_state()
+        finally:
+            self._setup_step("RTS", pause=False)
+
+
 def connect():
     global _ser, _device_lease
     with _lock, activity("connecting to the printer over USB"):
@@ -182,7 +226,9 @@ def connect():
         lease = DeviceLease("printer").acquire()
         try:
             _closing.clear()
-            _ser = serial.Serial(port, BAUD, timeout=1)
+            mac_usb = sys.platform == "darwin" and port.startswith(("/dev/cu.usbmodem", "/dev/tty.usbmodem"))
+            transport = _MacPrinterSerial if mac_usb else serial.Serial
+            _ser = transport(port, BAUD, timeout=1)
             _resync_due.clear()           # a new port has no stale replies
             serial_log("*", f"USB port {port} opened")
             time.sleep(CONNECT_SETTLE)    # let the printer finish its serial handshake

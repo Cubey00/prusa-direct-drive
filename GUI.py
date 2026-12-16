@@ -17,7 +17,7 @@ from PIL import Image, ImageTk
 from gantry_controls import (MotionController, force_guard, home, motionstop, _stop, enable_metrics,
                              disconnect, move_absolute, _quickstop as quickstop, _lock as gantry_lock,
                              home_xy, send_gcode, read_position, bed_up_refusal, busy_text, XY_HOLD_S, high_guard,
-                             telemetry_problem)
+                             telemetry_problem, _connected)
 import dock
 import machine_settings
 from machine_settings import SETTINGS
@@ -1295,7 +1295,8 @@ class App:
     def on_close(self):
         if gantry_lock.acquire(blocking=False):      # give the X/Y idle release back (home_xy kept them on)
             try:                                     # ... unless the sensor is on: then the head must stay homed
-                send_gcode("M84 S120" if dock.sensor_in_holder() else f"M84 S{XY_HOLD_S}", timeout=2)
+                if _connected():                     # never reopen a failed USB connection on exit
+                    send_gcode("M84 S120" if dock.sensor_in_holder() else f"M84 S{XY_HOLD_S}", timeout=2)
             except Exception:
                 pass
             finally:

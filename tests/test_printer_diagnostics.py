@@ -189,6 +189,7 @@ def transport(monkeypatch):
     factory = Mock(return_value=connection)
     ports = Mock(return_value=[])
     monkeypatch.setattr(gc.serial, "Serial", factory)
+    monkeypatch.setattr(gc, "_MacPrinterSerial", factory)
     monkeypatch.setattr(gc.list_ports, "comports", ports)
     monkeypatch.setattr(gc, "PORT_OVERRIDE", None)
     monkeypatch.setattr(gc, "_ser", None)
