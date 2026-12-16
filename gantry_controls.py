@@ -348,6 +348,34 @@ LINK_LOST = ("The USB connection to the printer was lost (did the printer restar
              "cable loose?). It reconnects by itself on the next command: try again.")
 
 
+def check_idle_link():
+    """Between commands, on a link that stays open: read and log what the printer sent by itself, and
+    notice a restart. Moves made on the printer's own screen also send text over USB; nobody reads it
+    while the app waits for the operator. Returns False when the link is gone (then it is closed, so
+    nothing silently talks to a restarted printer). Never waits: a running command reads for itself."""
+    if not _lock.acquire(blocking=False):
+        return True
+    try:
+        ser = _ser
+        if ser is None or not ser.is_open:
+            return False
+        try:
+            port = getattr(ser, "port", None)
+            if port and port.startswith("/dev/") and not os.path.exists(port):
+                raise OSError("the USB port disappeared")
+            waiting = ser.in_waiting
+            if waiting:
+                for line in ser.read(waiting).decode("utf-8", errors="replace").splitlines():
+                    if line.strip():
+                        serial_log("<", f"(unasked) {line.strip()}")
+        except (serial.SerialException, OSError) as e:
+            _drop_link(e)
+            return False
+        return True
+    finally:
+        _lock.release()
+
+
 def _drop_link(err):
     """The USB link broke under us (printer restarted, cable, Windows reset the port): Windows then
     answers every write with 'the device does not recognize the command'. Close the dead port and

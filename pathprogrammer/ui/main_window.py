@@ -258,10 +258,7 @@ class MainWindow(QMainWindow):
         )
         self.guided_repeatability.activeChanged.connect(
             lambda active: self._repeatability_activity(active, self.guided_repeatability))
-        jog = self.guided_repeatability.jog
-        jog.connection_requested.connect(self._toggle_manual_connection)
-        jog.jog_requested.connect(self._manual_jog)
-        jog.stop_requested.connect(self._stop_manual_jog)
+        self.guided_repeatability.session.in_use = lambda: self._other_tab_active
         self.photo.frameReady.connect(self.guided_repeatability.on_live_frame)
         self.photo.stateChanged.connect(self.guided_repeatability.on_live_state)
         self._close_after_repeatability = False
@@ -269,7 +266,6 @@ class MainWindow(QMainWindow):
         self._repeatability_physical = False
         self.printer_controls = PrinterControls()
         self._printer_controls_open = False
-        self._jogging_tab_open = None       # the tab with jog buttons in front, or None
         self.printer_controls.connection_requested.connect(self._toggle_manual_connection)
         self.printer_controls.jog_requested.connect(self._manual_jog)
         self.printer_controls.stop_requested.connect(self._stop_manual_jog)
@@ -674,6 +670,7 @@ class MainWindow(QMainWindow):
     def _manual_printer_busy(self):
         status = self.printer.status
         return (self._focusfield_hardware_active or self._repeatability_active is not None or
+                self.guided_repeatability.session.busy or
                 self.thread is not None or self.autocal.active or self._proc is not None or
                 self._seq is not None or self._measuring not in (None, MANUAL_JOG) or
                 self.printer._busy or (status is not None and status.active) or
@@ -698,17 +695,12 @@ class MainWindow(QMainWindow):
         if moving and not running:
             self._measure_done("The printer connection closed during the jog.", "error")
             moving = False
-        starting = running and not connected and not failed
-        changed = starting != self.guided_repeatability.jog.starting
-        for controls in (self.printer_controls, self.guided_repeatability.jog):
-            controls.refresh(connected=connected, starting=starting, failed=failed,
-                             moving=moving, blocked=self._manual_printer_busy(), force=self._manual_force())
-        if changed:
-            self.guided_repeatability.refresh()
+        self.printer_controls.refresh(connected=connected, starting=running and not connected and not failed,
+                                      failed=failed, moving=moving, blocked=self._manual_printer_busy(),
+                                      force=self._manual_force())
 
     def _manual_status(self, text):
         self.printer_controls.status.setText(text)
-        self.guided_repeatability.jog.status.setText(text)
 
     def _toggle_manual_connection(self):
         if self._measuring or self._manual_printer_busy():
@@ -2852,8 +2844,7 @@ class MainWindow(QMainWindow):
         if kind == "status" and self._measuring == MANUAL_JOG:
             self._manual_status(msg.get("message", ""))
             return
-        if kind == "status" and not msg.get("ok") and (self.printer_controls.isVisible()
-                                                      or self.guided_repeatability.jog.isVisible()):
+        if kind == "status" and not msg.get("ok") and self.printer_controls.isVisible():
             self._manual_status(msg.get("message", ""))
         if self.autocal.active:
             self.autocal.on_message(msg)
@@ -3165,17 +3156,17 @@ class MainWindow(QMainWindow):
     @property
     def _other_tab_active(self):
         """Another tab owns the printer. Asked again wherever a delayed step of this tab resumes."""
-        return self._focusfield_hardware_active or self._repeatability_active is not None
+        return (self._focusfield_hardware_active or self._repeatability_active is not None
+                or self.guided_repeatability.session.busy)
 
     def _tab_changed(self, index):
         panel = self.centralWidget().widget(index)
         on_printer_controls = panel is self.printer_controls
-        jogging_tab = on_printer_controls or panel is self.guided_repeatability
-        if self._jogging_tab_open and not (jogging_tab and panel is self._jogging_tab_open):
+        if panel is not self.guided_repeatability:
+            self.guided_repeatability.session.stop()
+        if self._printer_controls_open and not on_printer_controls:
             self._stop_manual_jog()
             self.server.end_manual_jog()
-        self._jogging_tab_open = panel if jogging_tab else None
-        if self._printer_controls_open and not on_printer_controls:
             self.photo.place_live_controls()
         elif on_printer_controls:
             self.photo.place_live_controls(self.printer_controls.camera_layout)
@@ -3186,7 +3177,8 @@ class MainWindow(QMainWindow):
     def focusfield_task_blocker(self, source):
         if any(panel is not source and panel.hardware_active for panel in self._focusfield_panels):
             return "The Camera focus tab is using the hardware."
-        if (self._repeatability_active is not None or self.thread is not None or self._measuring or self._proc
+        if (self._repeatability_active is not None or self.guided_repeatability.session.busy
+                or self.thread is not None or self._measuring or self._proc
                 or self._seq is not None):
             return "Finish the current printer operation first."
         if self.autocal.active or self.server.is_running() or self.printer._busy:
@@ -3207,6 +3199,8 @@ class MainWindow(QMainWindow):
         """camera: the guided tab, which always measures with the camera."""
         if self._repeatability_active is not None:
             return "Another repeatability test is running."
+        if self.guided_repeatability.session.busy:
+            return "Wait for the guided repeatability tab to finish with the printer."
         if self.thread is not None or self._measuring or self._proc or any(
                 panel.thread is not None for panel in self._focusfield_panels):
             return "Finish the current operation before starting a repeatability test."
@@ -3292,6 +3286,7 @@ class MainWindow(QMainWindow):
                 return
             self.plates.shutdown()
         self._stop_manual_jog()
+        self.guided_repeatability.session.shutdown()
         self._manual_refresh_timer.stop()
         self.printer.shutdown()
         printer_watch.stop_usb_watch()

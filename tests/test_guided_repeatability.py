@@ -2,6 +2,7 @@
 import json
 import os
 import threading
+import time
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -9,21 +10,53 @@ from unittest.mock import Mock
 import numpy as np
 import pytest
 from PySide6.QtCore import QSettings
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QMessageBox
 
 import dock
+import gantry_controls
 import machine_settings
 from pathprogrammer import optical_repeatability
-from pathprogrammer.ipc import MANUAL_JOG
 from pathprogrammer.ui import guided_repeatability_panel, main_window, optical_repeatability_panel
 from pathprogrammer.ui.guided_repeatability_panel import Step
 from pathprogrammer.ui.main_window import MainWindow
+from pathprogrammer.ui.printer_session import jog_refusal
 from pathprogrammer.ui.sensor_profiles import SensorProfiles
 from pathprogrammer.repeatability_history import ORDER, read_history, suggest
 
 
+class FakePort:
+    """gantry_controls with a printer behind it: counts the opens and records what moves."""
+
+    def __init__(self, monkeypatch):
+        self.is_open = self.restarts_on_open = False
+        self.opens, self.moves, self.at = 0, [], [100.0, 140.0, 100.0]
+
+        def connect():
+            if not self.is_open:
+                self.opens += 1
+                if self.restarts_on_open:
+                    raise gantry_controls.PrinterError("USB setup stalled")
+                self.is_open = True
+
+        def move(dx=0.0, dy=0.0, dz=0.0, **kwargs):
+            self.moves.append((dx, dy, dz))
+            self.at = [a + d for a, d in zip(self.at, (dx, dy, dz))]
+
+        for name, value in dict(connect=connect, _connected=lambda: self.is_open, check_idle_link=lambda: self.is_open,
+                                disconnect=lambda *a, **k: setattr(self, "is_open", False), move_relative=move,
+                                send_gcode=lambda *a, **k: "ok", motionstop=lambda: None, _quickstop=lambda: None,
+                                read_position=lambda **k: tuple(self.at)).items():
+            monkeypatch.setattr(gantry_controls, name, value)
+
+
 @pytest.fixture
-def window(qtbot, tmp_path, monkeypatch, verified_optical_fixture):
+def port(monkeypatch):
+    return FakePort(monkeypatch)
+
+
+@pytest.fixture
+def window(qtbot, tmp_path, monkeypatch, verified_optical_fixture, port):
     lens = optical_repeatability._simulated_lens()
     monkeypatch.setattr(optical_repeatability.LensCalibration, "load", staticmethod(lambda path: lens))
     lens_file = tmp_path / "lens.json"
@@ -55,6 +88,19 @@ def choose(panel, mode):
     panel.mode.setCurrentIndex(panel.mode.findData(mode))
 
 
+def settle(panel):
+    """Wait for the connection's task, as the operator would."""
+    deadline = time.monotonic() + 5
+    while panel.session.busy and time.monotonic() < deadline:
+        QTest.qWait(5)
+    assert not panel.session.busy
+
+
+def connect(panel):
+    panel.connect_btn.click()
+    settle(panel)
+
+
 def walk_to_review(panel, sheet):
     """Do what every step asks; a step never lets go before that."""
     asked = []
@@ -72,8 +118,12 @@ def walk_to_review(panel, sheet):
     step(Step.SHEET, lambda: panel.plate.setText(str(sheet)), lambda: panel.pitch.setText("11.95, 12.02"),
          lambda: panel.sheet_ok.setChecked(True))
     step(Step.SETTINGS)
+    if not panel.session.connected:
+        assert not panel.homed_ok.isEnabled() and "before you home" in panel.blocker()      # the port opens first
+        connect(panel)
     step(Step.MOUNT, *(lambda box=box: box.setChecked(True) for box in
                        (panel.holder_ok, panel.homed_ok, panel.mounted_ok, panel.placed_ok)))
+    settle(panel)
     step(Step.CENTRE, lambda: panel.centred_ok.setChecked(True))
     assert panel.step is Step.REVIEW
     return asked
@@ -207,55 +257,130 @@ def test_speeds_are_needed_to_compare_them(window):
     assert panel._plan().trial_speeds == ()
 
 
-def test_stalled_printer_open_invalidates_guided_setup(window, sheet, monkeypatch):
+def test_one_connection_from_before_homing_to_the_run(window, sheet, port):
     panel = window.guided_repeatability
-    walk_to_review(panel, sheet)  # the printer's own controls need no app connection
+    walk_to_review(panel, sheet)
+    assert port.opens == 1 and panel.session.connected
+    assert panel.start.isEnabled()
+
+
+def test_connection_made_by_camera_focus_is_used(window, port):
+    gantry_controls.keep_link_open()
+    gantry_controls.connect()
+    panel = window.guided_repeatability
+    panel._show_step(Step.MOUNT)
+    assert panel.session.connected and panel.homed_ok.isEnabled() and port.opens == 1
+
+
+def test_restart_while_connecting_costs_no_setup(window, port):
+    panel = window.guided_repeatability
+    panel._show_step(Step.MOUNT)
+    port.restarts_on_open = True
+    connect(panel)
+    assert "USB setup stalled" in panel.status.text() and not panel.homed_ok.isEnabled()
+    assert panel.step is Step.MOUNT and not gantry_controls.link_kept_open()
+    port.restarts_on_open = False
+    connect(panel)
+    assert panel.homed_ok.isEnabled() and panel.status.text() == ""
+
+
+def test_lost_connection_forgets_the_setup(window, sheet, port):
+    panel = window.guided_repeatability
+    walk_to_review(panel, sheet)
+    panel.session.check()
+    with pytest.MonkeyPatch.context() as gone:
+        gone.setattr(gantry_controls, "check_idle_link", lambda: False)
+        panel.session.in_use = lambda: True         # a run notices it by itself
+        panel.session.check()
+        assert panel.step is Step.REVIEW and panel.homed_ok.isChecked()
+        panel.session.in_use = lambda: False
+        panel.session.check()
+    assert panel.step is Step.MOUNT and not panel.homed_ok.isChecked() and not panel.centred_ok.isChecked()
+    assert "may have restarted" in panel.status.text() and not panel.session.connected
+
+
+def test_start_needs_the_connection_and_a_believable_height(window, sheet, port):
+    panel = window.guided_repeatability
+    walk_to_review(panel, sheet)
+    panel.connect_btn.click()                       # disconnected by the operator
+    assert not panel.start.isEnabled() and "Connect the printer again" in panel.blocker()
+    connect(panel)
+    assert panel.step is Step.REVIEW and panel.start.isEnabled()        # nothing moved: the setup stands
+    panel.connect_btn.click()
+    port.at = [201.0, -19.0, 0.0]                   # what the printer says after a restart
+    connect(panel)
+    assert panel.step is Step.MOUNT and not panel.homed_ok.isChecked() and "Z 0.00" in panel.status.text()
+
+
+def test_failed_calibrator_connection_also_forgets_the_setup(window, sheet):
+    panel = window.guided_repeatability
+    walk_to_review(panel, sheet)
+    window.on_calibrator_message({"type": "printer_ready", "ok": False, "message": "USB setup stalled"})
+    assert panel.step is Step.MOUNT and not panel.homed_ok.isChecked()
+    assert window._printer_ready is False
+
+
+def test_camera_is_centred_from_the_tab(window, sheet, port):
+    panel = window.guided_repeatability
+    walk_to_review(panel, sheet)
     panel.back()
-    assert panel.step is Step.CENTRE and panel.next_btn.isEnabled()
-    jog = Mock()
-    with monkeypatch.context() as link:
-        link.setattr(window.server, "conn", object())
-        link.setattr(window.server, "is_running", lambda: True)
-        link.setattr(window.server, "manual_jog", jog)
-        window.on_calibrator_message({"type": "hello"})
-        window._refresh_printer_controls()
-        assert not panel.next_btn.isEnabled() and not panel.jog.connected
-        assert panel.jog.connect_button.text() == "Connecting…"
-        assert not any(button.isEnabled() for button in panel.jog.buttons.values())
-        window._manual_jog("x", 1, 100)
-        jog.assert_not_called()
-        window.on_calibrator_message({"type": "printer_ready", "ok": False, "message": "USB setup stalled"})
-        assert panel.step is Step.MOUNT and not panel.next_btn.isEnabled()
-        assert not panel.homed_ok.isChecked() and not panel.centred_ok.isChecked()
-        assert "USB setup stalled" in panel.status.text()
-        assert window.printer_controls.connection.text() == "Connection failed"
-        assert not any(button.isEnabled() for button in panel.jog.buttons.values())
-
-
-def test_camera_is_centred_from_the_tab(window, monkeypatch):
-    panel = window.guided_repeatability
-    panel._show_step(Step.CENTRE)
     panel.on_live_frame(np.full((60, 80, 3), 127, np.uint8))
     assert panel.view.isVisible() and not panel.view.pixmap().isNull()
-    jog, ended = Mock(return_value=True), Mock(return_value=True)
-    monkeypatch.setattr(window.server, "manual_jog", jog)
-    monkeypatch.setattr(window.server, "end_manual_jog", ended)
-    monkeypatch.setattr(window.server, "halt", Mock(return_value=True))
-    with monkeypatch.context() as link:
-        link.setattr(window.server, "conn", object())
-        link.setattr(window.server, "is_running", lambda: True)
-        window.on_calibrator_message({"type": "printer_ready", "ok": True})
-        assert panel.jog.connected and panel.jog.buttons["x", -1].isEnabled()
-        assert not panel.jog.buttons["z", -1].isEnabled()           # no load cell data: never upwards
-        panel.centred_ok.setChecked(True)
-        panel.jog.step.setCurrentIndex(panel.jog.step.findData(1.0))
-        panel.jog.buttons["x", -1].click()
-        jog.assert_called_once_with("x", -1.0, machine_settings.SETTINGS.forces.jog_stop_g)
-        assert not panel.centred_ok.isChecked() and "Wait for the move" in panel.blocker()
-        window.on_calibrator_message({"type": "goto_done", "label": MANUAL_JOG, "ok": True, "message": "Jogged."})
-        assert panel.jog.status.text() == "Jogged." and "Centre the cross" in panel.blocker()
-        window.centralWidget().setCurrentIndex(0)
-        ended.assert_called_once()
+    assert panel.centred_ok.isChecked() and panel.jog.buttons["x", -1].isEnabled()
+    panel.jog.step.setCurrentIndex(panel.jog.step.findData(1.0))
+    panel.jog.buttons["x", -1].click()
+    assert "Wait for the move" in panel.blocker() and not panel.start.isEnabled()
+    assert window._manual_printer_busy() and window.focusfield_task_blocker(None)
+    settle(panel)
+    assert port.moves == [(-1.0, 0.0, 0.0)] and port.opens == 1
+    assert "X 99.00" in panel.jog.status.text() and "Centre the cross" in panel.blocker()
+    port.at[2] = panel._plan().first.measure_z + 0.5
+    panel.jog.buttons["z", -1].click()              # no load cell here: never above the photo height
+    settle(panel)
+    assert len(port.moves) == 1 and "Bed up refused" in panel.jog.status.text()
+    assert panel.session.connected and panel.step is Step.CENTRE
+
+
+def test_leaving_the_tab_stops_a_move_but_keeps_the_connection(window, sheet, port, monkeypatch):
+    panel = window.guided_repeatability
+    walk_to_review(panel, sheet)
+    stopped = threading.Event()
+    monkeypatch.setattr(gantry_controls, "_quickstop", stopped.set)
+
+    def move(*args, cancel, **kwargs):
+        assert stopped.wait(5) and cancel.is_set()
+        raise InterruptedError
+
+    monkeypatch.setattr(gantry_controls, "move_relative", move)
+    panel.back()
+    panel.jog.buttons["y", 1].click()
+    QTest.qWait(50)
+    window.centralWidget().setCurrentIndex(0)
+    settle(panel)
+    assert stopped.is_set() and panel.jog.status.text() == "Move stopped." and panel.session.connected
+
+
+def test_a_port_reopened_during_a_move_counts_as_a_lost_printer(window, sheet, monkeypatch):
+    panel = window.guided_repeatability
+    walk_to_review(panel, sheet)
+    panel.back()
+
+    def move(**kwargs):                     # the link broke, and the G90 afterwards opened the port again
+        monkeypatch.setattr(gantry_controls, "_ser", SimpleNamespace(is_open=True, close=lambda: None))
+        raise gantry_controls.PrinterError("link lost")
+
+    monkeypatch.setattr(gantry_controls, "move_relative", move)
+    panel.jog.buttons["x", 1].click()
+    settle(panel)
+    assert panel.step is Step.MOUNT and not panel.homed_ok.isChecked() and not panel.session.connected
+
+
+@pytest.mark.parametrize("at, axis, distance, refused", [
+    ((201, -19, 60), "y", 10, False), ((201, -25, 60), "y", 1, False), ((200, 0, 60), "x", 10, True),
+    ((100, 100, 60), "z", -10, False), ((100, 100, 60), "z", -10.1, True), ((100, 100, 30), "z", 1, False)])
+def test_jogs_stay_in_the_travel_and_below_the_photo_height(at, axis, distance, refused):
+    printer = machine_settings.load().printer
+    assert bool(jog_refusal(at, axis, distance, 50, printer)) is refused
 
 
 def test_stop_and_close_reach_the_guided_run(window, monkeypatch):
