@@ -7,11 +7,12 @@ import numpy as np
 import pytest
 from scipy.special import erf
 
+from tests.focusfield_base import add_base_panel
 from focusfield.acquisition import Capture, capture_metadata
 from focusfield.config import Recipe, simulation_fixture
 from focusfield.controller import ScanController
 from focusfield.exposure import LONG_EXPOSURE_US, LightTarget, adjust
-from focusfield.focus_fit import MIN_PEAK_MTF, MIN_PEAK_SPAN, fit_peak
+from focusfield.focus_fit import MIN_PEAK_CHANGE, MIN_PEAK_MTF50, fit_peak
 from focusfield.focus_range import edge_trend, propose_range
 from focusfield.hardware import SimCamera, SimStage
 from focusfield.sfr import edge_width, slanted_edge
@@ -152,7 +153,7 @@ def test_noise_is_not_a_focus_peak():
     wd = np.arange(20, 21, .1)
     noise = .02 + .004*np.exp(-((wd - 20.5)/.1)**2)
     assert fit_peak(wd, noise)["valid"]
-    assert fit_peak(wd, noise, min_peak=MIN_PEAK_MTF, min_span=MIN_PEAK_SPAN)["reason"] == "peak_below_noise_floor"
+    assert fit_peak(wd, noise, min_peak=MIN_PEAK_MTF50, min_change=MIN_PEAK_CHANGE)["reason"] == "peak_below_noise_floor"
 
 
 RECIPE = Recipe(wd_start_mm=19.5, wd_end_mm=20.5, step_mm=.05)
@@ -172,9 +173,9 @@ def test_range_moves_towards_the_sharper_side_within_the_limits():
     farther = propose_range(sweep(26), RECIPE, (13, 45))
     assert farther["direction"] == "farther" and farther["suggested_recipe"]["wd_end_mm"] == 26.5
     limited = propose_range(sweep(14), RECIPE, (13, 45), visible_from=16.03)
-    assert limited["suggested_recipe"]["wd_start_mm"] == pytest.approx(16.2) and "size of the chart" in limited["message"]
+    assert limited["suggested_recipe"]["wd_start_mm"] == pytest.approx(16.2) and "a smaller chart allows down to 13.0 mm" in limited["message"]
     blocked = propose_range(sweep(14), RECIPE, (19.3, 45))
-    assert blocked["suggested_recipe"] is None and "no room" in blocked["message"]
+    assert blocked["suggested_recipe"] is None and "No room" in blocked["message"]
 
 
 def test_the_sensor_circle_is_judged_apart_from_the_outer_squares():
@@ -182,14 +183,15 @@ def test_the_sensor_circle_is_judged_apart_from_the_outer_squares():
     edges = {**middle, **sweep(14, n=30)}
     mixed = propose_range(edges, RECIPE, (7, 45), visible_from=19.5, circle=set(middle))
     assert mixed["circle"] == "inside" and mixed["circle_votes"] == dict(closer=0, farther=0, inside=12)
-    assert mixed["votes"]["closer"] == 30 and mixed["suggested_recipe"] is None
-    assert "sharpest within this sweep (12 of 12 with a clear trend)" in mixed["message"]
-    assert "30 of 30 edges with a clear trend outside the sensor circle" in mixed["message"]
-    assert "size of the chart" in mixed["message"] and "goes on to 7.0 mm" in mixed["message"]
+    # In focus where it counts: the outer squares are kept in the votes but ask for nothing.
+    assert mixed["votes"]["closer"] == 30 and mixed["direction"] is None and mixed["suggested_recipe"] is None
+    assert mixed["message"] == "The sensor circle is sharpest within this sweep."
+    focused = propose_range(sweep(14), RECIPE, (13, 45), circle=set(), focused=True)
+    assert focused["direction"] is None and focused["message"] == mixed["message"]
     # The circle's own direction wins over the (more numerous) outer edges.
     other = propose_range({**{("m", k): v for k, v in sweep(26, n=12).items()}, **sweep(14, n=30)}, RECIPE, (7, 45),
                           circle=set(middle))
-    assert other["direction"] == "farther" and "inside the sensor circle" in other["message"]
+    assert other["direction"] == "farther" and "in the sensor circle" in other["message"]
     # No circle, or too few edges in it: the whole chart decides, as before.
     for circle in (None, set(), set(list(middle)[:3])):
         assert propose_range(sweep(14), RECIPE, (13, 45), circle=circle)["suggested_recipe"]["wd_start_mm"] == 13.5
@@ -229,6 +231,7 @@ def window(qtbot, tmp_path):
     from PySide6.QtCore import QSettings
     from pathprogrammer.ui.main_window import MainWindow
     window = MainWindow(QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat))
+    add_base_panel(window)
     qtbot.addWidget(window)
     window.runs_folder = lambda: str(tmp_path / "runs")     # a failed check saves its photo
     yield window

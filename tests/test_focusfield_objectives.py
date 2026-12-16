@@ -9,6 +9,7 @@ import pytest
 
 from focusfield.config import Recipe
 from focusfield.objectives import CRITERIA, DEFAULT_OBJECTIVE, focus_objectives
+from focusfield.result import focus_result, next_step
 
 SIZE = (400, 300)               # frame: the circle has its centre at (200, 150) and radius 150
 SETTINGS = dict(camera=dict(roi_centre=[0.5, 0.5], roi_radius=0.5))
@@ -26,7 +27,7 @@ def recipe(**changes):
 
 
 def make(recipe, sharpness, *, n=9, width=None):
-    """(rows, frames); `sharpness(region index, wd, sweep)` is the MTF of all its edges."""
+    """(rows, frames); `sharpness(region index, wd, sweep)` is the MTF50 of all its edges."""
     rows, frames = [], []
     for sweep, wd, _ in recipe.schedule(type("F", (), dict(z_for_wd=staticmethod(lambda wd: wd)))):
         for _ in range(recipe.frames_per_position):
@@ -35,7 +36,7 @@ def make(recipe, sharpness, *, n=9, width=None):
             for i in range(n):
                 for edge, dx, dy in (("top", 0, -9), ("bottom", 0, 9), ("left", -9, 0), ("right", 9, 0)):
                     rows.append(dict(image_id=image, repetition=sweep, wd_mm=wd, commanded_wd_mm=wd, region=f"r{i//3}_c{i%3}",
-                                     edge=edge, valid=True, reason="", fixed_mtf=float(sharpness(i, wd, sweep)),
+                                     edge=edge, valid=True, reason="", mtf50_cpp=float(sharpness(i, wd, sweep)),
                                      x_px=120 + 80*(i % 3) + dx, y_px=70 + 80*(i // 3) + dy,
                                      edge_width_px=float(width(i, wd) if width else 5 + 30*abs(wd - 20))))
     return rows, frames
@@ -126,7 +127,7 @@ def test_a_weak_region_missing_at_one_distance_cannot_improve_that_distance():
     rows, frames = make(rec, lambda i, wd, s: 0.1 if i == 0 else 0.5 - 0.4*(wd - 20)**2)
     for r in rows:
         if r["region"] == "r0_c0" and r["commanded_wd_mm"] == 19.7 and r["repetition"] == 0:
-            r.update(valid=False, reason="Low edge contrast", fixed_mtf=None)
+            r.update(valid=False, reason="Low edge contrast", mtf50_cpp=None)
     section = run(rows, frames, rec)
     assert "r0_c0" not in section["regions"] and section["counts"]["regions"] == 8
     assert curve(section)[section["curves"][0]["commanded_wd_mm"].index(19.7)] == pytest.approx(0.5 - 0.4*0.09)
@@ -158,7 +159,7 @@ def test_both_orientations_weigh_the_same_and_one_alone_is_not_enough():
     rows, frames = make(rec, peak(20))
     for r in rows:
         if r["region"] == "r0_c1":
-            r["fixed_mtf"] = 0.4 if r["edge"] in ("top", "bottom") else 0.2
+            r["mtf50_cpp"] = 0.4 if r["edge"] in ("top", "bottom") else 0.2
             if r["edge"] == "bottom":
                 r["valid"] = False
         if r["region"] == "r2_c2" and r["edge"] in ("left", "right"):
@@ -170,7 +171,7 @@ def test_both_orientations_weigh_the_same_and_one_alone_is_not_enough():
     k = section["curves"][0]["commanded_wd_mm"].index(20.0)
     assert curve(section)[k] == pytest.approx((0.3 + 6*0.5) / 7)
     reasons = {c["reason"]: c["count"] for c in section["counts"]["excluded_edges"]}
-    assert reasons == {"not valid in every expected frame": 3, "region without a usable edge in both orientations": 2,
+    assert reasons == {"too few valid photos at one or more distances": 3, "region without a usable edge in both orientations": 2,
                        "never located in a photo": 4}
 
 
@@ -252,7 +253,7 @@ def test_zero_valid_edges_like_the_overexposed_run_gives_reasons_and_no_numbers(
     rows, frames = make(rec, peak(20))
     for f in frames[:3]:
         f.update(valid=False, reason="Missing markers")
-    rows = [dict(r, valid=False, reason="Clipped edge ROI", fixed_mtf=None, edge_width_px=None)
+    rows = [dict(r, valid=False, reason="Clipped edge ROI", mtf50_cpp=None, edge_width_px=None)
             for r in rows if r["image_id"] > 3]
     section = run(rows, frames, rec, criteria=FULL)
     assert section["counts"]["edges"] == 0 and section["counts"]["regions"] == 0
@@ -268,3 +269,45 @@ def test_inputs_are_left_alone():
     run(rows, frames, rec)
     assert (rows, frames) == before
     assert np.isfinite(curve(run(rows, frames, rec))).all()
+
+
+def test_a_rejected_photo_costs_only_itself_but_a_distance_without_half_its_photos_still_counts_out():
+    rec = recipe(frames_per_position=3)
+    rows, frames = make(rec, peak(20.12))
+    frames[16].update(valid=False, reason="Reprojection error")             # one whole photo
+    left = [r for r in rows if r["image_id"] != 17]
+    section = run(left, frames, rec)
+    assert section["counts"]["regions"] == 9
+    assert curve(section) == pytest.approx(curve(run(rows, frames, rec)))
+    lost = [r for r in rows if r["image_id"] not in (17, 18)]               # two of the three at that distance
+    assert run(lost, frames, rec)["counts"]["regions"] == 0
+
+
+def test_the_result_names_the_peak_the_good_range_and_the_share_at_nominal():
+    rec = recipe()
+    section = run(*make(rec, peak(20.12)), rec)
+    found = focus_result(section, rec, 2.0)
+    assert found["state"] == "found" and found["headline"] == "Sharpest at 20.1 mm"
+    assert found["sharpest_wd_mm"] == pytest.approx(20.12, abs=1e-6) and found["center_wd_mm"] == pytest.approx(20.12, abs=1e-6)
+    assert found["sweep_difference_mm"] == pytest.approx(0, abs=1e-6) and found["wd_uncertainty_mm"] == 2
+    assert found["good_range_mm"] == pytest.approx([19.9, 20.3]) and not found["good_range_open"]
+    assert found["nominal_part_of_best"] == pytest.approx((0.5 - 0.4*0.12**2) / (0.5 - 0.4*0.02**2))
+    assert next_step(found, None) == "Repeat this scan to confirm."
+
+
+@pytest.mark.parametrize("field, state, direction", [
+    (peak(19), "not_reached", "closer"), (peak(21), "not_reached", "farther"), (lambda i, wd, s: 0.4 - 0.001*abs(wd - 20), "unclear", None),
+    (lambda i, wd, s: 0.5 - 0.4*(wd - (19.8 if s else 20.2))**2, "unclear", None),
+])
+def test_a_sweep_without_focus_gives_no_distance(field, state, direction):
+    rec = recipe()
+    result = focus_result(run(*make(rec, field), rec), rec, 2.0)
+    assert (result["state"], result["direction"], result["sharpest_wd_mm"]) == (state, direction, None)
+    advice = dict(direction="closer", message="", suggested_recipe=dict(wd_start_mm=14, wd_end_mm=20.5, step_mm=.25))
+    assert next_step(result, advice) == "Scan 14–20.5 mm, step 0.25 mm."
+
+
+def test_without_scored_regions_there_is_no_result_but_a_reason():
+    rec = recipe()
+    result = focus_result(run([], [], rec), rec, 2.0)
+    assert result["state"] == "unavailable" and result["reason"]

@@ -49,7 +49,6 @@ from .point_table import PointTable
 from .force_graph import ForceGraph
 from .run_controls import RunControls
 from .run_settings import RunSettingsBox
-from .focusfield_panel import FocusFieldPanel
 from .guided_focusfield_panel import GuidedFocusFieldPanel
 from .sensor_profiles import SensorProfiles
 from .guided_repeatability_panel import GuidedRepeatabilityPanel
@@ -235,13 +234,13 @@ class MainWindow(QMainWindow):
         split.setCollapsible(2, False)
         split.setSizes([430, 760, 430])
         self.sensor_profiles = SensorProfiles(machine_settings.load().path)
-        self.focusfield = FocusFieldPanel(self)
-        self.focusfield.hardwareActivityChanged.connect(self._optical_activity)
         self.guided_focusfield = GuidedFocusFieldPanel(self)
+        self._focusfield_panels = [self.guided_focusfield]
         self.guided_focusfield.hardwareActivityChanged.connect(self._optical_activity)
         for panel in self._focusfield_panels:
             self.sensor_profiles.changed.connect(panel.sync_sensor_profile)
             panel.sync_sensor_profile(bool(self.sensor_profiles.active))
+        self.guided_focusfield.open_start()
         self.repeatability = RepeatabilityPanel(
             self.runs_folder, self._prepare_repeatability,
             printer_link=lambda: link_from_settings(self.settings) if self.printer.configured() else None,
@@ -276,12 +275,10 @@ class MainWindow(QMainWindow):
 
         tabs = QTabWidget()
         tabs.addTab(split, "Print, calibration & touch")
-        tabs.addTab(self.focusfield, "Focus-Field MTF")
         tabs.addTab(self.repeatability, "Positioning Repeatability")
         tabs.addTab(self.guided_repeatability, "Positioning Repeatability (Guided)")
-        tabs.addTab(self.guided_focusfield, "Focus-Field MTF (Guided)")
+        tabs.addTab(self.guided_focusfield, "Camera focus")
         tabs.addTab(self.printer_controls, "Printer Controls")
-        tabs.setTabVisible(tabs.indexOf(self.focusfield), False)
         tabs.currentChanged.connect(self._tab_changed)
         self.setCentralWidget(tabs)
 
@@ -3139,10 +3136,6 @@ class MainWindow(QMainWindow):
             b.setEnabled(not on)
 
     @property
-    def _focusfield_panels(self):
-        return self.focusfield, self.guided_focusfield
-
-    @property
     def _focusfield_hardware_active(self):
         return any(panel.hardware_active for panel in self._focusfield_panels)
 
@@ -3174,7 +3167,7 @@ class MainWindow(QMainWindow):
 
     def focusfield_task_blocker(self, source):
         if any(panel is not source and panel.hardware_active for panel in self._focusfield_panels):
-            return "The other Focus-Field tab is using the hardware."
+            return "The Camera focus tab is using the hardware."
         if (self._repeatability_active is not None or self.thread is not None or self._measuring or self._proc
                 or self._seq is not None):
             return "Finish the current printer operation first."

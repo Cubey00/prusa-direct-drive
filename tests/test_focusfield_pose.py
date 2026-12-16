@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 import pytest
 
+from tests.focusfield_base import add_base_panel
 from focusfield.acquisition import Capture
 from focusfield.chart import load_chart, register_capture
 from focusfield.config import DEFAULT_CHART, Recipe, load_recipe, simulation_fixture
@@ -298,7 +299,10 @@ def test_scan_persists_optical_pose_and_reports_warning_without_relabelling_mtf(
     assert optical["optical_distance_status"] == "Warning" and float(optical["printer_working_distance_mm"]) == 20
     with (path / "sfr_results.csv").open() as stream:
         assert sorted({float(row["wd_mm"]) for row in csv.DictReader(stream)}) == pytest.approx(recipe.distances())
-    assert "Working-distance verification" in (path / "report.html").read_text()
+    page = (path / "report.html").read_text()
+    assert "Distance measured with the camera" in page
+    # A warning on the card itself, not only in a fold.
+    assert "Warning: in 5 of 5 photos the camera measured another distance" in page[:page.index("Why provisional?")]
 
 
 @pytest.mark.parametrize("printer", ["available", "offline", "stop"])
@@ -326,6 +330,7 @@ def test_check_chart_uses_a_cancellable_read_only_printer_query(charted_rig, qtb
         return "X:150 Y:150 Z:100\nok"
 
     window = MainWindow(QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat))
+    add_base_panel(window)
     qtbot.addWidget(window)
     try:
         monkeypatch.setattr(gc, "send_gcode", send)

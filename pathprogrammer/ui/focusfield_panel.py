@@ -369,12 +369,12 @@ class FocusFieldPanel(QWidget):
         self.fixture_state.setWordWrap(True)
         check_layout.addWidget(self.fixture_state)
         self.checks = {}
-        for key, text in (("fixture_and_clearance", "Measured fixture and full travel clearance verified"),
-                          ("increasing_z_lowers_bed", "Increasing Z lowers bed and increases distance"),
-                          ("firmware_and_stop_verified", "Mounted firmware and global STOP tested"),
+        for key, text in (("fixture_and_clearance", "Nothing can touch the camera over the whole range"),
+                          ("increasing_z_lowers_bed", "A higher Z moves the bed away from the camera"),
+                          ("firmware_and_stop_verified", "STOP is tested with the firmware on the printer"),
                           ("lens_locked_and_chart_checked", "Lens locked, chart scale and visibility checked"),
                           ("collision_free_dry_run", "Full collision-free dry run completed"),
-                          ("manual_printer_idle", "Printer verified idle manually if PrusaLink is unavailable")):
+                          ("manual_printer_idle", "The printer is idle (only needed without a network link)")):
             checkbox = QCheckBox(text)
             self.checks[key] = checkbox
             check_layout.addWidget(checkbox)
@@ -389,8 +389,7 @@ class FocusFieldPanel(QWidget):
         alignment = QWidget()
         alignment_layout = QVBoxLayout(alignment)
         alignment_help = QLabel("Run Check chart first. Scouting estimates a sweep range. "
-                                "Automatic centering uses the optical XY mapping loaded under "
-                                "Prepare the target sheet.")
+                                "Automatic centering needs an optical XY mapping.")
         alignment_help.setWordWrap(True)
         alignment_layout.addWidget(alignment_help)
         self.center_btn = QPushButton("Center chart… (bounded XY motion)")
@@ -453,6 +452,7 @@ class FocusFieldPanel(QWidget):
         if photo is not None:
             photo.frameReady.connect(self.on_live_frame)
             photo.stateChanged.connect(self.on_live_state)
+        self.last_state = None          # how the last task ended
         self.status = QTextEdit()
         self.status.setReadOnly(True)
         self.status.setFixedHeight(88)
@@ -473,7 +473,7 @@ class FocusFieldPanel(QWidget):
                                   "Their results stay. Scans are measurements and are never removed.")
         self.space_btn.clicked.connect(lambda: self.free_up_space())
         review_layout.addWidget(self.space_btn)
-        self.start_btn = QPushButton("Review scan…")
+        self.start_btn = QPushButton("Start scan…")
         action_button(self.start_btn, ACCENT, ACCENT_DARK)
         self.stop_btn = QPushButton("STOP")
         action_button(self.stop_btn, STOP, STOP_DARK)
@@ -490,7 +490,7 @@ class FocusFieldPanel(QWidget):
         self.start_btn.clicked.connect(lambda: self.start_scan())
         self.preview_btn.clicked.connect(self.check_preview)
         self.stop_btn.clicked.connect(self.stop)
-        self.reanalyze_btn.clicked.connect(self.reanalyze)
+        self.reanalyze_btn.clicked.connect(lambda: self.reanalyze())
         self.report_btn.clicked.connect(self.open_report)
         review_layout.addLayout(buttons)
         layout.addWidget(self.review_group)
@@ -857,7 +857,7 @@ class FocusFieldPanel(QWidget):
         self.update_visible_field()
         self.alignment_box.setVisible(not dry_run or self.scout_proposal is not None)
         self.space_btn.setEnabled(idle)
-        self.start_btn.setText("Run dry run…" if dry_run else "Run scan" if simulated else "Review scan…")
+        self.start_btn.setText("Run dry run…" if dry_run else "Run scan" if simulated else "Start scan…")
         self.preview_btn.setEnabled(idle and not dry_run)
         self.check_group.setVisible(not simulated)
         self.profile_controls.setEnabled(idle and self.profiles is not None and not self.profiles.error)
@@ -873,7 +873,8 @@ class FocusFieldPanel(QWidget):
         self.half_span.setEnabled(not self.manual_bounds.isChecked())
         for key in ("wd_start_mm", "wd_end_mm"):
             self.fields[key].setEnabled(self.manual_bounds.isChecked())
-            self.advanced_form.setRowVisible(self.fields[key], self.manual_bounds.isChecked())
+            if self.advanced_form.indexOf(self.fields[key]) >= 0:       # the Camera focus tab has them in its main form
+                self.advanced_form.setRowVisible(self.fields[key], self.manual_bounds.isChecked())
         for key in ("frames_per_position", "repetitions"):
             self.fields[key].setEnabled(not quick)
             self.advanced_form.setRowVisible(self.fields[key], not quick)
@@ -896,13 +897,13 @@ class FocusFieldPanel(QWidget):
         if self._chart_check_state == "running":
             self.chart_check_note.setText("Capturing and checking one frame…")
         elif self._chart_check_state == "failed":
-            self.chart_check_note.setText("Chart check failed. See the details below the image, adjust the setup, and try again.")
+            self.chart_check_note.setText("Chart check failed. The reason is in the log below.")
         elif self._chart_check_state == "setup":
             self.chart_check_note.setText(
                 "Setup preview. Use the checkerboard to measure XY and calibrate the lens, then recheck the MTF panel."
                 if self.checkerboard else "Setup preview. Recheck the MTF panel with a measured lens profile.")
         elif valid_preview:
-            self.chart_check_note.setText("All four markers and the chart field fit. Review the sweep below.")
+            self.chart_check_note.setText("Chart found: all four markers are in view.")
         else:
             self.chart_check_note.setText("Check the simulated chart before the sweep." if simulated else
                                           "Set the chart at the working distance. Check that all four markers fit.")
@@ -930,7 +931,7 @@ class FocusFieldPanel(QWidget):
             if needs_native:
                 label += "\nSelect a verified native format in Advanced scan settings."
             if not simulated and not (self.fixture_profile.enabled and self.fixture_profile.measured):
-                label += "\nConfigure the measured fixture before running. See Physical fixture and safety checks."
+                label += "\nFinish the distance reference and fixture settings first."
             if needs_calibration:
                 label += "\nCalibrate the lens from the checkerboard or load a matching lens.json."
             elif needs_chart_check:
@@ -994,8 +995,7 @@ class FocusFieldPanel(QWidget):
         self.load_lens.setText("Replace lens calibration…" if lens else "Load lens calibration…")
         if lens is None:
             if self.checkerboard is not None and not self.simulate.isChecked():
-                self.lens_label.setText("No lens calibration loaded. Use Calibrate lens "
-                                        "under Prepare the target sheet.")
+                self.lens_label.setText("No lens calibration loaded. Use Calibrate lens.")
             else:
                 context = "for a real measurement" if self.simulate.isChecked() else "for this camera setup"
                 self.lens_label.setText(f"No lens calibration loaded. Take the checkerboard calibration test "
@@ -1693,7 +1693,8 @@ class FocusFieldPanel(QWidget):
     @Slot(str, object)
     def on_event(self, kind, args):
         if kind == "state":
-            self.status.append(f"{args[0]} {args[1]}")
+            if args[0] not in ("COMPLETED", "FAILED", "ABORTED"):       # finished() reports the end
+                self.status.append(f"{args[0]} {args[1]}".strip())
         elif kind == "progress":
             self.progress.setRange(0, args[1])
             self.progress.setValue(args[0])
@@ -1745,6 +1746,8 @@ class FocusFieldPanel(QWidget):
         self.setup.setEnabled(True)
         self.reanalyze_btn.setEnabled(True)
         self.stop_btn.setEnabled(False)
+        self.progress.hide()
+        self.last_state = result.state
         if result.path:
             self.run_path = Path(result.path)
             if (self.run_path / "report.html").is_file():
@@ -1777,9 +1780,6 @@ class FocusFieldPanel(QWidget):
                 if nominal_message:
                     self.status.append(nominal_message)
                 self.scout_proposal = dict(path=result.path, **details)
-        elif result.acquisition_complete or result.analysis_complete:
-            self.status.append(f"Acquisition complete: {result.acquisition_complete}; analysis complete: "
-                               f"{result.analysis_complete}; measurement valid: {result.measurement_valid}")
 
         advice = result.details.get("focus_range") or {}
         if advice.get("message"):
@@ -1826,8 +1826,11 @@ class FocusFieldPanel(QWidget):
             self._task_cancel.set()
         self.status.append("STOP requested; waiting for any current camera call to return before cleanup (frame timeout 5 s)")
 
-    def reanalyze(self):
-        path = QFileDialog.getExistingDirectory(self, "Select optical run folder", str(Path(self.main.runs_folder()) / "focusfield"))
+    def reanalyze(self, path=None):
+        if self.thread is not None:
+            return
+        path = str(path) if path else QFileDialog.getExistingDirectory(
+            self, "Select optical run folder", str(Path(self.main.runs_folder()) / "focusfield"))
         if not path:
             return
         try:
@@ -1842,9 +1845,9 @@ class FocusFieldPanel(QWidget):
             def analyze():
                 summary = analyze_run(path, allow_partial=partial, should_abort=cancel.is_set,
                                       on_progress=lambda *args: self.worker.event.emit("progress", args))
-                return RunResult("COMPLETED", path, f"{summary['valid_focus_fits']} valid focus fits",
+                return RunResult("COMPLETED", path, f"{summary['focus_result']['headline']}.",
                                  summary['acquisition_complete'], summary['analysis_complete'], summary['measurement_valid'],
-                                 dict(focus_range=summary.get("focus_range")))
+                                 dict(focus_range=summary.get("focus_range"), focus_result=summary["focus_result"]))
             self._start_task(analyze)
             self.thread.start()
         except Exception as exc:

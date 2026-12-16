@@ -46,10 +46,10 @@ def test_known_simulated_focus_surface_and_reports(optical_run):
     assert np.percentile(errors, 95) < 0.035
     for name in ("frames.csv", "sfr_results.csv", "focus_results.csv", "chart_detection.csv",
                  "focus_distance_map.png", "mtf_20mm_map.png", "best_mtf_map.png",
-                 "apparent_tilt_residual_map.png", "through_focus_curves.png", "report.html"):
+                 "through_focus_curves.png", "report.html"):
         assert (path / name).stat().st_size > 100
     report = (path / "report.html").read_text()
-    assert "SIMULATED" in report and "not intrinsic Petzval curvature" in report
+    assert "SIMULATED" in report and "It is not the lens alone" in report
 
 
 def test_manifest_validation_rejects_missing_count_changed_wd_and_duplicate_ids(optical_run):
@@ -104,7 +104,7 @@ def test_completed_acquisition_with_zero_usable_fits_is_not_a_valid_measurement(
     manifest = json.loads((path / 'manifest.json').read_text())
     assert not manifest['measurement_valid'] and manifest['analysis_complete']
     assert (path / 'images/frame_000001.tiff').is_file()
-    assert 'Measurement valid: False' in (path / 'report.html').read_text()
+    assert 'Why provisional?' in (path / 'report.html').read_text()
 
 
 @pytest.mark.parametrize('mode', ['outside_sweep', 'between_samples'])
@@ -134,7 +134,7 @@ def test_unsampled_nominal_plane_is_explicitly_missing_not_interpolated(optical_
     assert any('Separate measurement at requested' in r for r in summary['qa_rejection_reasons'])
     rows = list(csv.DictReader((path / 'focus_results.csv').open()))
     assert all(not row['nominal_fixed_mtf'] and not row['nominal_mtf50_cpp'] for row in rows)
-    assert 'Separate nominal-plane measurement required: True' in (path / 'report.html').read_text()
+    assert f'There are no photos at the planned {recipe.nominal_wd_mm:g} mm.' in (path / 'report.html').read_text()
 
 
 def _embedded(path):
@@ -169,55 +169,32 @@ def two_sweeps(optical_run, tmp_path):
     return path, recipe
 
 
-def test_the_page_shows_the_numbers_of_the_csv_and_json_and_never_recommends(two_sweeps):
+def test_the_page_opens_with_the_card_and_shows_the_numbers_of_the_files(two_sweeps):
+    from focusfield.result import card
     path, recipe = two_sweeps
+    (path / 'compensated_results.csv').write_text('of an older version')
     summary = analyze_run(path)
     assert summary == json.loads((path / 'analysis.json').read_text())
+    assert not {'tilt_compensation', 'focal_tilt'} & set(summary) and not (path / 'compensated_results.csv').exists()
     text, data = _embedded(path)
-    assert not any(word in text for word in ('http://', 'https://')) or text.count('http') == text.count('http://www.w3.org/2000/svg')
+    assert text.count('http') == text.count('http://www.w3.org/2000/svg')          # works offline
+    shown, result = card(summary, {}), summary['focus_result']
+    assert result['state'] == 'found' and result['sharpest_wd_mm'] == pytest.approx(20, abs=0.15)
+    places = [text.index(line) for line in (shown['title'], *shown['lines'], 'Next: ', '<h2>Sharpness against distance', '<h2>Details')]
+    assert places == sorted(places)
+    assert 'Recommended working distance' not in text and 'SIMULATED' in text and 'no lens profile' in text
+    section = summary['focus_objectives']
+    assert data['score'][1]['y'] == pytest.approx(section['curves'][1]['roi_mean'], rel=1e-5)
+    assert data['positions'][data['start_index']] == section['objectives']['roi_mean']['candidate']['sampled_max_wd_mm']
+    assert data['good_range'] == result['good_range_mm'] and [p['wd'] for p in data['peaks']] == pytest.approx(result['sweep_peaks_mm'], rel=1e-5)
     rows = [r for r in csv.DictReader((path / 'sfr_results.csv').open()) if r['valid'] == 'True']
     k, region = 4, next(r for r in data['regions'] if r['role'] == 'center')
-    own = [float(r['fixed_mtf']) for r in rows if r['region'] == region['id'] and r['edge'] == 'top'
+    own = [float(r['mtf50_cpp']) for r in rows if r['region'] == region['id'] and r['edge'] == 'top'
            and r['repetition'] == '1' and abs(float(r['commanded_wd_mm']) - data['positions'][k]) < 1e-6]
-    assert region['edges']['top']['mtf'][1][k] == pytest.approx(np.mean(own))
-    section, distribution = summary['focus_objectives'], summary['field_distribution']
-    assert section['schema_version'] == 1 and distribution['schema_version'] == 1
-    assert data['modes']['raw']['objectives']['curves'][0]['roi_mean'] == section['curves'][0]['roi_mean']
-    for s, sweep in enumerate(distribution['sweeps']):
-        for shown, saved in zip(data['modes']['raw']['field']['sweeps'][s]['mtf50'], sweep['mtf50_cpp']):
-            assert [v is None for v in shown] == [v is None for v in saved]
-            assert [v for v in shown if v is not None] == pytest.approx([v for v in saved if v is not None], rel=1e-5)
-    # Identical sweeps of a known focus surface: the candidate is found, the recommendation stays off.
-    for entry in section['objectives'].values():
-        assert entry['available'] and entry['decision']['recommended_wd_mm'] is None
-        assert abs(entry['candidate']['sampled_max_wd_mm'] - 20) <= 0.1 + 1e-9
-    assert distribution['between_sweeps'][0]['correlation'] == pytest.approx([1]*len(data['positions']))
-    # No lens profile in the simulation: no pose, so nothing is compensated and the page says why.
-    assert not summary['alignment']['available'] and not data['modes']['geometric']['available']
-    assert 'no lens profile' in text and not (path / 'compensated_results.csv').exists()
-    assert len(list(csv.DictReader((path / 'alignment.csv').open()))) == summary['total_frames']
-    assert 'Recommended working distance' not in text
-    assert 'SIMULATED' in text
-
-
-def test_report_hides_unsupported_residuals_per_direction_and_keeps_raw_csv(optical_run, monkeypatch):
-    from focusfield.alignment import focal_tilt
-    path, _ = optical_run
-
-    def horizontal_only(fits, *args):
-        return focal_tilt([f for f in fits if f["edge"] in ("top", "bottom")], *args)
-
-    monkeypatch.setattr("focusfield.reports.focal_tilt", horizontal_only)
-    analyze_run(path)
-    _, data = _embedded(path)
-    directions = data["modes"]["focal"]["directions"]
-    assert directions["horizontal"]["available"] and not directions["vertical"]["available"]
-    assert any(r["maps"]["horizontal"]["tilt_um"][0] is not None for r in data["regions"])
-    assert all(r["maps"]["vertical"]["tilt_um"][0] is None for r in data["regions"])
-    assert all(r["edges"][edge]["fits"][0]["tilt_residual_mm"] is None
-               for r in data["regions"] for edge in ("left", "right"))
-    with (path / "focus_results.csv").open() as raw:
-        assert any(f["apparent_plane_residual_mm"] for f in csv.DictReader(raw) if f["orientation"] == "vertical")
+    assert region['edges']['top']['y'][1][k] == pytest.approx(np.mean(own), rel=1e-5)
+    column = summary['field_distribution']['regions'].index(region['id'])
+    assert region['mtf50'][k] == pytest.approx(np.mean([s['mtf50_cpp'][k][column] for s in summary['field_distribution']['sweeps']]), rel=1e-5)
+    assert summary['field_distribution']['between_sweeps'][0]['correlation'] == pytest.approx([1]*len(data['positions']))
 
 
 def test_stored_circle_is_used_not_the_live_settings(optical_run):
@@ -249,8 +226,9 @@ def test_overexposed_run_keeps_its_diagnostics_and_shows_no_optimum(optical_run,
     text, data = _embedded(path)
     assert summary['valid_focus_fits'] == 0
     assert all(not o['available'] for o in summary['focus_objectives']['objectives'].values())
-    assert 'No reliable optimum' in text and 'overexposed' in text and 'there is nothing to map' in text
-    assert all(v is None for r in data['regions'] for e in r['edges'].values() for s in e['mtf'] for v in s)
+    assert 'No result' in text and 'overexposed' in text and 'The center of the chart has no clear peak.' in text
+    assert all(v is None for r in data['regions'] for e in r['edges'].values() for s in e['y'] for v in s)
+    assert all(v is None for r in data['regions'] for v in r['mtf50']) and not data['peaks']
 
 
 def test_embedded_text_cannot_leave_its_element(optical_run):
@@ -262,12 +240,12 @@ def test_embedded_text_cannot_leave_its_element(optical_run):
     assert grouped[0]['count'] == 3 and grouped[0]['explanation']
 
 
-def test_alignment_and_compensation_do_not_touch_qa_or_raw_results(optical_run, monkeypatch):
+def test_alignment_does_not_touch_qa_or_results(optical_run, monkeypatch):
     path, _ = optical_run
     before = analyze_run(path)
     raw = {name: (path / name).read_bytes() for name in ('sfr_results.csv', 'focus_results.csv', 'chart_detection.csv')}
     monkeypatch.setattr('focusfield.reports.alignment', lambda *a: dict(schema_version=1, available=False, reason='Broken'))
     after = analyze_run(path)
     assert raw == {name: (path / name).read_bytes() for name in raw}
-    own = {'alignment', 'tilt_compensation', 'focal_tilt'}
+    own = {'alignment'}
     assert {k: v for k, v in before.items() if k not in own} == {k: v for k, v in after.items() if k not in own}

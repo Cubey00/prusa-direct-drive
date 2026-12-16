@@ -3,6 +3,7 @@ from PySide6.QtWidgets import QMessageBox, QTabWidget
 import pytest
 
 from pathprogrammer.ui.main_window import MainWindow
+from tests.focusfield_base import add_base_panel
 
 
 @pytest.fixture
@@ -10,6 +11,7 @@ def window(qtbot, tmp_path):
     w = MainWindow(QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat))
     w.settings.setValue("runs_folder", str(tmp_path))
     qtbot.addWidget(w)
+    add_base_panel(w)
     yield w
     w.server.close()
 
@@ -17,8 +19,7 @@ def window(qtbot, tmp_path):
 def test_page_preserves_existing_workflows(window):
     tabs = window.centralWidget()
     assert isinstance(tabs, QTabWidget)
-    assert not tabs.isTabVisible(tabs.indexOf(window.focusfield))
-    assert tabs.isTabVisible(tabs.indexOf(window.guided_focusfield))
+    assert [tabs.tabText(i) for i in range(tabs.count())].count("Camera focus") == 1
     assert tabs.isTabVisible(tabs.indexOf(window.repeatability))
     modes = window.repeatability.modes
     visible_modes = [modes.tabText(i) for i in range(modes.count()) if modes.isTabVisible(i)]
@@ -38,7 +39,7 @@ def test_simulated_preview_runs_in_worker_without_devices(window, qtbot):
     assert not p.preview.pixmap().isNull()
     assert not p.hardware_active
     assert "3200 × 2560 px · BayerRG12" in p.status.toPlainText()
-    assert "Review the sweep" in p.chart_check_note.text()
+    assert "Chart found" in p.chart_check_note.text()
     p.fields["nominal_wd_mm"].setValue(20.1)
     assert "Check the simulated chart" in p.chart_check_note.text()
 

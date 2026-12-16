@@ -1,4 +1,5 @@
 """Cleaning up setup photos never touches a measurement; photos are compressed without loss."""
+from dataclasses import replace
 import hashlib
 import json
 
@@ -6,6 +7,7 @@ import numpy as np
 import pytest
 import tifffile
 
+from tests.focusfield_base import add_base_panel
 from focusfield import storage
 from focusfield.data import write_photo
 
@@ -102,6 +104,7 @@ def window(qtbot, tmp_path, runs):
     from PySide6.QtCore import QSettings
     from pathprogrammer.ui.main_window import MainWindow
     window = MainWindow(QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat))
+    add_base_panel(window)
     qtbot.addWidget(window)
     window.runs_folder = lambda: str(runs[0].parent)
     yield window
@@ -130,13 +133,22 @@ def test_summary_says_when_the_scan_does_not_fit(window, monkeypatch):
 
 
 def test_proposed_sweep_goes_straight_to_the_motion_check(window, monkeypatch):
+    from PySide6.QtCore import QSignalBlocker
     from PySide6.QtWidgets import QMessageBox
+    from pathprogrammer.guided_focusfield import reference_identity
+    from pathprogrammer.ui import guided_focusfield_panel
     from pathprogrammer.ui.guided_focusfield_panel import Step
     panel, sweep = window.guided_focusfield, dict(wd_start_mm=13.5, wd_end_mm=20.5, step_mm=.25)
+    with QSignalBlocker(panel.reference_ok), QSignalBlocker(panel.target_ok):      # as after a scan
+        panel.reference_ok.setChecked(True)
+        panel.target_ok.setChecked(True)
+    monkeypatch.setattr(guided_focusfield_panel, "validate_reference", lambda fixture: None)
+    panel.fixture_profile = replace(panel.fixture_profile, enabled=True, measured=True, motion_safety_verified=True)
+    panel._reference = reference_identity(panel.fixture_profile)
     panel._show_step(Step.RESULTS)
-    monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.No)
+    monkeypatch.setattr(QMessageBox, "question", lambda *args: pytest.fail("The button is enough, no question"))
     panel.offer_range(dict(message="Sharper closer.", suggested_recipe=sweep))
-    assert panel.step is Step.RESULTS and "13.5–20.5" in panel.proposal_btn.text()     # still there after No
+    assert panel.step is Step.RESULTS and "13.5–20.5" in panel.proposal_btn.text()
     panel.proposal_btn.click()
     assert panel.step is Step.MOTION and panel.scan_bounds() == (13.5, 20.5)
     assert panel.fields["step_mm"].value() == .25 and "13.5–20.5" in panel._setup_note

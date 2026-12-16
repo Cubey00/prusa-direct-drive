@@ -14,6 +14,11 @@ from pathprogrammer.ui.guided_focusfield_panel import Step
 from pathprogrammer.ui.main_window import MainWindow
 
 
+def span(panel, half):
+    for key, value in (("wd_start_mm", 20 - half), ("wd_end_mm", 20 + half)):
+        panel.fields[key].setValue(value)
+
+
 @pytest.fixture
 def window(qtbot, tmp_path):
     window = MainWindow(QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat))
@@ -36,23 +41,19 @@ def test_guided_tab_opens_in_real_mode_without_starting_hardware(window, monkeyp
     def no_reference(fixture):                 # whatever the real settings have
         raise ValueError("A saved, independently measured WD reference is required before physical motion")
     monkeypatch.setattr(guided_focusfield_panel, "validate_reference", no_reference)
-    assert window.centralWidget().tabText(1) == "Focus-Field MTF"
-    assert window.focusfield.simulate.isChecked()
+    assert window.centralWidget().tabText(3) == "Camera focus"
     assert not panel.simulate.isChecked()
-    assert panel.step is Step.MODE
-    assert panel.mode_group.isVisibleTo(panel)
+    panel.open_start()                          # as when the app starts with these settings
+    assert panel.step is Step.REFERENCE         # Setup is not finished
     assert not panel.preview_btn.isVisibleTo(panel)
     assert not panel.start_btn.isVisibleTo(panel)
-    panel.advance()
-    assert panel.step is Step.REFERENCE
     assert panel.wd_btn.isVisibleTo(panel)
     assert not panel.start_btn.isVisibleTo(panel)
     panel.advance()
     assert panel.step is Step.REFERENCE
     assert panel.thread is None
     assert "measured WD reference" in panel.notice.text()
-    panel.back()
-    assert panel.step is Step.MODE
+    assert not panel.back_btn.isVisibleTo(panel)
 
 
 def test_guided_simulated_scan_can_go_back_and_recheck_chart(window, qtbot, monkeypatch):
@@ -72,14 +73,11 @@ def test_guided_simulated_scan_can_go_back_and_recheck_chart(window, qtbot, monk
 
     monkeypatch.setattr(panel, "after_task_finished", track_thread)
     panel.simulate.setChecked(True)
-    panel.advance()
     assert panel.step is Step.SWEEP
     panel.preset.setCurrentText("Quick check")
-    panel.half_span.setValue(0.1)
+    span(panel, 0.1)
     panel.advance()
-    assert panel.step is Step.TARGET
     assert not panel.fixture_btn.isVisibleTo(panel)
-    panel.advance()
     assert panel.step is Step.CHART
     assert not panel.next_btn.isEnabled()
     panel.check_preview()
@@ -89,10 +87,8 @@ def test_guided_simulated_scan_can_go_back_and_recheck_chart(window, qtbot, monk
     assert panel.step is Step.REVIEW
     panel.back()
     panel.back()
-    panel.back()
     panel.fields["exposure_us"].setValue(12000)
     assert panel.last_preview is None
-    panel.advance()
     panel.advance()
     assert panel.step is Step.CHART
     assert not panel.next_btn.isEnabled()
@@ -127,14 +123,17 @@ def test_real_dry_run_updates_only_motion_step_and_expires_when_range_widens(
     monkeypatch.setattr(window.photo, "release", forbidden)
     monkeypatch.setattr(QMessageBox, "question", lambda *args: QMessageBox.Yes)
     panel = window.guided_focusfield
-    panel.advance()
-    panel.reference_ok.setChecked(True)
-    panel.advance()
+    panel.refresh_profile()
+    panel.open_start()
+    assert panel.step is Step.SWEEP
     panel.preset.setCurrentText("Quick check")
-    panel.half_span.setValue(0.1)
+    span(panel, 0.1)
     panel.fields["settle_s"].setValue(0)
     panel.advance()
     panel.target_ok.setChecked(True)
+    panel.advance()
+    assert panel.step is Step.TARGET            # the reference is confirmed here too
+    panel.reference_ok.setChecked(True)
     panel.advance()
     assert panel.step is Step.MOTION
     for name in ("fixture_and_clearance", "increasing_z_lowers_bed", "firmware_and_stop_verified", "manual_printer_idle"):
@@ -150,30 +149,22 @@ def test_real_dry_run_updates_only_motion_step_and_expires_when_range_widens(
     panel.back()
     panel.fields["exposure_us"].setValue(12000)
     assert panel._motion_check_covers()
-    panel.half_span.setValue(0.2)
+    span(panel, 0.2)
     assert not panel._motion_check_covers()
     panel.advance()
     panel.advance()
     assert panel.step is Step.MOTION and not panel.next_btn.isEnabled()
 
 
-def test_legacy_hardware_blocks_guided_and_guided_blocks_legacy(window, monkeypatch):
+def test_active_camera_focus_hardware_blocks_other_users(window):
     panel = window.guided_focusfield
-    legacy = window.focusfield
-
-    def forbidden(*args, **kwargs):
-        pytest.fail("The other Focus-Field tab borrowed the active camera")
-
-    monkeypatch.setattr(window.photo, "release", forbidden)
-    for active, attempting in ((legacy, panel), (panel, legacy)):
-        active.hardware_active = True
-        try:
-            with pytest.raises(RuntimeError, match="other Focus-Field tab"):
-                attempting._start_task(lambda: None, physical=True, borrow_camera=True)
-            with pytest.raises(RuntimeError, match="other Focus-Field tab"):
-                attempting._read_printer_z()
-        finally:
-            active.hardware_active = False
+    assert window.focusfield_task_blocker(None) is None
+    panel.hardware_active = True
+    try:
+        assert "Camera focus tab is using the hardware" in window.focusfield_task_blocker(None)
+        assert "using the hardware" not in (window.focusfield_task_blocker(panel) or "")
+    finally:
+        panel.hardware_active = False
 
 
 def test_detected_camera_must_match_saved_reference(window, qtbot, monkeypatch, verified_optical_fixture):
@@ -202,14 +193,15 @@ def test_detected_camera_must_match_saved_reference(window, qtbot, monkeypatch, 
     monkeypatch.setattr(window.photo, "release", lambda: handoff.append("release"))
     monkeypatch.setattr(window.photo, "resume", lambda: handoff.append("resume"))
     panel = window.guided_focusfield
-    panel.advance()
+    panel.refresh_profile()
+    panel._show_step(Step.REFERENCE)
     panel.reference_ok.setChecked(True)
     assert panel.next_btn.isEnabled()
     panel.read_camera_serial()
     qtbot.waitUntil(lambda: panel.thread is None, timeout=10000)
     assert handoff == ["release", "open", "close", "resume"]
     assert panel.step is Step.REFERENCE
-    assert not panel.reference_ok.isEnabled()
+    assert not panel.reference_ok.isEnabled() and not panel.reference_ok.isChecked()
     assert not panel.next_btn.isEnabled()
     assert "does not match" in panel.notice.text()
 
@@ -231,8 +223,8 @@ def test_external_reference_change_blocks_the_previous_step_action(
         panel.check_checkerboard()
     else:
         panel.check_preview()
-    assert panel.step is Step.REFERENCE
-    assert not panel.reference_ok.isChecked()
+    assert panel.step is Step.REFERENCE         # it no longer belongs to its record
+    assert not panel.reference_ok.isChecked() and panel._reference is None
 
 
 def test_setup_change_expires_checkerboard_check_but_preserves_recorded_positions_until_target_moves(window):
@@ -356,3 +348,67 @@ def test_guided_lens_calibration_on_quick_check_is_refused(window, monkeypatch):
     panel.start_flat_calibration()
     assert panel.notice.text() == LENS_NEEDS_RAW
     assert panel.thread is None
+
+
+def test_the_chart_and_distances_used_last_come_back_but_no_confirmation(window, qtbot, tmp_path, monkeypatch):
+    from shutil import copyfile
+    panel = window.guided_focusfield
+    assert not panel.simulate.isChecked() and not panel.half_span.isVisibleTo(panel) and panel.manual_bounds.isChecked()
+    chart = tmp_path / "my_chart.json"
+    copyfile(panel.chart.text(), chart)
+    panel.chart.setText(str(chart))
+    panel._show_step(Step.SWEEP)
+    for key, value in (("wd_start_mm", 14.0), ("step_mm", 0.25)):
+        panel.fields[key].setValue(value)
+    panel.target_ok.setChecked(True)
+    again = MainWindow(window.settings)
+    qtbot.addWidget(again)
+    try:
+        other = again.guided_focusfield
+        assert other.chart.text() == str(chart) and other.scan_bounds() == (14.0, 20.5)
+        assert other.fields["step_mm"].value() == 0.25
+        assert not other.target_ok.isChecked() and not other.reference_ok.isChecked() and other._dry_run is None
+        # Simulation never overwrites it, and a chart that is gone is left out.
+        other.simulate.setChecked(True)
+        other.fields["wd_start_mm"].setValue(19.0)
+        chart.unlink()
+    finally:
+        again.server.close()
+    last = MainWindow(window.settings)
+    qtbot.addWidget(last)
+    try:
+        assert last.guided_focusfield.scan_bounds() == (14.0, 20.5)
+        assert "my_chart" not in last.guided_focusfield.chart.text()
+    finally:
+        last.server.close()
+
+
+def test_the_standard_lens_is_loaded_at_start_up(window, monkeypatch, verified_optical_fixture):
+    panel = window.guided_focusfield
+    record = next(iter(sorted((focusfield_panel.project_path("calibration_records")).glob("lens_2026-12-15.json"))))
+    serial = json.loads(record.read_text())["camera_serial"]
+    fixture = replace(verified_optical_fixture, lens_calibration_record=str(record), camera_serial=serial)
+    monkeypatch.setattr(focusfield_panel, "LOAD_STANDARD_LENS", True)
+    panel.fixture_profile = fixture
+    assert panel.recipe.lens_calibration is None
+    panel.open_start()
+    assert panel.recipe.lens_calibration is not None and panel.headers[Step.LENS].text() == "✓  Lens: OK"
+
+
+def test_setup_and_measure_show_one_step_at_a_time_with_its_state(window):
+    panel = window.guided_focusfield
+    panel.page_btns["Measure"].click()
+    assert panel.step is Step.SWEEP and panel.fields["wd_start_mm"].isVisibleTo(panel)
+    panel.headers[Step.TARGET].click()
+    assert panel.step is Step.TARGET and panel.target_ok.isVisibleTo(panel) and not panel.plan_group.isVisibleTo(panel)
+    assert panel.headers[Step.TARGET].text() == "○  Place the chart: to do"
+    panel.page_btns["Setup"].click()
+    panel.headers[Step.SHEET].click()
+    assert panel.chart_group.isVisibleTo(panel) and not panel.target_ok.isVisibleTo(panel)
+    panel.page_btns["Measure"].click()
+    assert panel.step is Step.TARGET            # where you were
+    # Opening a later step does not skip a check.
+    panel.headers[Step.REVIEW].click()
+    assert not panel.start_btn.isEnabled()
+    panel.headers[Step.MOTION].click()
+    assert not panel.dry_run_btn.isEnabled()

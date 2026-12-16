@@ -10,18 +10,18 @@ from machine_settings import FocusFixture
 
 from . import __version__
 from .acquisition import Capture, FrameGuard, stream_epoch_change
-from .alignment import (COMPENSATED_FIELDS, FRAME_FIELDS, alignment, focal_tilt, frame_alignment,
-                        tilt_compensation)
+from .alignment import FRAME_FIELDS, alignment, frame_alignment
 from .chart import edge_rois, load_chart, register_capture
 from .config import Recipe
 from .data import atomic_json
 from .field_maps import field_distribution
 from .focus_range import closest_visible_wd, propose_range
-from .focus_fit import MIN_PEAK_MTF, MIN_PEAK_SPAN, apparent_plane, fit_peak
+from .focus_fit import MIN_PEAK_CHANGE, MIN_PEAK_MTF50, fit_peak
 from .objectives import focus_objectives, inside, saved_roi
 from .optical_distance import verify_working_distance
 from .sfr import edge_width, slanted_edge
 from .report_page import write_page
+from .result import focus_result, next_step
 from .quality import assess_field, required_regions, usable_edges
 
 
@@ -187,8 +187,9 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
             for repetition in range(recipe.repetitions):
                 rows = [r for r in results if r["region"] == region and r["edge"] == edge
                         and r["repetition"] == repetition and r["valid"]]
-                fit = fit_peak([r["wd_mm"] for r in rows], [r["fixed_mtf"] for r in rows],
-                               min_peak=MIN_PEAK_MTF, min_span=MIN_PEAK_SPAN)
+                sharp = [r for r in rows if r.get("mtf50_cpp") is not None]
+                fit = fit_peak([r["wd_mm"] for r in sharp], [r["mtf50_cpp"] for r in sharp],
+                               min_peak=MIN_PEAK_MTF50, min_change=MIN_PEAK_CHANGE)
                 fit.update(region=region, edge=edge, repetition=repetition,
                            scan_direction="reverse" if recipe.reverse_alternate and repetition % 2 else "forward",
                            x_mm=square["center_mm"][0], y_mm=square["center_mm"][1],
@@ -206,15 +207,6 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
                  and f["edge"] == fit["edge"]]
         fit["repeatability_std_mm"] = float(np.std(peers, ddof=1)) if len(peers) > 1 else None
         fit["wd_calibration_uncertainty_mm"] = manifest["wd_calibration"]["wd_uncertainty_mm"]
-    for orientation, edges in (("horizontal", {"top", "bottom"}), ("vertical", {"left", "right"})):
-        valid = [f for f in fits if f["valid"] and f["edge"] in edges]
-        plane = apparent_plane([[f["x_mm"], f["y_mm"], f["best_wd_mm"]] for f in valid])
-        if plane:
-            coeff, residual = plane
-            for fit, delta in zip(valid, residual):
-                fit.update(orientation=orientation, apparent_plane_x=float(coeff[0]),
-                           apparent_plane_y=float(coeff[1]), apparent_plane_intercept=float(coeff[2]),
-                           apparent_plane_residual_mm=float(delta))
     _csv(path / "chart_detection.csv", detection,
          ["image_id", "repetition", "wd_mm", "commanded_wd_mm", "valid", "reason", "marker_error_px"])
     if recipe.measure_optical_distance:
@@ -224,8 +216,7 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
           "valid", "reason", "mtf50_cpp", "fixed_mtf", "angle_deg", "contrast", "edge_width_px"])
     fields = ["region", "edge", "repetition", "scan_direction", "x_mm", "y_mm", "valid", "reason", "best_wd_mm",
               "fit_uncertainty_mm", "fit_rmse", "best_metric", "nominal_fixed_mtf", "nominal_mtf50_cpp",
-              "repeatability_std_mm", "wd_calibration_uncertainty_mm", "orientation", "apparent_plane_x",
-              "apparent_plane_y", "apparent_plane_intercept", "apparent_plane_residual_mm"]
+              "repeatability_std_mm", "wd_calibration_uncertainty_mm"]
     _csv(path / "focus_results.csv", fits, fields)
     valid_count = sum(f["valid"] for f in fits)
     qa_reasons = assess_field(chart, fits, detection, recipe)
@@ -247,7 +238,7 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
                        and abs(row['commanded_wd_mm']-recipe.nominal_wd_mm) < 1e-6}, recipe.quality)}
             if required[0] not in regions or len(regions & set(required[1:])) < recipe.quality.min_peripheral_regions:
                 nominal_usable = False
-                qa_reasons.append(f"Sweep {rep}: requested nominal-plane center/peripheral edges are unusable")
+                qa_reasons.append(f"Sweep {rep + 1}: requested nominal-plane center/peripheral edges are unusable")
     good_frames = 0
     for frame in manifest["frames"]:
         regions = {r for r in required if usable_edges({row['edge'] for row in results
@@ -288,35 +279,25 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
             compared_frames=sum(d["working_distance_difference_mm"] is not None for d in distances),
             warning_frames=warnings, total_frames=len(distances), potentially_invalid=bool(warnings))
         manifest["optical_distance_potentially_invalid"] = bool(warnings)
-    if qa_reasons:
-        summary["focus_range"] = _focus_range(chart, recipe, manifest["wd_calibration"], widths, nearest,
-                                              _in_circle(results, manifest.get("settings"), frame_size))
     summary["focus_objectives"] = focus_objectives(
         results, detection, recipe, chart, manifest.get("settings"), frame_size=frame_size, context=_run_checks(summary))
+    result = focus_result(summary["focus_objectives"], recipe, manifest["wd_calibration"]["wd_uncertainty_mm"])
+    if qa_reasons:
+        summary["focus_range"] = _focus_range(chart, recipe, manifest["wd_calibration"], widths, nearest,
+                                              _in_circle(results, manifest.get("settings"), frame_size),
+                                              focused=result["state"] == "found")
+    summary["focus_result"] = dict(result, next=next_step(result, summary.get("focus_range")))
     summary["field_distribution"] = field_distribution(results, detection, recipe, chart, frame_size)
-    # Beside the raw results, never in their place; QA and validity above do not know about it.
-    objectives = summary["focus_objectives"]
-    summary["alignment"] = alignment(poses, chart, recipe, objectives["regions"])
-    summary["tilt_compensation"], compensated = tilt_compensation(
-        results, detection, recipe, chart, summary["alignment"], objectives, manifest.get("settings"), frame_size=frame_size,
-        raw_field=summary["field_distribution"], context=_run_checks(summary))
-    summary["focal_tilt"] = focal_tilt(fits, chart, recipe, summary["alignment"])
+    summary["alignment"] = alignment(poses, chart, recipe, summary["focus_objectives"]["regions"])
     _csv(path / "alignment.csv", poses, FRAME_FIELDS)
-    if compensated:
-        _csv(path / "compensated_results.csv", compensated, COMPENSATED_FIELDS)
-    else:
-        (path / "compensated_results.csv").unlink(missing_ok=True)      # of an earlier analysis
+    for old in ("compensated_results.csv", "apparent_tilt_residual_map.png"):      # of an earlier analysis
+        (path / old).unlink(missing_ok=True)
     if should_abort():
         raise InterruptedError("Analysis stopped")
-    # Preserve the raw plane fits in the CSV. Only supported directions belong in the plots and page.
-    directions = summary["focal_tilt"]["directions"]
-    display_fits = [dict(f, apparent_plane_residual_mm=None)
-                    if f.get("apparent_plane_residual_mm") is not None and not directions[f["orientation"]]["available"]
-                    else f for f in fits]
-    _plots(path, display_fits, results, recipe.nominal_wd_mm)
+    _plots(path, fits, results, recipe.nominal_wd_mm)
     atomic_json(path / "analysis.json", summary)
-    write_page(path, summary, recipe, chart, results, display_fits, detection,
-               manifest["wd_calibration"]["wd_uncertainty_mm"], compensated)
+    write_page(path, summary, recipe, chart, results, fits, detection,
+               manifest["wd_calibration"]["wd_uncertainty_mm"])
     # Keep online and offline status consistent without touching acquired originals.
     manifest.update({k: summary[k] for k in ("acquisition_complete", "analysis_complete", "qa_passed", "qa_rejection_reasons", "measurement_valid", "measurement_validated",
                                            "requested_nominal_wd_mm", "nominal_plane_measured", "nominal_plane_qa_passed", "separate_nominal_plane_required",
@@ -332,11 +313,11 @@ def _run_checks(summary):
          if not summary["partial"] else "The run stopped early."),
         ("real_data", "Real photos", not summary["simulated"], "Photos of the real chart." if not summary["simulated"]
          else "Simulated data say nothing about the real camera."),
-        ("nominal", "Nominal-plane QA passed", summary["nominal_plane_qa_passed"],
-         f"The requested {summary['requested_nominal_wd_mm']:g} mm plane."),
-        ("field_qa", "Full-field QA passed", summary["qa_passed"], "Center and corner peaks in every sweep."),
-        ("physical", "Physical validation passed", summary["measurement_valid"],
-         "Fixture, camera, timing and independent reference checks, together with the QA."),
+        ("nominal", f"Edges at {summary['requested_nominal_wd_mm']:g} mm can be measured", summary["nominal_plane_qa_passed"],
+         "This does not mean that they are sharp."),
+        ("field_qa", "The whole photo can be judged", summary["qa_passed"], "Needs center and corner peaks in every sweep."),
+        ("physical", "Setup and software are validated", summary["measurement_valid"],
+         "Needs all checks above, the fixture, the camera and a comparison with other MTF software."),
     ]
 
 
@@ -353,7 +334,7 @@ def _in_circle(results, settings, frame_size):
     return {name for name, within in placed.items() if within}
 
 
-def _focus_range(chart, recipe, calibration, widths, nearest, circle=None):
+def _focus_range(chart, recipe, calibration, widths, nearest, circle=None, *, focused=False):
     """The sweep to run next when this one did not reach best focus (advice only)."""
     fields = FocusFixture.__dataclass_fields__
     fixture = FocusFixture(**{k: v for k, v in calibration.items() if k in fields})
@@ -361,7 +342,7 @@ def _focus_range(chart, recipe, calibration, widths, nearest, circle=None):
     visible = None
     if nearest is not None and recipe.lens_calibration is not None:
         visible = closest_visible_wd(chart, nearest[1], recipe.lens_calibration, nearest[0])
-    return propose_range(widths, recipe, limits, visible_from=visible, circle=circle)
+    return propose_range(widths, recipe, limits, visible_from=visible, circle=circle, focused=focused)
 
 
 def _plots(path, fits, rows, nominal):
@@ -369,9 +350,8 @@ def _plots(path, fits, rows, nominal):
     from matplotlib.figure import Figure
     from matplotlib.backends.backend_agg import FigureCanvasAgg
     maps = [("best_wd_mm", "focus_distance_map.png", "Apparent best-focus WD (mm)"),
-            ("nominal_fixed_mtf", "mtf_20mm_map.png", f"MTF at fixed nominal {nominal:g} mm plane"),
-            ("best_metric", "best_mtf_map.png", "Best fitted regional fixed-frequency MTF"),
-            ("apparent_plane_residual_mm", "apparent_tilt_residual_map.png", "Residual after apparent tilt plane (mm)")]
+            ("nominal_mtf50_cpp", "mtf_20mm_map.png", f"MTF50 at fixed nominal {nominal:g} mm plane"),
+            ("best_metric", "best_mtf_map.png", "Best fitted regional MTF50")]
     for metric, filename, title in maps:
         fig = Figure(figsize=(11, 4.5), layout="constrained")
         FigureCanvasAgg(fig)
@@ -379,7 +359,7 @@ def _plots(path, fits, rows, nominal):
                                                ("vertical edges", {"left", "right"}))):
             ax = fig.add_subplot(1, 2, index+1)
             use = [f for f in fits if f["edge"] in edges and f.get(metric) is not None
-                   and (metric == "nominal_fixed_mtf" or f["valid"])]
+                   and (metric == "nominal_mtf50_cpp" or f["valid"])]
             if use:
                 # Average repeats and opposite sides for maps; CSV retains every individual fit.
                 points = sorted({(f["x_mm"], f["y_mm"]) for f in use})
@@ -395,12 +375,12 @@ def _plots(path, fits, rows, nominal):
     fig = Figure(figsize=(10, 5), layout="constrained")
     FigureCanvasAgg(fig)
     ax = fig.add_subplot()
-    for key in sorted({(r["region"], r["edge"], r["repetition"]) for r in rows if r["valid"]}):
-        use = [r for r in rows if r["valid"] and (r["region"], r["edge"], r["repetition"]) == key]
+    for key in sorted({(r["region"], r["edge"], r["repetition"]) for r in rows if r.get("mtf50_cpp") is not None}):
+        use = [r for r in rows if r.get("mtf50_cpp") is not None and (r["region"], r["edge"], r["repetition"]) == key]
         xs = sorted({r["wd_mm"] for r in use})
-        ys = [np.mean([r["fixed_mtf"] for r in use if r["wd_mm"] == x]) for x in xs]
+        ys = [np.mean([r["mtf50_cpp"] for r in use if r["wd_mm"] == x]) for x in xs]
         ax.plot(xs, ys, alpha=0.25, linewidth=0.8)
     ax.axvline(nominal, color="black", linestyle="--", label="fixed nominal plane")
-    ax.set(xlabel="Nominal working distance (mm)", ylabel="Fixed-frequency MTF", title="Regional through-focus curves")
+    ax.set(xlabel="Nominal working distance (mm)", ylabel="MTF50 (cycles/sensor pixel)", title="Regional through-focus curves")
     ax.legend()
     fig.savefig(path / "through_focus_curves.png", dpi=140)

@@ -20,31 +20,25 @@ python -m pip install -r requirements.txt
 python -m pathprogrammer
 ```
 
-Select **Focus-Field MTF**. The page opens in **Measurement** with **Use simulation**
-enabled at the top, under **Camera and printer**. Turn off simulation when you're ready to
-use the real camera and printer. The steps are numbered in the order you do them and only
-the ones that apply are shown: on real hardware **Physical fixture and safety checks**
-comes first, before the distance; in simulation it is hidden and the distance is step 1;
-a motion-only dry run hides the chart steps.
+Open the **Camera focus** tab and tick **Simulation** at the top right. The tab has three pages:
 
-1. On real hardware, work through **Physical fixture and safety checks**: record the measured WD reference and tick each check that holds.
-2. Set the working distance, sweep half-span and step. The app fits whole steps on both
-   sides of the working distance, within the requested span. For independent endpoints,
-   use **Advanced scan settings → Use manual scan bounds**. The page warns if the
-   selected grid misses the working distance.
-3. For real hardware, generate both targets for the visible field or select the
-   layout that matches your existing print. Simulation can use the bundled layout.
-4. Use **Check chart** to capture a frame and check that the chart field and all four
-   markers fit. The same step shows the loaded lens calibration or suggests the
-   checkerboard test and provides instructions.
-5. Review the range, positions, frame count and disk space. **Run scan** starts a
-   simulated scan. **Review scan…** on real hardware asks for approval after the
-   physical fixture and safety checks. A completed analysis is available under
-   **Results**. **STOP** stays available while the worker is active. On real hardware the
-   **Physical fixture and safety checks** are always shown; tick them before every run.
+- **Setup** (once per camera mount): distance reference and fixture settings, chart, lens. *Setup ✓* means it is complete.
+- **Measure** (every scan): the steps below.
+- **Results**: the answer of this and earlier scans.
 
-Use **Other run options** to select **Quick check**, run a motion-only dry run,
-or load a scan recipe. Centering and scouting are under **Optional centering and scouting**.
+Each step is one line with its state; click a line to open it. Opening a later step never skips a check. The tab
+remembers the chart and the distances you used last, not the confirmations. At start-up it loads the standard lens
+(`[focusfield] lens_calibration_record`) when it belongs to the camera.
+
+1. **Distances**: from, to and step, and the distance you plan to use. Exposure, frames, sweeps and pixel format are
+   under **Advanced scan settings**; **Quick check** and loading a recipe under **Other run options**.
+2. **Place the chart** (real hardware): confirm that the setup is the one of the distance reference, and that the chart
+   lies flat with the lens locked.
+3. **Motion check** (real hardware): tick the safety checks and run the range without photos. Needed again when the
+   distances go beyond it, the chart was moved or the fixture settings changed.
+4. **Check the chart**: one photo; all four markers must be in view. Centering and scouting are optional here.
+5. **Scan**: shows the range, the number of photos and the disk space. **Start scan…** on real hardware asks for
+   approval first. **STOP** stays available while it runs.
 
 The same analysis is available without Qt or a camera SDK:
 
@@ -227,7 +221,7 @@ array in OpenCV order `[k1, k2, p1, p2, k3]`. The last coefficient is optional.
 
 ## Save and reuse a sensor profile
 
-In real mode, both Focus-Field tabs share the same **Sensor profile** selection. Start with
+In real mode, **Setup** has the **Sensor profile** selection. Start with
 **Machine settings**, record the two measured Z/WD pairs, set the fixture limits, and enter the
 usual sweep. Click **Save sensor profile…** to give this setup a name. The profile keeps the
 reference record, fixture settings, nominal working distance, step, and centered or manual
@@ -284,7 +278,7 @@ operation-specific acquisition prerequisites. Older enabled profiles remain bloc
 until the applicable checks and the measured WD record are supplied.
 Setting flags is an operator attestation, not something inferred from a successful software test.
 
-**Fixture settings…** under **Physical fixture and safety checks** sets the safe Z range,
+**Fixture settings…** (Setup, Distance reference) sets the safe Z range,
 minimum working distance, `firmware_id` and the flags `measured`, `motion_safety_verified`, `camera_pipeline_verified`,
 `frame_timing_verified` and `enabled`. The **Machine settings** selection saves these to
 `machine_settings.toml` (you can also edit the file).
@@ -499,13 +493,12 @@ When a scan fails its quality checks and most edges with a clear trend get sharp
 the app proposes a coarse sweep of at most 6 mm that way. It stays inside the measured safe Z and
 minimum working distance, and keeps every square in view when a lens profile is loaded. The trend
 uses the 20–80% edge width (`edge_width_px` in `sfr_results.csv`). Accepting fills in the sweep only:
-do a motion-only dry run for the new range, then check the chart and review the scan. The guided tab
-goes to that motion check by itself.
+the tab goes to the motion check for the new range, then check the chart and scan.
 
 The edges inside the run's sensor circle are judged separately (`focus_range.circle_votes` in
-`analysis.json`). When most of them are sharpest within the sweep, the message says so and
-that another sweep is mainly for the area around it. When they agree on a direction, that direction is
-used, whatever the outer squares say. The message also names what limits a closer sweep: the measured safe
+`analysis.json`). When the circle's MTF50 peaks within the sweep, or most of its edges are sharpest there,
+no new sweep is proposed, whatever the outer squares say. When its edges agree on a direction, that
+direction is used. Only a circle without a clear answer leaves it to the whole chart. The message also names what limits a closer sweep: the measured safe
 range, or the size of the chart. A chart generated for a 20 mm working distance loses its outer squares at
 about 14 mm; generate one for a shorter working distance to go closer.
 
@@ -664,7 +657,7 @@ camera ownership lasts until `close()`. PrusaLink control/upload holds the same 
 lease for its request. OS locks are released on process exit. The locks are cooperative
 and cannot prevent an unrelated external application or another computer controlling devices.
 
-The Focus-Field tab opens the printer's USB port once and keeps it open between steps
+The Camera focus tab opens the printer's USB port once and keeps it open between steps
 and preview reads (`gantry_controls.keep_link_open`; `disconnect()` then leaves the port
 open). On macOS opening the port sometimes hung the printer's USB for 4–6 s and then
 restarted the printer (2026-12-08: all three restarts began at a port open). The kept
@@ -846,16 +839,17 @@ normal, bins at 4×, differentiates, applies a Tukey window and central-derivati
 correction. Gaussian-reference fixtures cover two orientations and multiple blur widths;
 these tests do not establish ISO certification or validate every lens/target/noise case.
 
-MTF50 and fixed-frequency MTF are saved per edge and frame. Focus fits use fixed-frequency
-MTF after averaging frames at a position, fitting each sweep and edge separately. They
+MTF50 and fixed-frequency MTF are saved per edge and frame. Focus fits, scores and maps use
+**MTF50**: out of focus the fixed-frequency MTF has bumps that look like peaks. Fits are made after averaging frames at a position, fitting each sweep and edge separately. They
 require at least five positions, with two positions on either side of the peak. Boundary,
-flat, nonconcave and unstable fits are invalid. The local quadratic's covariance provides
+flat, nonconcave and unstable fits are invalid, as is a peak below an MTF50 of 0.025 or a curve that
+changes less than 5% (`focus_fit.py`). The local quadratic's covariance provides
 statistical fit uncertainty; calibration uncertainty and inter-sweep repeatability are
 separate values, not a complete uncertainty budget. CSV retains sweep direction, so forward
 and reverse results can be compared.
 
-Maps separate horizontal/vertical image-edge groups. Best WD, fixed nominal-plane MTF,
-best fitted MTF and apparent tilt-plane residual are separate outputs. Nominal-plane
+The PNG maps separate horizontal/vertical image-edge groups. Best WD, nominal-plane MTF50
+and best fitted MTF50 are separate outputs. Nominal-plane
 values come only from frames commanded at the requested nominal WD. They are not
 interpolated from neighboring distances or replaced with a peak/midpoint value.
 Missing nominal-plane acquisition leaves those CSV/map values empty and sets
@@ -865,34 +859,45 @@ edges at the nominal plane. A focus-only sweep may finish successfully while the
 requested 20 mm measurement objective remains incomplete. Reported actual Z and
 absolute WD calibration uncertainty still apply; a 20 mm command does not prove an
 exact physical 20.000 mm distance.
-The fitted plane is labelled **apparent tilt**; subtracting it does not isolate intrinsic
-lens curvature. Optical distortion, flatness, chart quality, camera/bed alignment and
+The result does not isolate intrinsic lens curvature. Optical distortion, flatness, chart quality, camera/bed alignment and
 sensor processing remain contributors to measured system performance.
+
+### The result in short
+
+`focusfield/result.py` writes `focus_result` to `analysis.json`, from the average MTF50 over the sensor circle:
+
+| `state` | Meaning |
+|---|---|
+| `found` | Every sweep peaks within one step of the best sample. Gives `sharpest_wd_mm` (mean of the sweeps' peaks), `good_range_mm` (at least 95% of the best MTF50), `nominal_part_of_best` and `center_wd_mm` |
+| `not_reached` | Sharpest at the end of the sweep; `direction` says which way to scan |
+| `unclear` / `unavailable` | No distance; `reason` says why |
+
+`next` is the next step in one line. `result.card()` turns it into the text of the Results page, with the rejection
+reasons in plain words (`plain_reasons`); the report starts with the same card. The distance is measured, not recommended; its absolute value carries `wd_uncertainty_mm`.
 
 ### Choosing one working distance
 
 The report asks which **single** distance is sharpest over the sensor circle, and shows what that
 rests on. It is advice only: it never moves the stage, changes the recipe, or replaces the nominal
 measurement, the QA or the physical validation. `focusfield/objectives.py` calculates it and writes
-`focus_objectives` (schema version 1) to `analysis.json`; the page only draws the stored numbers.
+`focus_objectives` (schema version 2) to `analysis.json`. The page shows the first three; *balanced* is only in the file.
 
 | Objective | Score at one distance |
 |---|---|
-| ROI average (default) | Mean of the regional MTF values |
-| Center focus | MTF of the chart's center region, scored even when it lies outside the circle (the report says so) |
+| ROI average (default) | Mean of the regional MTF50 values |
+| Center focus | MTF50 of the chart's center region, scored even when it lies outside the circle (the report says so) |
 | ROI uniformity | 10th percentile of the regional values (P10, linear interpolation); P90 − P10 is shown beside it |
 | Balanced | 0.5 × mean + 0.5 × P10. The weights are a design choice, not validated |
 
-All scores use MTF at the recipe's fixed frequency, at each **sampled** distance and per sweep. The
+All scores use MTF50, at each **sampled** distance and per sweep. The
 average of the edges' own peaks is a different quantity and is not used.
 
 1. The circle is `settings.camera.roi_centre` / `roi_radius` from the run's `manifest.json`, with the
    convention of `pathprogrammer/roi_stats.py`: fractions of the frame, the radius of its shorter side.
    Later changes to the live settings do not matter. Without a valid saved circle only center focus is scored.
-2. An edge counts when its midpoint lies on or inside the circle **and** it is valid in every expected
-   frame at every compared distance and sweep. So a weak region that drops out at one distance cannot
-   improve that distance. One photo in which the chart was not found therefore excludes every edge; the
-   report then shows how many frames each edge was valid in. Everything left out is counted by reason.
+2. An edge counts when its midpoint lies on or inside the circle **and** it is valid in at least half
+   of the photos at every compared distance and sweep. So a weak region that drops out at one distance cannot
+   improve that distance. A rejected photo costs only itself. Everything left out is counted by reason.
 3. Frames are averaged per edge, then top/bottom and left/right. A region needs an edge in both groups;
    groups and regions weigh the same. That is an average over the sampled regions, not over the area.
 4. Sweeps are matched by commanded distance, also in reverse. Of a partial run only complete sweeps are
@@ -905,8 +910,8 @@ nominal-plane QA, full-field QA, physical validation) are listed separately. Whe
 peak the report says **No reliable optimum**; a highest sample is then only called exploratory.
 
 **Recommendations are switched off.** `objectives.CRITERIA` holds eight decision limits and all are
-`None`: not calibrated. While one is `None`, `recommended_wd_mm` stays `null`. The per-edge limits
-(MTF 0.05, span 0.02) and the voting rule of the range proposal are used to *reject*, not to approve.
+`None`: not calibrated (**Checks behind the result** in the report: *no limit set yet*). While one is `None`, `recommended_wd_mm` stays `null`. The per-edge limits
+(MTF50 0.025, 5% change) and the voting rule of the range proposal are used to *reject*, not to approve.
 Data needed before setting them:
 
 - at least three scans whose best focus lies well inside the sweep, two or more sweeps each, with the
@@ -917,72 +922,31 @@ Data needed before setting them:
   the same answer, separately for P10;
 - at least two more scans that were not used for setting the limits, to check them.
 
-### How sharpness moves over the photo
+### Sharpness over the photo
 
-This view shows one MTF50 value per region at its place in the photo (image x right, y down), for
-every distance, with playback. `focusfield/field_maps.py` writes `field_distribution` (schema version 1)
-to `analysis.json`. It covers the whole chart; the circle is drawn for orientation.
+The report's map shows one MTF50 value per region at its place in the photo (image x right, y down), averaged over the
+sweeps; the tooltip gives each sweep. One color scale serves all distances, rejected regions are hatched and nothing is
+interpolated. `focusfield/field_maps.py` writes the values per sweep as `field_distribution` (schema version 2) to
+`analysis.json`, with per distance the field average, the relative standard deviation, the sharpest region and the
+correlation between sweeps. These use *steady* regions only: the same edges give a value at every distance.
 
-- **Absolute**: MTF50 in cycles per original sensor pixel, one color scale for all distances and sweeps.
-- **Normalized**: divided by the field average at that distance, on a scale that is symmetric in ratio.
-- **Difference**: minus the same region at the chosen reference distance, zero-centered. A sweep of more than
-  41 distances offers evenly spread references plus nominal.
+A sharp ring that grows or shrinks with distance can point to field curvature, a sharpest region that moves across
+the photo to tilt. These are hints about lens, chart, bed and alignment together. With strong blur MTF50 comes close to
+the frequency step of the edge window (0.0078 cycles per sensor pixel for Bayer frames), so small differences there
+mean little. A low relative spread far out of focus is not evenness: everything is equally blurred.
 
-A value is the mean of the horizontal and the vertical edges' mean. A region is *steady* when the same
-edges give a value at every distance of the sweep. Only steady regions enter the field average,
-the curves and the differences. Others are drawn with a dashed edge, rejected ones are hatched, and nothing
-is interpolated between regions. The curves against distance are:
+### Chart tilt
 
-- correlation with the reference distance: Pearson correlation of the regional values (pattern, not level);
-- correlation between sweeps at the same distance: whether the pattern repeats at all;
-- relative standard deviation: population standard deviation / mean;
-- the field average and the place of the sharpest region relative to the middle of the photo.
-
-A sharp ring that grows or shrinks with distance can point to field curvature, a sharpest region that
-moves across the photo to tilt, and a side that always stays sharper to asymmetry. These are hints about
-lens, chart, bed and alignment together. With strong blur MTF50 comes close to the frequency step of the
-edge window (at most ±32 analysis samples, so at least 0.0078 cycles per sensor pixel for Bayer frames); the
-report warns when that is the case.
-
-### Alignment and tilt compensation
-
-`focusfield/alignment.py` calculates, for every photo with a lens profile, how the chart lies relative to the
-camera. It uses the marker corners and `estimate_chart_pose`, so the result does not depend on sharpness. The report
-shows the total tilt, its horizontal and vertical part (positive: right or bottom of the photo farther away), an arrow
-to the farther side, each region's distance compared with the chart center, the variation over the sampled field and over the scored
-regions, the offset of the chart center from the principal point, and the tilt and reprojection error during the sweeps.
-`analysis.json` holds `alignment`, `alignment.csv` one row per photo. **Check chart** names the farther sides before a scan.
+`focusfield/alignment.py` calculates for every photo with a lens profile how the chart lies relative to the camera, from
+the marker corners, so not from sharpness: total tilt, the farther sides, the difference in distance over the chart and over
+the sensor circle, and its change during the scan (`alignment` in `analysis.json`, `alignment.csv` per photo).
 
 The uncertainty is the scatter of the marker fit combined with the largest change when one marker is left out. The small
-difference between photos is not used as the uncertainty: a steady error in the corners, the print or the lens profile is
-the same in every photo. An error of the profile's principal point is not included, because its size is not recorded;
-the report shows what 10 px would do.
+difference between photos is not used: a steady error in the corners, the print or the lens profile is the same in
+every photo. An error of the profile's principal point is not included; `principal_point_sensitivity` says what 10 px would do.
 
-There are three analysis modes. Raw is the default, and status, QA and validity always rest on the raw measurements.
-
-1. **Raw measurements.**
-2. **Geometric tilt compensation.** A region that lies `d` farther than the chart center is read at distance `W` from the
-   photo taken at `W − d`, by linear interpolation between two neighbouring samples of the same edge and sweep. Nothing
-   is read outside the sweep or across a missing sample. Distances then refer to the chart center, as if the chart were
-   square to the camera. The scores use exactly the edges of the raw scores, at the distances where every one of
-   them can be read (at least 5), and are shown beside the raw scores at those same distances. Interpolation also averages
-   the noise of two samples a little. Results: `tilt_compensation` in `analysis.json` and `compensated_results.csv`,
-   with the source distance, both samples and the weight of every value.
-3. **Apparent tilt removal.** Takes the plane of `apparent_plane()` off the best-focus distances and plots what is left
-   against the distance from the chart center. It changes best-focus distances only. It needs accepted peaks in the
-   center and in the number of corner regions the full-field QA asks for.
-
-Geometric chart tilt and the apparent tilt of the focal surface are different. The second also contains the lens, the
-sensor and the mounting. Chart tilt alone gives a focal slope of the opposite sign; the report lists the fitted slope, the part the
-chart explains and what is left.
-
-Compensation is off, with the reason shown, when a pose is found in too few photos (the recipe's
-`min_valid_frame_fraction`), or when the tilt is less than twice its uncertainty or less than twice its change during the
-run. The factor two is provisional. To validate it, scan the same chart straight and with a known tilt (for example a shim of known
-thickness under one side), and check that the compensated results agree.
-
-Straightening the chart is better than compensating: compensation costs range at both ends of the sweep and
-cannot repair a sweep that does not reach best focus.
+The results are **not corrected** for the tilt. Until 2026-12-16 a correction was offered; on the one scan that reached focus it
+moved the best distance by less than 0.01 mm. Straighten the chart instead.
 
 ## Files and offline review
 
@@ -1004,12 +968,12 @@ Each unique folder under `logs/runs/focusfield/` contains:
 - `chart_detection.csv`, `sfr_results.csv`, `focus_results.csv` and `analysis.json`.
 - `analysis.json` also holds `focus_objectives` and `field_distribution`, both with their own schema version.
 - `report.html`: one page with its data, style and script inside; it needs no network. Without JavaScript, and on
-  paper, the status, tables and PNG plots remain. Runs analyzed earlier get the new report with **Analyze saved run**.
-- Best-focus, nominal-plane MTF, best-MTF and apparent-plane-residual PNG maps, through-focus
+  paper, the card and tables remain. Runs analyzed earlier get the new report with **Analyze again**.
+- Best-focus, nominal-plane and best MTF50 PNG maps, through-focus
   curves and a local `report.html` linking to originals and CSV.
 
 The manifest is authoritative if a crash happens between its atomic update and CSV append.
-No hardware connection is opened during reanalysis. **Analyze saved run** can select a
+No hardware connection is opened during reanalysis. **Analyze again** (a scan in the runs folder) or **Other folder…** can select a
 historical folder; **Open report** opens its local HTML. Failed and aborted runs retain
 their originals; reanalysis never rewrites acquired TIFFs.
 
