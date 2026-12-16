@@ -83,6 +83,21 @@ class OpticalWorker(QThread):
 
 class OpticalRepeatabilityPanel(QWidget):
     activeChanged = Signal(bool)
+    KEY = "camera_xy"                   # QSettings group
+    SPEEDS_MODE = "baseline"            # the choice that shows the speeds to compare
+    MODES = (("Pilot (five cycles)", "pilot"), ("Backlash (X and Y)", "backlash"),
+             ("Speed trial (A only)", "baseline"), ("Complete A–D protocol", "protocol"))
+    HINTS = {
+        "pilot": "Five trips between two opposite corners. Do this first: it shows whether the camera sees every "
+                 "target and gives a first idea of the repeatability.",
+        "backlash": "Arrives at the centre cross from the left and the right, and from the front and the back. The "
+                    "difference is the play in X and in Y.",
+        "baseline": "Repeats the corner trips at each speed you enter, without homing in between.",
+        "protocol": "A: trips without homing. B: homing X/Y before every trip. C: the same with the camera in the "
+                    "sensor assembly. D: after taking the camera off and putting it back. C and D home X/Y with "
+                    "the sensor assembly on the head. For the first run on the printer use 2 cycles, 1 remount "
+                    "and 2 cycles per remount, and stay at STOP.",
+    }
 
     def __init__(self, runs_folder, prepare_run, printer_link, parent=None, *, settings=None, profiles=None,
                  lighting=None, profiles_busy=lambda: False):
@@ -101,16 +116,9 @@ class OpticalRepeatabilityPanel(QWidget):
         self._rows = {}
         self._create_fields()
         self._load_sheet()
-        self.settings_widget = QWidget()
-        fields = QVBoxLayout(self.settings_widget)
-        fields.addWidget(self._run_box())
-        fields.addWidget(self._target_box())
-        fields.addWidget(self._camera_box())
+        self.run_box, self.target_box, self.camera_box = self._run_box(), self._target_box(), self._camera_box()
         self.advanced = CollapsibleBox("Run settings (the standard values are fine for most runs)", self._advanced_page(),
-                                       settings=settings, key="camera_xy/run_settings_open")
-        fields.addWidget(self.advanced)
-        fields.addStretch()
-        self.settings_widget.setMaximumWidth(900)
+                                       settings=settings, key=f"{self.KEY}/run_settings_open")
         self.mode.currentIndexChanged.connect(self._update_options)
         self.medium.currentIndexChanged.connect(self._update_options)
         self.auto_light.toggled.connect(self._update_options)
@@ -121,11 +129,6 @@ class OpticalRepeatabilityPanel(QWidget):
         self._update_options()
         if profiles is not None:
             profiles.changed.connect(self._profiles_changed)
-        scroll = QScrollArea()
-        scroll.setWidgetResizable(True)
-        scroll.setWidget(self.settings_widget)
-        self.settings_widget.setAutoFillBackground(False)       # setWidget turns it on: a grey block
-
         self.status = QLabel()
         self.status.setTextFormat(Qt.PlainText)
         self.status.setWordWrap(True)
@@ -153,6 +156,21 @@ class OpticalRepeatabilityPanel(QWidget):
         self.open_results.setEnabled(False)
         self.open_results.clicked.connect(self._open_results)
 
+        self._assemble()
+
+    def _assemble(self):
+        """Put the controls on the page; GuidedRepeatabilityPanel divides them over its steps."""
+        self.settings_widget = QWidget()
+        fields = QVBoxLayout(self.settings_widget)
+        for box in (self.run_box, self.target_box, self.camera_box, self.advanced):
+            fields.addWidget(box)
+        fields.addStretch()
+        self.settings_widget.setMaximumWidth(900)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setWidget(self.settings_widget)
+        self.settings_widget.setAutoFillBackground(False)       # setWidget turns it on: a grey block
+
         buttons = QHBoxLayout()
         for button in (self.start, self.resume, self.stop, self.open_results):
             buttons.addWidget(button)
@@ -170,8 +188,7 @@ class OpticalRepeatabilityPanel(QWidget):
         self.simulate = QCheckBox("Simulate (no printer or camera)")
         self.simulate.setChecked(True)
         self.mode = QComboBox()
-        for title, key in (("Pilot (five cycles)", "pilot"), ("Backlash (X and Y)", "backlash"),
-                           ("Speed trial (A only)", "baseline"), ("Complete A–D protocol", "protocol")):
+        for title, key in self.MODES:
             self.mode.addItem(title, key)
         self.medium = QComboBox()
         self.medium.addItem("3D-printed plate", "3d")
@@ -371,12 +388,12 @@ class OpticalRepeatabilityPanel(QWidget):
     def _load_sheet(self):
         """The sheet used last: its type, layout file and measured square distance."""
         if self.settings is not None:
-            index = self.medium.findData(self.settings.value("camera_xy/medium", "3d"))
+            index = self.medium.findData(self.settings.value(f"{self.KEY}/medium", "3d"))
             self.medium.setCurrentIndex(max(index, 0))
-            plate = str(self.settings.value("camera_xy/plate", "") or "")
+            plate = str(self.settings.value(f"{self.KEY}/plate", "") or "")
             if plate and Path(plate).is_file():
                 self.plate.setText(plate)
-                self.pitch.setText(str(self.settings.value("camera_xy/pitch", "") or ""))
+                self.pitch.setText(str(self.settings.value(f"{self.KEY}/pitch", "") or ""))
         self._sheet = self._sheet_identity()
         self.plate.textChanged.connect(self._sheet_changed)
         self.pitch.textChanged.connect(self._remember_sheet)
@@ -395,7 +412,7 @@ class OpticalRepeatabilityPanel(QWidget):
         if self.settings is not None:
             for name, value in (("medium", self.medium.currentData()), ("plate", self.plate.text().strip()),
                                 ("pitch", self.pitch.text().strip())):
-                self.settings.setValue(f"camera_xy/{name}", value)
+                self.settings.setValue(f"{self.KEY}/{name}", value)
 
     def _effective_settings(self):
         settings = machine_settings.load()
@@ -643,22 +660,12 @@ class OpticalRepeatabilityPanel(QWidget):
         self.centred.setVisible(paper)
         self.centred_note.setVisible(centred)
         for field, on in ((self.first_offset, not centred), (self.filament, not paper), (self.approach, mode == "backlash"),
-                          (self.trial_speeds, mode == "baseline"), (self.assembled_offset, protocol),
+                          (self.trial_speeds, mode == self.SPEEDS_MODE), (self.assembled_offset, protocol),
                           (self.assembled_z, protocol), (self.remounts, protocol), (self.remount_cycles, protocol),
                           (self.cycles, mode != "pilot"), (self.exposure, not self.auto_light.isChecked())):
             self._show(field, on)
         self.fill_defaults()                # its note depends on whether the offset is used
-        self.hint.setText({
-            "pilot": "Five trips between two opposite corners. Do this first: it shows whether the camera sees every "
-                     "target and gives a first idea of the repeatability.",
-            "backlash": "Arrives at the centre cross from the left and the right, and from the front and the back. The "
-                        "difference is the play in X and in Y.",
-            "baseline": "Repeats the corner trips at each speed you enter, without homing in between.",
-            "protocol": "A: trips without homing. B: homing X/Y before every trip. C: the same with the camera in the "
-                        "sensor assembly. D: after taking the camera off and putting it back. C and D home X/Y with "
-                        "the sensor assembly on the head. For the first run on the printer use 2 cycles, 1 remount "
-                        "and 2 cycles per remount, and stay at STOP.",
-        }[mode])
+        self.hint.setText(self.HINTS[mode])
 
     def _start_centred(self):
         return self.medium.currentData() == "paper" and self.centred.isChecked()
@@ -703,7 +710,7 @@ class OpticalRepeatabilityPanel(QWidget):
             z(self.assembled_z, "the sensor assembly photo Z", first.measure_z))
         # Not measured yet: the setup checkpoint asks for it and shows the drawn distance.
         pitch = self._pair(self.pitch, "the distance between the small squares", NOMINAL_PITCH)
-        trials = self.trial_speeds.text().strip() if mode == "baseline" else ""
+        trials = self.trial_speeds.text().strip() if mode == self.SPEEDS_MODE else ""
         try:
             speeds = tuple(dial_value(value) for value in trials.split(",")) if trials else ()
         except ValueError:
@@ -757,7 +764,8 @@ class OpticalRepeatabilityPanel(QWidget):
                     "sensor holder before it homes."
                     if plan.start_centred else
                     f"- The head is right of the holder (X > {settings.dock.keepout_x[1]:g}). Homing moves Y "
-                    "towards the door first, and in front of the holder the head would hit it.")
+                    "towards the door first, and in front of the holder the head would hit it.\n"
+                    "- The printer did not restart since it was homed: this run does not home Z.")
             place = dock.state()
             doubt = {dock.ON_HEAD: " (the app thinks it is still on the head: hang it back by hand first)",
                      dock.UNKNOWN: " (the app does not know where it is: look and make sure)"}.get(place, "")

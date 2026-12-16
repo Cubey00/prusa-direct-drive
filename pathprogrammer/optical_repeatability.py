@@ -141,7 +141,7 @@ class Mount:
 @dataclass(frozen=True)
 class OpticalPlan:
     simulate: bool
-    mode: str                      # pilot, baseline, protocol, backlash
+    mode: str                      # pilot, baseline, homing (phase B on its own), protocol, backlash
     first: Mount
     assembled: Mount
     clearance_z: float
@@ -176,6 +176,8 @@ class OpticalPlan:
             return {"Pilot": PILOT_CYCLES}
         if self.mode == "backlash":
             return {BACKLASH_PHASE: self.cycles}
+        if self.mode == "homing":
+            return {"B": self.cycles}
         if self.mode == "baseline":
             return {f"S{i}": self.cycles for i in range(1, len(self.trial_speeds) + 1)} or {"A": self.cycles}
         return {**dict.fromkeys("ABC", self.cycles),
@@ -234,7 +236,7 @@ class OpticalPlan:
             raise ValueError("Optical setup values must be finite")
         if not 0 < min(heights) <= max(heights) <= self.clearance_z <= settings.printer.z_max:
             raise ValueError("Measurement Z must be positive and no higher than clearance Z")
-        if (self.mode not in {"pilot", "baseline", "protocol", "backlash"} or self.cycles < 2
+        if (self.mode not in {"pilot", "baseline", "homing", "protocol", "backlash"} or self.cycles < 2
                 or self.remounts < 1 or self.remount_cycles < 2 or self.frames < 1
                 or not 0.1 <= self.speed_mm_s <= 200 or self.settle_s < 0
                 or len(self.trial_speeds) > 8 or any(not 0.1 <= speed <= 200 for speed in self.trial_speeds)
@@ -984,7 +986,7 @@ class OpticalRun:
                 if plan.start_centred:
                     self._take_centre()
                     plan = self.plan
-                phase = {"pilot": "Pilot", "backlash": BACKLASH_PHASE}.get(plan.mode, "A")
+                phase = {"pilot": "Pilot", "backlash": BACKLASH_PHASE, "homing": "B"}.get(plan.mode, "A")
                 self._home(phase, "before first cycle")
                 self._set_light(phase, plan.first)
                 pose, frames, stationary, error = self._pose(phase, plan.first, 0)
@@ -1001,7 +1003,7 @@ class OpticalRun:
                     self._speed_trial(pose)
                 else:
                     self._series(phase, plan.first, pose, plan.series()[phase],
-                                 home=False, references=True)
+                                 home=plan.mode == "homing", references=True)
                 if plan.mode == "protocol":
                     self._series("B", plan.first, pose, plan.cycles, home=True)
             if plan.mode == "protocol":
@@ -1151,6 +1153,8 @@ def write_report(files, results):
     comparisons = {}
     for other, baseline in ((name, "C" if name.startswith("D") else "A")
                             for name in phases if name == "B" or name.startswith("D")):
+        if baseline not in phases:          # B measured on its own
+            continue
         for target in ("P", "Q"):
             first, second = phases[baseline][target], phases[other][target]
             if "mean_um" in first and "mean_um" in second:
