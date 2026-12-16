@@ -344,6 +344,15 @@ def draw_sheet(lens, seen_from, target, camera_turn=0.0):
     return gray
 
 
+def test_blurred_paper_squares_still_give_a_centre_pose():
+    lens = optical_repeatability._simulated_lens()
+    # Rounded corners can give a small square nine vertices on the first contour pass.
+    gray = cv2.GaussianBlur(draw_sheet(lens, (0, 0), "M", camera_turn=90), (0, 0), 4)
+    _, markers = optical_repeatability.detect_target(gray, lens, markers=True, dark=True)
+    pose = optical_repeatability.target_pose(markers, (12, 12), lens)
+    assert pose.camera_center_axial_distance_mm == pytest.approx(20, abs=0.2)
+
+
 @pytest.fixture
 def printer_run(plan, tmp_path, monkeypatch):
     """A paper Pilot on the physical branch: fake gantry and PrusaLink, the real CameraAdapter on a
