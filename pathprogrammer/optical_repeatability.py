@@ -66,13 +66,16 @@ def make_layout(settings, offsets, medium):
     return layout
 
 
+def _with_slack(offsets):
+    slack = (-PAPER_OFFSET_SLACK_MM, PAPER_OFFSET_SLACK_MM)
+    return tuple((x + dx, y + dy) for x, y in offsets for dx in slack for dy in slack)
+
+
 def save_paper_targets(path, settings, offsets, *, centred=False):
     if centred:
         layout = centred_paper_layout(settings, offsets)
     else:
-        slack = (-PAPER_OFFSET_SLACK_MM, PAPER_OFFSET_SLACK_MM)
-        layout = make_layout(settings, tuple((x + dx, y + dy) for x, y in offsets for dx in slack for dy in slack),
-                             "paper")
+        layout = make_layout(settings, _with_slack(offsets), "paper")
     export_paper(layout["targets"], layout["paper_bounds_mm"], path, centred=centred)
     manifest = path.with_name(path.stem + "_layout.json")
     atomic_json(manifest, layout)
@@ -185,8 +188,9 @@ class OpticalPlan:
 
     @property
     def locates_sheet(self):
-        """A taped sheet is never exactly square to the bed: its rotation is measured first."""
-        return self.target_medium == "paper" and not self.simulate
+        """A taped sheet is never exactly square to the bed: its rotation is measured first. Also after
+        centring by hand, which is a few mm off."""
+        return (self.target_medium == "paper" or self.start_centred) and not self.simulate
 
     def frame_count(self):
         """Photos of the whole run: sheet rotation, centre poses, P/Q references and every arrival."""
@@ -336,6 +340,36 @@ def _slice_targets(plate, settings, filament, cancel):
                              overrides=overrides, cancel=cancel)
     (plate.parent / "slicer.log").write_text(log, encoding="utf-8")
     return gcode
+
+
+def _print_plate(path, name, settings, filament, link, cancel, status):
+    """Slice the plate in `path`, print it and wait until it is done. Returns its name on the printer."""
+    status("Slicing target plate")
+    gcode = _slice_targets(path, settings, filament, cancel)
+    if cancel.is_set():
+        raise InterruptedError("Stopped by operator")
+    import gantry_controls
+    gantry_controls.release_kept_link("a target print")
+    with DeviceLease("printer"):
+        return print_targets(link, gcode, name + gcode.suffix, cancel, status)
+
+
+def print_target_plate(settings, offsets, filament, link, folder, cancel, status):
+    """Print a target plate on its own, before the camera goes on the head. Returns its layout file."""
+    refusal = dock.homing_refusal()             # a print homes: before anything is sliced or moved
+    if refusal:
+        raise RuntimeError(refusal)
+    name = datetime.now(timezone.utc).strftime("targets_%Y%m%dT%H%M%S_") + uuid4().hex[:8]
+    layout = make_layout(settings, _with_slack(offsets), "3d")
+    folder = Path(folder) / name
+    folder.mkdir(parents=True)
+    status("Generating target plate")
+    plate = folder / "targets.3mf"
+    export_plate(layout["targets"], plate)
+    _print_plate(plate, name, settings, filament, link, cancel, status)
+    manifest = folder / "targets.json"          # only for a plate that was really finished
+    atomic_json(manifest, layout)
+    return manifest
 
 
 def print_targets(link, gcode, name, cancel, status, *, timeout_s=5400, poll_s=2):
@@ -536,17 +570,11 @@ class OpticalRun:
         if self.link is None:
             raise ValueError("Configure PrusaLink before running on the printer")
         if new_plate:
-            self.status("Slicing target plate")
-            gcode = _slice_targets(path, self.settings, self.plan.filament, self.cancel)
-            self._check()
-            name = self.files.path.name + gcode.suffix
-            import gantry_controls
-            gantry_controls.release_kept_link("a target print")
-            with DeviceLease("printer"):
-                remote = print_targets(self.link, gcode, name, self.cancel, self.status)
+            remote = _print_plate(path, self.files.path.name, self.settings, self.plan.filament, self.link,
+                                  self.cancel, self.status)
             self.files.save(print_file=remote)
-        target_setup = ("The camera is above the centre cross: leave it there and do not push the head. The trimmed "
-                        "sheet is taped flat and its front faces the door. " if self.plan.start_centred else "Tape the trimmed sheet flat, align it with the bed axes at the marked coordinates, "
+        target_setup = ("The camera is above the centre cross: leave it there and do not push the head. The targets "
+                        "lie still on the bed. " if self.plan.start_centred else "Tape the trimmed sheet flat, align it with the bed axes at the marked coordinates, "
                         "and frame the centre cross and all four squares. Measure work distance to the paper. "
                         if paper else "Verify the target plate and measure work distance to the top of a cross. ")
         pitch = self.checkpoint(target_setup + ("" if self.plan.start_centred else "Mount the camera rigidly on the head. ")
@@ -655,7 +683,7 @@ class OpticalRun:
         except ValueError as error:
             raise ValueError(f"The run cannot start from here. The printer reports the head at X{head[0]:.1f} "
                              f"Y{head[1]:.1f}. If that is not where it stands, the printer restarted or was not homed: "
-                             "home it without the camera. Otherwise tape the sheet closer to the middle of the bed. "
+                             "home it without the camera. Otherwise tape a sheet closer to the middle of the bed. "
                              f"({error})") from None
         self.plan = plan
         self.files.save(plan=asdict(plan), centred_start=dict(head_xy_mm=head, offset_mm=offset))
@@ -1068,7 +1096,7 @@ def setup_notes(files):
         notes.append(f"Square distance: {MARKER_PITCH:g}, {MARKER_PITCH:g} mm, the design value. If it was not measured on "
                      "the printed target, the scale of every result has the print's scale error.")
     if "sheet" in files.manifest:
-        notes.append(f"The sheet was turned {files.manifest['sheet']['rotation_deg']:+.2f}° on the bed. The targets were "
+        notes.append(f"The target sheet or plate was turned {files.manifest['sheet']['rotation_deg']:+.2f}° on the bed. The targets were "
                      "followed there and all results are along the printer's X and Y.")
     notes.extend(f"Light in {light['phase']}: {describe(light)}" for light in files.manifest.get("light", []))
     return [line for note in notes for line in (note, "")]
