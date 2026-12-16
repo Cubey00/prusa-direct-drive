@@ -157,8 +157,16 @@ def analysis_plane(pixels, metadata):
     return plane.astype(float) / (2**metadata["bit_depth"] - 1), pitch
 
 
+STALL_ERRORS = {"CaptureTimeoutError", "CameraDisconnectedError"}     # scientific_camera (macOS)
+
+
 class CameraAdapter:
     simulated = False
+    # Waits (s) before each attempt to get a stalled stream going again; () = a stall is an error.
+    # The first attempt restarts the stream, later ones reopen the camera. Only for a caller whose
+    # head stands still while it takes photos.
+    stall_waits_s = ()
+    on_stall = staticmethod(lambda attempt, error: None)
 
     def __init__(self, recipe):
         self.recipe = recipe
@@ -196,6 +204,39 @@ class CameraAdapter:
                               rule="restart/discard and increasing device IDs; physical timing requires separate verification")
 
     def capture(self):
+        try:
+            return self._capture()
+        except Exception as error:
+            if not self.stall_waits_s or type(error).__name__ not in STALL_ERRORS:
+                raise
+            return self._recover(error)
+
+    def _recover(self, error):
+        """2026-12-16: after 31 good frames no more arrived, and that ended a repeatability run."""
+        for attempt, wait in enumerate(self.stall_waits_s, 1):
+            self.on_stall(attempt, error)
+            self.cancel.wait(wait)
+            check_cancel(self.cancel)
+            started = time.monotonic_ns()
+            try:
+                if attempt == 1:
+                    self.camera.restart_acquisition()
+                else:
+                    self.close()
+                    self.open()
+                if self._restart_resets_ids():
+                    self.stream_epoch += 1
+                    self.restart_ns = started
+                for _ in range(self.recipe.discard_frames):
+                    self._capture()
+                return self._capture()
+            except InterruptedError:
+                raise
+            except Exception as again:
+                error = again
+        raise error
+
+    def _capture(self):
         check_cancel(self.cancel)
         if self.recipe.pixel_format == "RGB8":
             pixels = self.camera.snap()

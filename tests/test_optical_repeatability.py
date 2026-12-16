@@ -413,6 +413,55 @@ def test_physical_pilot_with_fake_hardware(printer_run):
     assert printer_run.gantry.at[0] == printer_run.settings.dock.park[0]     # clear of the holder at the end
 
 
+class CaptureTimeoutError(RuntimeError):
+    """Named as scientific_camera's."""
+
+
+@pytest.mark.parametrize("restarts_needed", (1, 2))
+def test_a_stalled_camera_is_restarted_and_the_run_goes_on(printer_run, monkeypatch, restarts_needed):
+    monkeypatch.setattr(optical_repeatability, "CAMERA_STALL_WAITS_S", (0, 0, 0))
+    opened, stall = CameraAdapter.open, dict(at=30, left=restarts_needed)
+
+    def open_(adapter):
+        opened(adapter)
+        camera = adapter.camera
+        snap = camera.snap
+
+        def stalling():
+            stall["at"] -= 1
+            if stall["at"] <= 0 and stall["left"]:
+                stall["left"] -= 1
+                raise CaptureTimeoutError("no complete camera frame within 5 s")
+            return snap()
+
+        camera.snap = stalling
+
+    monkeypatch.setattr(CameraAdapter, "open", open_)
+    path = printer_run.run()
+    manifest = json.loads((path / "session.json").read_text())
+    assert manifest["measurement_quality"]["status"] == "complete"
+    assert [stall["attempt"] for stall in manifest["camera_stalls"]] == list(range(1, restarts_needed + 1))
+    assert len(read_rows(path / "frames.csv")) == printer_run.plan.frame_count()
+    assert "stopped sending photos" in (path / "report.md").read_text()
+
+
+def test_a_camera_that_stays_silent_still_fails_the_run(printer_run, monkeypatch):
+    monkeypatch.setattr(optical_repeatability, "CAMERA_STALL_WAITS_S", (0, 0, 0))
+    opened = CameraAdapter.open
+
+    def snap():
+        raise CaptureTimeoutError("no complete camera frame within 5 s")
+
+    def open_(adapter):
+        opened(adapter)
+        adapter.camera.snap = snap
+
+    monkeypatch.setattr(CameraAdapter, "open", open_)
+    with pytest.raises(CaptureTimeoutError, match="no complete camera frame"):
+        printer_run.run()
+    assert "Why it ended: no complete" in "\n".join(optical_repeatability.setup_notes(printer_run.files))
+
+
 @pytest.mark.parametrize("state", (dock.UNKNOWN, dock.ON_HEAD))
 def test_refused_sensor_state_moves_and_prints_nothing(printer_run, state, monkeypatch):
     dock.set_state(state)

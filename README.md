@@ -961,6 +961,10 @@ only right while nobody moved the targets, camera or head or restarted the print
 **Something was moved: set up again**. After a stopped or failed run, and after A–D, the app asks for the
 setup again. Both tabs run the same measurement, described below, and only one can run at a time.
 
+If the camera stops sending photos during a Camera XY run, the app restarts it up to three times and goes on
+from the same place. The report says when that happened. If it happens often, connect the camera straight to
+the laptop instead of through a hub.
+
 ### Positioning Repeatability
 
 In **Dial gauges**, build a sequence of **Move**, **Home X/Y** and **Measure**
