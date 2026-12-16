@@ -18,6 +18,7 @@ from focusfield.config import DEFAULT_CHART, centered_scan_bounds
 from focusfield.controller import OperatorChecks, RunResult
 from machine_settings import load as load_settings
 from focusfield.flat_calibration import LENS_NEEDS_RAW
+from focusfield import record
 from focusfield.result import read_run, saved_scans
 from ..guided_focusfield import DryRun, motion_identity, reference_identity, scan_z_bounds
 from .focusfield_panel import FocusFieldPanel
@@ -155,11 +156,13 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
         self.scans.currentIndexChanged.connect(self._show_scan)
         self.analyze_btn = QPushButton("Analyze again")
         self.analyze_btn.clicked.connect(lambda: self.reanalyze(self.scans.currentData()))
+        self.save_btn = QPushButton("Save to repo")
+        self.save_btn.clicked.connect(self.save_record)
         self.reanalyze_btn.setText("Other folder…")
         self.reanalyze_btn.setToolTip("Analyze a scan from another folder.")
         next_actions, result_actions = QWidget(), QWidget()
         for row, buttons in ((next_actions, (self.proposal_btn, self.change_sweep_btns[0], self.after_run_btn)),
-                             (result_actions, (self.report_btn, self.analyze_btn, self.reanalyze_btn))):
+                             (result_actions, (self.report_btn, self.save_btn, self.analyze_btn, self.reanalyze_btn))):
             line = QHBoxLayout(row)
             line.setContentsMargins(0, 0, 0, 0)
             for button in buttons:
@@ -408,7 +411,26 @@ class GuidedFocusFieldPanel(FocusFieldPanel):
             self.report_path = report if report.is_file() else None
         self.report_btn.setEnabled(self.report_path is not None)
         self.analyze_btn.setEnabled(run is not None and bool(manifest.get("frames")))
+        reason = "No scan chosen." if run is None else record.problem(summary, manifest)
+        self.save_btn.setEnabled(reason is None)
+        self.save_btn.setToolTip(reason or f"Writes the result and configuration to {record.FOLDER}, without photos.\n"
+                                           "You commit it yourself.")
+        saved = run is not None and record.record_path(run).is_file()
+        self.save_btn.setText("Update in repo" if saved else "Save to repo")
         self.update_controls()
+
+    def save_record(self):
+        """Write the chosen scan's record into the project folder. Git is left to the user."""
+        run = self.scans.currentData()
+        if self.thread or run is None:
+            return
+        try:
+            path = record.save(run)
+        except (OSError, KeyError, TypeError, ValueError) as exc:
+            QMessageBox.warning(self, "Save to repo", str(exc))
+            return
+        self._show_scan()
+        self.notice.setText(f"Saved as {record.FOLDER}/{path.name}. Commit it to share it.")
 
     def back(self):
         if self.step is Step.RESULTS and not self.thread:

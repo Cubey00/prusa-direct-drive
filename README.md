@@ -912,6 +912,8 @@ distance for the sensor circle, the range that is about as sharp (at least 95% o
 sharpness at the planned distance and the next step. **Why provisional?** lists what is not verified yet. *Focus not
 reached* means the sharpest distance lies outside the sweep: **Use proposed sweep** fills in the next one. After an
 app update, click **Analyze again** for older scans; **Other folder…** opens a scan from elsewhere.
+**Save to repo** writes the result, the configuration and the calibration to `measurement_records/focusfield/`, also when
+focus was not reached. Photos are never included, and neither are the printer's address or folder names. You commit the file yourself.
 
 **Report** (`report.html`, **Open report**): starts with the same card. Below it one curve of sharpness against distance, with
 the good range in green, and one map of the photo: move the slider, click the curve or press **Play** to change the distance.
