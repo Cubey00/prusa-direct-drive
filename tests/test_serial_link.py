@@ -1,7 +1,10 @@
 """The serial link must never hang on close, even when a command never gets its ok."""
+import errno
+import os
 import queue
 import threading
 import time
+from unittest.mock import Mock
 
 import pytest
 import serial
@@ -67,6 +70,45 @@ def fake_port(monkeypatch):
     yield made
     gc._closing.clear()
     monkeypatch.setattr(gc, "_ser", None)
+
+
+@pytest.mark.skipif(os.name != "posix", reason="macOS uses pySerial's POSIX open sequence")
+@pytest.mark.parametrize("stall", [None, "macOS open", "serial settings", "DTR", "RTS"])
+def test_mac_usb_setup_stops_at_a_stalled_step(monkeypatch, stall):
+    # Use a pseudo-terminal, including pySerial's actual open and descriptor cleanup.
+    master, slave = os.openpty()
+    port = gc._MacPrinterSerial(None, gc.BAUD, timeout=1)
+    port.port = os.ttyname(slave)
+    clock = Mock()
+    steps = ["macOS open", "serial settings", "DTR", "RTS"]
+    times = [0.0] + [4.0 if step == stall else i * 0.051 for i, step in enumerate(steps)]
+    clock.monotonic.side_effect = times
+    log = Mock()
+    monkeypatch.setattr(gc, "time", clock)
+    monkeypatch.setattr(gc, "serial_log", log)
+    # A pseudo-terminal has no modem lines.
+    dtr, rts = Mock(), Mock()
+    if stall == "DTR":
+        dtr.side_effect = OSError(errno.ENOTTY, "Unsupported modem line")
+    monkeypatch.setattr(serial.Serial, "_update_dtr_state", dtr)
+    monkeypatch.setattr(serial.Serial, "_update_rts_state", rts)
+    try:
+        if stall:
+            with pytest.raises(gc.PrinterError, match=stall):
+                port.open()
+            assert not port.is_open and port.fd is None
+        else:
+            port.open()
+            assert port.is_open and port.baudrate == 115200 and port.dtr and port.rts
+        done = steps.index(stall) + 1 if stall else len(steps)
+        assert [call.args[1].split(": ")[1] for call in log.call_args_list] == steps[:done]
+        assert clock.sleep.call_count == done - 1
+        assert dtr.call_count == int(done >= 3)
+        assert rts.call_count == int(done >= 4)
+    finally:
+        port.close()
+        os.close(slave)
+        os.close(master)
 
 
 def test_temporary_connection_closes_when_check_refuses_to_send(fake_port):

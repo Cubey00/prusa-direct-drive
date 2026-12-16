@@ -13,6 +13,22 @@ from pathprogrammer.ipc import MANUAL_JOG
 from pathprogrammer.ui.main_window import MainWindow
 
 
+@pytest.mark.parametrize("connected", [False, True])
+def test_calibrator_close_only_restores_motor_timeout_on_an_open_link(monkeypatch, connected):
+    send = Mock()
+    monkeypatch.setattr(GUI, "_connected", lambda: connected)
+    monkeypatch.setattr(GUI, "send_gcode", send)
+    monkeypatch.setattr(GUI, "quickstop", Mock())
+    monkeypatch.setattr(GUI, "disconnect", Mock())
+    monkeypatch.setattr(GUI, "_stop", threading.Event())
+    GUI.App.on_close(Mock(link=None))
+    if connected:
+        send.assert_called_once_with("M84 S120", timeout=2)
+    else:
+        send.assert_not_called()
+    GUI.disconnect.assert_called_once()
+
+
 def test_manual_controls_dispatch_minimum_jog_and_hide_stale_force(qtbot, tmp_path, monkeypatch):
     window = MainWindow(QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat))
     qtbot.addWidget(window)
