@@ -29,6 +29,32 @@ def test_calibrator_close_only_restores_motor_timeout_on_an_open_link(monkeypatc
     GUI.disconnect.assert_called_once()
 
 
+@pytest.mark.parametrize("failure", [None, "open", "position"])
+def test_calibrator_reports_printer_ready_only_after_position(monkeypatch, failure):
+    app = GUI.App.__new__(GUI.App)
+    app._gauge_running = False
+    app.link, app.progress_label, app.gauge = Mock(), Mock(), Mock()
+    app.gauge.pos = dict.fromkeys("xyz")
+    app.report_error, app.poll_gauge = Mock(), Mock()
+    app.root = Mock()
+    app.root.after.side_effect = lambda delay, callback: callback()
+    finished = threading.Event()
+    app.link.send_printer_ready.side_effect = lambda *args: finished.set()
+    enable = Mock(side_effect=RuntimeError("USB stalled") if failure == "open" else None)
+    read = Mock(return_value=(1, 2, 3), side_effect=RuntimeError("M114 failed") if failure == "position" else None)
+    monkeypatch.setattr(GUI, "enable_metrics", enable)
+    monkeypatch.setattr(GUI, "read_position", read)
+    app.start_gauge()
+    assert finished.wait(2)
+    if failure:
+        assert app.link.send_printer_ready.call_args.args[0] is False
+        assert "USB stalled" in app.link.send_printer_ready.call_args.args[1] if failure == "open" else (
+            "M114 failed" in app.link.send_printer_ready.call_args.args[1])
+    else:
+        app.link.send_printer_ready.assert_called_once_with(True)
+    assert read.call_count == int(failure != "open")
+
+
 def test_manual_controls_dispatch_minimum_jog_and_hide_stale_force(qtbot, tmp_path, monkeypatch):
     window = MainWindow(QSettings(str(tmp_path / "settings.ini"), QSettings.IniFormat))
     qtbot.addWidget(window)
@@ -52,6 +78,7 @@ def test_manual_controls_dispatch_minimum_jog_and_hide_stale_force(qtbot, tmp_pa
         link.setattr(window.server, "conn", object())
         link.setattr(window.server, "is_running", lambda: True)
 
+        window.on_calibrator_message({"type": "printer_ready", "ok": True})
         window.on_calibrator_message({"type": "force", "g": 8.3})
         window.on_calibrator_message({"type": "force", "g": 12.4})
         window._refresh_printer_controls()
@@ -145,6 +172,7 @@ def test_manual_jog_from_ipc_preserves_gcode_precision_and_checks_force(
         monkeypatch, axis, distance, force, limit, line, after):
     commands = []
     positions = iter([(90, 110, 30), after])
+    monkeypatch.setattr(GUI, "_connected", lambda: True)
     monkeypatch.setattr(GUI, "read_position", lambda: next(positions))
     monkeypatch.setattr(gantry_controls, "_send", lambda cmd, **kwargs: commands.append(cmd))
     monkeypatch.setattr(GUI, "telemetry_problem", lambda gauge: None)

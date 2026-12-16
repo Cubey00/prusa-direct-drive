@@ -207,6 +207,31 @@ def test_speeds_are_needed_to_compare_them(window):
     assert panel._plan().trial_speeds == ()
 
 
+def test_stalled_printer_open_invalidates_guided_setup(window, sheet, monkeypatch):
+    panel = window.guided_repeatability
+    walk_to_review(panel, sheet)  # the printer's own controls need no app connection
+    panel.back()
+    assert panel.step is Step.CENTRE and panel.next_btn.isEnabled()
+    jog = Mock()
+    with monkeypatch.context() as link:
+        link.setattr(window.server, "conn", object())
+        link.setattr(window.server, "is_running", lambda: True)
+        link.setattr(window.server, "manual_jog", jog)
+        window.on_calibrator_message({"type": "hello"})
+        window._refresh_printer_controls()
+        assert not panel.next_btn.isEnabled() and not panel.jog.connected
+        assert panel.jog.connect_button.text() == "Connecting…"
+        assert not any(button.isEnabled() for button in panel.jog.buttons.values())
+        window._manual_jog("x", 1, 100)
+        jog.assert_not_called()
+        window.on_calibrator_message({"type": "printer_ready", "ok": False, "message": "USB setup stalled"})
+        assert panel.step is Step.MOUNT and not panel.next_btn.isEnabled()
+        assert not panel.homed_ok.isChecked() and not panel.centred_ok.isChecked()
+        assert "USB setup stalled" in panel.status.text()
+        assert window.printer_controls.connection.text() == "Connection failed"
+        assert not any(button.isEnabled() for button in panel.jog.buttons.values())
+
+
 def test_camera_is_centred_from_the_tab(window, monkeypatch):
     panel = window.guided_repeatability
     panel._show_step(Step.CENTRE)
@@ -219,7 +244,8 @@ def test_camera_is_centred_from_the_tab(window, monkeypatch):
     with monkeypatch.context() as link:
         link.setattr(window.server, "conn", object())
         link.setattr(window.server, "is_running", lambda: True)
-        window._refresh_printer_controls()
+        window.on_calibrator_message({"type": "printer_ready", "ok": True})
+        assert panel.jog.connected and panel.jog.buttons["x", -1].isEnabled()
         assert not panel.jog.buttons["z", -1].isEnabled()           # no load cell data: never upwards
         panel.centred_ok.setChecked(True)
         panel.jog.step.setCurrentIndex(panel.jog.step.findData(1.0))

@@ -107,6 +107,7 @@ class MainWindow(QMainWindow):
         self.run = RunControls()
         self.run_settings = RunSettingsBox()
         self.graph = ForceGraph()
+        self._printer_ready = None  # helper startup is separate from the printer USB handshake
         self._live_force = deque(maxlen=300)   # calibrator's force stream: 30 s at 10/s
         self._force_samples = deque(maxlen=300)    # the same with host times (acquisition.Sample)
         # every load cell sample the calibrator sent (t perf_counter, tared g, raw): the parts' force
@@ -662,6 +663,7 @@ class MainWindow(QMainWindow):
         try:
             import gantry_controls       # the calibrator is another process: it needs the USB port
             gantry_controls.release_kept_link("the calibrator starts")
+            self._printer_ready = None
             self.server.launch(config.GUI_SCRIPT)
             self._needs_home = True           # a new calibrator: home X/Y before driving anywhere
         except Exception as e:
@@ -689,15 +691,20 @@ class MainWindow(QMainWindow):
         return [force for force in self._live_force if math.isfinite(force)]
 
     def _refresh_printer_controls(self):
-        connected = getattr(self.server, "conn", None) is not None
+        connected = self._printer_ready is True and getattr(self.server, "conn", None) is not None
         running = self.server.is_running()
+        failed = running and self._printer_ready is False
         moving = self._measuring == MANUAL_JOG
         if moving and not running:
             self._measure_done("The printer connection closed during the jog.", "error")
             moving = False
+        starting = running and not connected and not failed
+        changed = starting != self.guided_repeatability.jog.starting
         for controls in (self.printer_controls, self.guided_repeatability.jog):
-            controls.refresh(connected=connected, starting=running and not connected,
+            controls.refresh(connected=connected, starting=starting, failed=failed,
                              moving=moving, blocked=self._manual_printer_busy(), force=self._manual_force())
+        if changed:
+            self.guided_repeatability.refresh()
 
     def _manual_status(self, text):
         self.printer_controls.status.setText(text)
@@ -716,7 +723,7 @@ class MainWindow(QMainWindow):
         self._refresh_printer_controls()
 
     def _manual_jog(self, axis, distance, force_limit_g):
-        if self._measuring or self._manual_printer_busy():
+        if self._printer_ready is not True or self._measuring or self._manual_printer_busy():
             return
         if not self.server.manual_jog(axis, distance, force_limit_g):
             self._manual_status("Printer connection is unavailable.")
@@ -2826,6 +2833,17 @@ class MainWindow(QMainWindow):
 
     def on_calibrator_message(self, msg):
         kind = msg.get("type")
+        if kind in ("hello", "bye"):
+            self._printer_ready = None
+        if kind == "printer_ready":
+            self._printer_ready = msg.get("ok") is True
+            if not self._printer_ready:
+                self._needs_home = True
+                reason = msg.get("message") or "Printer connection failed."
+                self._manual_status(reason)
+                self.guided_repeatability.printer_setup_failed(reason)
+            self._refresh_printer_controls()
+            return
         if kind == "goto_done" and msg.get("label") == MANUAL_JOG:
             if self._measuring == MANUAL_JOG:
                 self._measure_done(msg.get("message", ""), "ok" if msg.get("ok") else "error")

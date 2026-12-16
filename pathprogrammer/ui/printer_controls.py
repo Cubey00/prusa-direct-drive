@@ -108,10 +108,10 @@ class PrinterControls(QWidget):
         self.force_limit.interpretText()
         self.jog_requested.emit(axis, sign * step.value(), self.force_limit.value())
 
-    def refresh(self, *, connected, starting, moving, blocked, force):
-        self.connect_button.setText("Disconnect printer" if connected or starting else "Connect printer")
+    def refresh(self, *, connected, starting, moving, blocked, force, failed=False):
+        self.connect_button.setText("Disconnect printer" if connected or starting or failed else "Connect printer")
         self.connect_button.setEnabled(not (moving or blocked))
-        self.connection.setText("Connected" if connected else
+        self.connection.setText("Connection failed" if failed else "Connected" if connected else
                                 "Connecting…" if starting else "Disconnected")
         self.stop_button.setEnabled(connected and moving)
         self.force_limit.setEnabled(not moving)

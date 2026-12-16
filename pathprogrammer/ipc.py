@@ -6,6 +6,7 @@ starts `GUI.py --link <port>` with a random authkey in PRINTERPROJECT_LINK_KEY (
 Message contract (dicts, all with "v": 1):
   calibrator -> path programmer
     {"v": 1, "type": "hello"}                                   calibrator connected
+    {"v": 1, "type": "printer_ready", "ok": bool, "message": str}  USB setup and initial position read
     {"v": 1, "type": "position", "point": "F1" | "F2" | "F3",
      "x": float, "y": float, "z": float, "t": iso timestamp}    absolute head position (mm)
     {"v": 1, "type": "goto_done", "label": str, "ok": bool, "message": str}
@@ -422,6 +423,9 @@ class CalibratorClient:
     def send_activity(self, label, command=""):
         return self._send({"v": VERSION, "type": "activity", "label": str(label or ""),
                            "command": str(command or "")})
+
+    def send_printer_ready(self, ok, message=""):
+        return self._send({"v": VERSION, "type": "printer_ready", "ok": bool(ok), "message": str(message)})
 
     def send_status(self, ok, message=""):
         return self._send({"v": VERSION, "type": "status", "ok": bool(ok), "message": str(message)})
