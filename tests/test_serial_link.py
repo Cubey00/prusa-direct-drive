@@ -404,3 +404,51 @@ def test_focusfield_stage_keeps_the_link_open(monkeypatch, verified_optical_fixt
     stage = ZStage(verified_optical_fixture, SETTINGS.printer.z_max)
     stage.open()
     assert gc.link_kept_open() and calls == ["connect"]
+
+
+class IdlePort:
+    """An open port between commands, with text the printer sent by itself."""
+
+    def __init__(self, text=b"", error=None, port="COM5"):
+        self.text, self.error, self.port, self.is_open = text, error, port, True
+
+    @property
+    def in_waiting(self):
+        if self.error:
+            raise self.error
+        return len(self.text)
+
+    def read(self, n):
+        data, self.text = self.text[:n], self.text[n:]
+        return data
+
+    def close(self):
+        self.is_open = False
+
+
+def test_idle_link_reads_what_the_printer_says_by_itself(monkeypatch):
+    port, logged = IdlePort(b'echo:enqueueing "G28 P I"\nDone printing file\n'), []
+    monkeypatch.setattr(gc, "_ser", port)
+    monkeypatch.setattr(gc, "serial_log", lambda direction, text: logged.append(text))
+    assert gc.check_idle_link() and port.text == b"" and port.is_open
+    assert logged == ['(unasked) echo:enqueueing "G28 P I"', "(unasked) Done printing file"]
+
+
+@pytest.mark.parametrize("port", (IdlePort(error=OSError(errno.ENXIO, "Device not configured")),
+                                  IdlePort(port="/dev/cu.usbmodem-gone")))
+def test_idle_link_closes_when_the_printer_is_gone(monkeypatch, port):
+    monkeypatch.setattr(gc, "_ser", port)
+    gc.keep_link_open()
+    assert not gc.check_idle_link()
+    assert gc._ser is None and not port.is_open
+
+
+def test_idle_link_leaves_a_running_command_alone(monkeypatch):
+    port = IdlePort(b"ok\n")
+    monkeypatch.setattr(gc, "_ser", port)
+    result = []
+    with gc._lock:
+        other = threading.Thread(target=lambda: result.append(gc.check_idle_link()))
+        other.start()
+        other.join(2)
+    assert result == [True] and port.text == b"ok\n"

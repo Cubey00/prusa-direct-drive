@@ -950,11 +950,12 @@ above it says what is missing.
    filled in when the print is done (`runs/repeatability/target_plates/`), and a plate that still lies on the
    bed can be chosen again.
 3. **Check heights, light and run settings**: filled in from the Focus-Field settings or a sensor profile.
-4. **Prepare the printer and mount the camera**: a list to tick off.
-5. **Put the camera above the centre cross** using the green mark in the live image. If you use
-   **Move Axis** on the printer, leave the app disconnected at this step. **Connect printer** is only
-   for jogging with the app buttons. Wait for the printer to respond before moving. A failed connection
-   clears the setup confirmations because the printer may have restarted. The test itself still needs USB.
+4. **Prepare the printer and mount the camera**: click **Connect printer** first, then home on the printer's
+   screen and tick off the list. Opening the connection can restart the printer; before homing that costs nothing.
+   After that the app keeps this one connection until the test is done, so do not disconnect in between.
+5. **Put the camera above the centre cross** using the green mark in the live image, with the buttons or with
+   **Move Axis** on the printer. The bed does not come higher than the photo height with the buttons. If the
+   connection is lost, the printer may have restarted: the app clears the setup and asks for it again.
 6. **Review and run**: a summary, **Start the test** and **STOP**.
 7. **Results**: the report and its graph. **Next: …** goes straight to the suggested next test (or **Repeat: …**
    when this one was not complete), **Choose another test** to the list.

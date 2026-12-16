@@ -11,12 +11,12 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QGridLayout, QHBoxLayout, Q
 
 import dock
 import machine_settings
-from machine_settings import SETTINGS
-from ..optical_repeatability import PrintUnconfirmed, print_target_plate
+from ..optical_repeatability import PrintUnconfirmed, lost_height, print_target_plate
 from ..repeatability_history import ORDER, read_history, suggest
 from .dock_question import save_place
 from .optical_repeatability_panel import NOMINAL_PITCH, OpticalRepeatabilityPanel, OpticalWorker
 from .photo_panel import LiveView, to_qimage
+from .printer_session import PrinterSession
 from .style import ACCENT, ACCENT_DARK, action_button
 
 
@@ -75,16 +75,12 @@ class CrosshairView(LiveView):
 
 
 class JogPad(QWidget):
-    """Buttons that move the head and bed a chosen step, through the main window's manual jogging."""
-    connection_requested = Signal()
-    jog_requested = Signal(str, float, float)
+    """Buttons that move the head and bed a chosen step over the tab's own printer connection."""
+    jog_requested = Signal(str, float)
     stop_requested = Signal()
 
     def __init__(self):
         super().__init__()
-        self.connected = self.moving = False
-        self.connect_button = QPushButton("Connect printer")
-        self.connect_button.clicked.connect(self.connection_requested)
         self.stop_button = QPushButton("Stop")
         self.stop_button.clicked.connect(self.stop_requested)
         self.step = QComboBox()
@@ -100,11 +96,10 @@ class JogPad(QWidget):
                 ("y", -1, "Head to the door", 2, 1), ("z", 1, "Bed down", 0, 3), ("z", -1, "Bed up", 2, 3)):
             button = QPushButton(text)
             button.clicked.connect(lambda _, a=axis, s=sign: self.jog_requested.emit(
-                a, s * self.step.currentData(), SETTINGS.forces.jog_stop_g))
+                a, s * self.step.currentData()))
             pad.addWidget(button, row, column)
             self.buttons[axis, sign] = button
         bar = QHBoxLayout()
-        bar.addWidget(self.connect_button)
         bar.addWidget(QLabel("Step"))
         bar.addWidget(self.step)
         bar.addStretch()
@@ -114,18 +109,13 @@ class JogPad(QWidget):
         layout.addLayout(bar)
         layout.addLayout(pad)
         layout.addWidget(self.status)
-        self.refresh(connected=False, starting=False, moving=False, blocked=False, force=None)
+        self.buttons["z", -1].setToolTip("Not higher than the photo height of the test")
+        self.refresh(ready=False, moving=False)
 
-    def refresh(self, *, connected, starting, moving, blocked, force, failed=False):
-        self.connected, self.starting, self.moving = connected, starting, moving
-        self.connect_button.setText("Disconnect printer" if connected or failed else "Connecting…" if starting
-                                    else "Connect printer")
-        self.connect_button.setEnabled(not (moving or blocked))
-        self.stop_button.setEnabled(connected and moving)
-        for (axis, sign), button in self.buttons.items():
-            up = axis == "z" and sign < 0
-            button.setEnabled(connected and not moving and not blocked and (not up or force is not None))
-        self.buttons["z", -1].setToolTip("" if force is not None else "Waiting for fresh load cell data")
+    def refresh(self, *, ready, moving):
+        self.stop_button.setEnabled(moving)
+        for button in self.buttons.values():
+            button.setEnabled(ready)
 
 
 def _note(text=""):
@@ -143,14 +133,15 @@ class GuidedRepeatabilityPanel(OpticalRepeatabilityPanel):
             sheet_note="Save the sheet, print it on A4 and trim it. A sheet you printed earlier with this tab can be used "
                        "again: choose its layout file.",
             sheet_ok="Printed at 100% (the 50 mm line is 50 mm) and trimmed on the dashed line",
-            homed_ok="I homed the printer (all axes) without the camera on the head",
+            homed_ok="After connecting, I homed the printer (all axes) without the camera on the head",
             placed_ok="The sheet is taped flat in the middle of the bed, its front towards the door"),
         "3d": dict(
             sheet_note="The printer prints the crosses with white filament on a black plate. The camera must not be on the "
                        "head yet. Leave the plate on the bed afterwards and measure the small squares there. A plate you "
                        "printed earlier can be used again: choose its targets.json.",
             sheet_ok="The plate printed cleanly: five crosses and four small squares, nothing loose",
-            homed_ok="The printer was homed without the camera (printing the plate does that) and did not restart since",
+            homed_ok="After connecting, I homed the printer again (all axes), with the plate still on the bed and without "
+                     "the camera on the head",
             placed_ok="The target plate lies on the bed as it was printed, and the bed has cooled down"),
     }
     SPEEDS_MODE = "speeds"
@@ -218,7 +209,21 @@ class GuidedRepeatabilityPanel(OpticalRepeatabilityPanel):
         self.mounted_ok = QCheckBox("The camera is fixed on the head, with the lens focus of the lens calibration")
         self.placed_ok = QCheckBox()
         self.jog = JogPad()
-        self.jog.jog_requested.connect(lambda *_: self.centred_ok.setChecked(False))
+        self.jog.jog_requested.connect(self._jog)
+        self.session = PrinterSession(self)
+        self.jog.stop_requested.connect(self.session.stop)
+        self.session.changed.connect(self.refresh)
+        self.session.opened.connect(self._connected)
+        self.session.failed.connect(self.printer_setup_failed)
+        self.session.message.connect(self.jog.status.setText)
+        self.connect_btn = QPushButton()
+        self.connect_btn.clicked.connect(self._toggle_connection)
+        self.connection_note = _note()
+        self.connection = QWidget()
+        connection = QHBoxLayout(self.connection)
+        connection.setContentsMargins(0, 0, 0, 0)
+        connection.addWidget(self.connect_btn)
+        connection.addWidget(self.connection_note, 1)
         self.centred_ok = QCheckBox("The centre cross is at the green mark, with the four small squares in view")
         self.review = _note()
         self.review.setTextFormat(Qt.PlainText)
@@ -232,12 +237,12 @@ class GuidedRepeatabilityPanel(OpticalRepeatabilityPanel):
         self._page(Step.SHEET, self.sheet_note, self.target_box, self.print_btn, self.drawn_pitch, self.sheet_ok)
         self._page(Step.SETTINGS, _note("These values are filled in from your Focus-Field settings. Usually you only "
                                         "have to check them."), self.camera_box, self.advanced)
-        self._page(Step.MOUNT, _note("Do these in order and tick them off. To home, use the printer's own screen. The "
-                                     "run does not home Z, so do not restart the printer afterwards."),
+        self._page(Step.MOUNT, _note("Connect first: opening the connection can restart the printer, and then homing is "
+                                     "lost. Then do these in order and tick them off. To home, use the printer's own "
+                                     "screen. Stay connected until the test is done, and do not restart the printer."),
                    self.holder_ok, self.homed_ok, self.mounted_ok, self.placed_ok)
-        self._page(Step.CENTRE, _note("Use Move Axis on the printer without connecting here. Only click Connect printer "
-                                      "if you want to use the buttons below. Wait for the connection to finish before moving. "
-                                      "Align the centre cross with the green mark in the live image. "
+        self._page(Step.CENTRE, _note("Align the centre cross with the green mark in the live image, with the buttons below or "
+                                      "Move Axis on the printer's screen. "
                                       "Lower the bed before long sideways moves, and stay away from the sensor holder at "
                                       "the front left. The image may be turned: try a small step first. Within 2 mm is "
                                       "good enough. Too dark? Set the LED ring in Printer Controls."),
@@ -264,6 +269,7 @@ class GuidedRepeatabilityPanel(OpticalRepeatabilityPanel):
             navigation.addWidget(button)
         layout = QVBoxLayout(self)
         layout.addWidget(self.heading)
+        layout.addWidget(self.connection)
         layout.addLayout(body, 1)
         layout.addWidget(self.status)
         layout.addWidget(self.notice)
@@ -390,6 +396,8 @@ class GuidedRepeatabilityPanel(OpticalRepeatabilityPanel):
             self.refresh()
             return
         route = self.route()
+        if self.step is Step.MOUNT:
+            self.session.hold()         # the head has to keep its place from here on
         self._show_step(route[route.index(self.step) + 1])
 
     def blocker(self):
@@ -415,21 +423,80 @@ class GuidedRepeatabilityPanel(OpticalRepeatabilityPanel):
             if not self.sheet_ok.isChecked():
                 return "Check the printed size and confirm it."
         elif self.step in (Step.SETTINGS, Step.REVIEW):
+            if self.step is Step.REVIEW and self._connection_blocker():
+                return self._connection_blocker()
             try:
                 self._plan().validate(machine_settings.load())
             except (OSError, TypeError, ValueError, RuntimeError) as error:
                 return str(error)
         elif self.step is Step.MOUNT:
+            if self._connection_blocker():
+                return self._connection_blocker()
             if not all(box.isChecked() for box in (self.holder_ok, self.homed_ok, self.mounted_ok, self.placed_ok)):
                 return "Tick off every point."
         elif self.step is Step.CENTRE:
-            if self.jog.starting:
-                return "Wait for the printer connection to finish."
-            if self.jog.moving:
-                return "Wait for the move to finish."
+            if self._connection_blocker():
+                return self._connection_blocker()
             if not self.centred_ok.isChecked():
                 return "Centre the cross and confirm it."
         return None
+
+    def _connection_blocker(self):
+        if self.simulate.isChecked():
+            return None
+        if self.session.task == "jog":
+            return "Wait for the move to finish."
+        if self.session.busy:
+            return "Wait for the printer connection."
+        if not self.session.connected:
+            return "Connect the printer" + (" before you home it." if self.step is Step.MOUNT else " again.")
+        return None
+
+    def _refresh_connection(self):
+        session, connected = self.session, self.session.connected
+        self.connection.setVisible(self.step in (Step.MOUNT, Step.CENTRE, Step.REVIEW) and not self.active
+                                   and not self.simulate.isChecked())
+        self.connect_btn.setText("Connecting…" if session.task == "connect" else
+                                 "Disconnect printer" if connected else "Connect printer")
+        self.connect_btn.setEnabled(not session.busy)
+        self.connection_note.setText("Connected. Keep it connected until the test is done." if connected else
+                                     "" if session.busy else "Not connected.")
+        self.homed_ok.setEnabled(connected or self.homed_ok.isChecked())
+        self.jog.refresh(ready=connected and not session.busy and not self.active, moving=session.task == "jog")
+
+    def _toggle_connection(self):
+        if self.active or self.session.busy:
+            return
+        if self.session.connected:
+            self.session.disconnect_printer()
+            return
+        problem = self.prepare_run(False)       # nothing else may use the printer; closes the calibrator
+        if problem:
+            self.status.setText(problem)
+            return
+        self.status.clear()
+        self.session.connect_printer()
+
+    def _connected(self, position):
+        """Connected (again). When a setup should still stand, the reported height has to fit it."""
+        if self.homed_ok.isChecked() or self.kept_offset is not None:
+            problem = lost_height(position[2], self._plan())
+            if problem:
+                self.printer_setup_failed(problem)
+
+    def _jog(self, axis, distance):
+        self.centred_ok.setChecked(False)
+        if self.active or self.session.busy:
+            return
+        problem = self.prepare_run(False)
+        if problem:
+            self.jog.status.setText(problem)
+            return
+        try:
+            lowest = self._plan().first.measure_z
+        except (OSError, TypeError, ValueError, RuntimeError):
+            lowest = None
+        self.session.jog(axis, distance, lowest)
 
     def refresh(self, *_):
         if not self._ready:
@@ -438,6 +505,7 @@ class GuidedRepeatabilityPanel(OpticalRepeatabilityPanel):
         if self.step not in route:          # simulation switched on, or the setup was forgotten
             self.step = Step.TEST
             self.steps.setCurrentWidget(self.pages[self.step])
+        self._refresh_connection()
         index, busy = route.index(self.step), self.active
         reason = None if busy else self.blocker()
         self.heading.setText(f"{index + 1} of {len(route)} · {self.step.value}")
@@ -581,13 +649,16 @@ class GuidedRepeatabilityPanel(OpticalRepeatabilityPanel):
             self.view.hide()
 
     def printer_setup_failed(self, reason):
-        """A stalled USB open can restart the printer and invalidate homing."""
+        """The printer may have restarted: homing, Z and the centred camera cannot be trusted."""
         if self.active or self.simulate.isChecked():
             return
+        had_setup = self.homed_ok.isChecked() or self.kept_offset is not None
         self._forget_setup()
         if self.step in (Step.CENTRE, Step.REVIEW):
             self._show_step(Step.MOUNT)
-            self.status.setText(f"{reason} Check the printer and repeat the setup before continuing.")
+        if had_setup or self.step is Step.MOUNT:
+            self.status.setText(f"{reason} Check the printer, take the camera off the head if it is on, and "
+                                "set up again.")
 
     def _forget_setup(self):
         """Something moved, or a run stopped half-way: home and centre again. The printed sheet stays."""

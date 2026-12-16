@@ -491,6 +491,15 @@ class SessionFiles:
                                       cross_v_px="" if cross is None else cross[1]))
 
 
+def lost_height(z, plan):
+    """Why the reported Z cannot be real while the camera hangs above the targets, or None. After a
+    restart the printer reports Z 0, and this run never homes Z."""
+    if z > plan.first.measure_z - plan.working_distance_mm:
+        return None
+    return (f"The printer reports the bed at Z {z:.2f}, where the lens would touch the targets. It probably restarted "
+            "or was not homed.")
+
+
 def _travel_acceleration(cancel):
     import gantry_controls
 
@@ -600,13 +609,17 @@ class OpticalRun:
         self.mounted = True
 
     def _idle_printer(self):
+        import gantry_controls
+
         deadline = time.monotonic() + OWN_MOTION_WAIT_S
         while True:
             printer = self.link.status()
             if printer.can_start:
                 return printer
-            # only after our own moves, and only BUSY: a print or a question on the printer stops the run
-            if self.parked_z is None or printer.state != "BUSY" or time.monotonic() > deadline:
+            # only after our own moves (also jogging over the link that stays open), and only BUSY: a
+            # print or a question on the printer stops the run
+            own_moves = self.parked_z is not None or gantry_controls.link_kept_open()
+            if not own_moves or printer.state != "BUSY" or time.monotonic() > deadline:
                 raise RuntimeError("Printer must be idle before USB motion")
             self.cancel.wait(0.5)
             self._check()
@@ -636,6 +649,11 @@ class OpticalRun:
             if self.parked_z is not None and self.motion.position()[2] < self.parked_z - POSITION_TOLERANCE_MM:
                 raise RuntimeError("The bed is higher than this run left it, or the printer restarted and lost Z. "
                                    "Remove the sensor assembly, home all axes and start again.")
+            if self.parked_z is None:
+                problem = lost_height(self.motion.position()[2], plan)
+                if problem:
+                    raise ValueError(f"The run cannot start from here. {problem} Take the camera off, home all axes "
+                                     "and start again.")
             acceleration = _travel_acceleration(self.cancel)
             if (self.last_acceleration is not None and acceleration is not None
                     and acceleration != self.last_acceleration):

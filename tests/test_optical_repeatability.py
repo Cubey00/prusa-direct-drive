@@ -901,6 +901,22 @@ def test_centred_start_refuses_a_lost_or_far_off_position(centred_run, at):
     assert centred_run.gantry.calls == []
 
 
+def test_first_connection_refuses_a_height_the_lens_cannot_be_at(printer_run):
+    printer_run.gantry.at[2] = 0.0              # the sheet and X/Y look fine, but the printer restarted
+    with pytest.raises(ValueError, match="restarted"):
+        printer_run.run()
+    assert printer_run.gantry.calls == []
+
+
+def test_printer_busy_from_jogging_over_the_open_link_is_waited_for(printer_run):
+    printer_run.link = FakePrinter(PrintStatus("BUSY"), PrintStatus("IDLE"))
+    with pytest.raises(RuntimeError, match="idle"):
+        printer_run._idle_printer()             # BUSY without a link of ours: someone else's work
+    printer_run.link = FakePrinter(PrintStatus("BUSY"), PrintStatus("IDLE"))
+    gantry_controls.keep_link_open()
+    assert printer_run._idle_printer().can_start
+
+
 def test_centred_start_from_the_tab(optical, tmp_path, qtbot, monkeypatch):
     optical.medium.setCurrentIndex(optical.medium.findData("paper"))
     optical.show()
