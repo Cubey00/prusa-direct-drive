@@ -52,10 +52,10 @@ def assess_field(chart, fits, detections, recipe):
                   if usable_edges({f['edge'] for f in fits if f['valid'] and f['region'] == region
                                    and f['repetition'] == rep}, q)}
         if center not in usable:
-            reasons.append(f"Sweep {rep}: center peak missing, unbracketed or unusable ({center})")
+            reasons.append(f"Sweep {rep + 1}: center peak missing, unbracketed or unusable ({center})")
         missing = [r for r in peripheral if r not in usable]
         if len(set(peripheral) & usable) < q.min_peripheral_regions:
-            reasons.append(f"Sweep {rep}: insufficient peripheral peak coverage: {', '.join(missing)}")
+            reasons.append(f"Sweep {rep + 1}: insufficient peripheral peak coverage: {', '.join(missing)}")
     fraction = sum(d['valid'] for d in detections) / max(1, len(detections))
     if fraction < q.min_valid_frame_fraction:
         reasons.append("Too many frames with missing markers or failed registration")

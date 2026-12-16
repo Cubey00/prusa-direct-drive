@@ -1842,9 +1842,9 @@ class FocusFieldPanel(QWidget):
             def analyze():
                 summary = analyze_run(path, allow_partial=partial, should_abort=cancel.is_set,
                                       on_progress=lambda *args: self.worker.event.emit("progress", args))
-                return RunResult("COMPLETED", path, f"{summary['valid_focus_fits']} valid focus fits",
+                return RunResult("COMPLETED", path, f"{summary['focus_result']['headline']}.",
                                  summary['acquisition_complete'], summary['analysis_complete'], summary['measurement_valid'],
-                                 dict(focus_range=summary.get("focus_range")))
+                                 dict(focus_range=summary.get("focus_range"), focus_result=summary["focus_result"]))
             self._start_task(analyze)
             self.thread.start()
         except Exception as exc:

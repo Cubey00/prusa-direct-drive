@@ -19,7 +19,7 @@ measurement at {{NOMINAL}} mm.</p>
 <p class="notice" id="score-mode" hidden></p>
 <div class="legend" id="score-legend"></div>
 <div id="score-curve"></div>
-<p class="note">Mean over the frames of one distance, at {{FREQUENCY}} cycles per original sensor pixel. Higher is sharper. The dashed
+<p class="note">Mean MTF50 over the valid photos of one distance. Higher is sharper. The dashed
 reference is the minimum used for the peak of a single edge; it has not been shown to hold for averages. Click the chart to choose
 a distance. The band shows how much the regions differ in one sweep, not how well the sweeps repeat.</p>
 <div id="readout"></div>
@@ -75,14 +75,14 @@ regions divided by their average: lower is more even.</p>
 field curvature; points that scatter do not support a conclusion.</p><div class="columns" id="residuals"></div></div>
 <details><summary>Distance per region</summary>{{DEPTH_TABLE}}</details></section>
 <section><h2>Compare the objectives</h2>{{COMPARISON}}
-<p class="note">MTF values in brackets. A highest sample is only where the measured curve is highest; it is not a focus distance unless
+<p class="note">MTF50 values in brackets. A highest sample is only where the measured curve is highest; it is not a focus distance unless
 the evidence supports it.</p>
 {{MODE_COMPARISON}}
 <details><summary>Which edges are scored</summary>{{CIRCLE}}</details></section>
 {{NEXT}}
 <section><h2>Fit coverage</h2>{{COVERAGE}}{{FIT_REASONS}}</section>
 <section class="needs-js"><h2>Explore a region</h2>
-<p>Sharpness (MTF) at {{FREQUENCY}} cycles per original sensor pixel against printer-derived working distance (WD).
+<p>Sharpness (MTF50) against printer-derived working distance (WD).
 Higher is sharper. Each point is the mean of the valid frames at one distance; gaps are distances without a valid sample.</p>
 <div class="controls">
 <label>Region <select id="region"></select></label>
@@ -102,7 +102,7 @@ Color: accepted fits out of all edges and sweeps of that region.</p></div>
 <div class="long">{{FIT_TABLE}}</div>
 {{DISTANCES}}</section>
 <section><h2>Method and limits</h2>
-<p>Frequency: {{FREQUENCY}} cycles per original sensor pixel. RGB8 uses the green channel; BayerRG uses one green sublattice with
+<p>Scores and peaks use MTF50; MTF at {{FREQUENCY}} cycles per sensor pixel is only in the CSV. RGB8 uses the green channel; BayerRG uses one green sublattice with
 pitch 2 sensor pixels (Nyquist 0.25 cycles/sensor pixel). No demosaicing or geometric resampling in SFR. Gaussian-reference tested
 algorithm; ISO conformance is not established.</p>
 <p>Tilt compensation shifts each edge's measured curve by the distance of its region from the chart center's and reads it at the common
@@ -118,7 +118,7 @@ do not establish physical stage accuracy.</p></section>
 <a href="sfr_results.csv">Per-edge SFR</a> · <a href="focus_results.csv">Focus fits</a> · <a href="alignment.csv">Alignment per photo</a>{{COMPENSATED_LINK}} ·
 <a href="manifest.json">Manifest</a></p>
 <p>Images: <a href="through_focus_curves.png">through-focus curves</a> · <a href="focus_distance_map.png">best-focus distance</a> ·
-<a href="mtf_20mm_map.png">MTF at nominal {{NOMINAL}} mm</a> · <a href="best_mtf_map.png">best fitted MTF</a> ·
+<a href="mtf_20mm_map.png">MTF50 at nominal {{NOMINAL}} mm</a> · <a href="best_mtf_map.png">best fitted MTF50</a> ·
 <a href="apparent_tilt_residual_map.png">apparent tilt residual</a></p></section>
 <div id="tip" hidden></div>
 <script type="application/json" id="data">{{DATA}}</script>

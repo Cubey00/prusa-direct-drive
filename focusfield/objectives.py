@@ -3,8 +3,8 @@
 Pure: takes the rows of sfr_results.csv and the run's own snapshots, returns the JSON section
 `focus_objectives` of analysis.json. Advice only: nothing here moves the stage or changes a recipe.
 
-A score is computed at every sampled distance of every sweep from the SAME edges (`select_edges`), so
-a weak region that drops out at one distance cannot make that distance look better. Recommendations
+A score is the average MTF50 at every sampled distance of every sweep, from the SAME edges (`select_edges`),
+so a weak region that drops out at one distance cannot make that distance look better. Recommendations
 stay off while any of CRITERIA is None: no run with an independently known focus has set them yet.
 """
 from collections import Counter, defaultdict
@@ -13,11 +13,12 @@ import math
 import numpy as np
 
 from pathprogrammer.roi_stats import Roi
-from .focus_fit import MIN_PEAK_MTF, MIN_PEAK_SPAN, fit_peak
+from .focus_fit import MIN_PEAK_CHANGE, MIN_PEAK_MTF50, fit_peak
 from .focus_range import MIN_EDGES, edge_trend
 from .quality import required_regions
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2              # 2: MTF50 (was MTF at a fixed frequency); a rejected photo costs only itself
+METRIC = "mtf50_cpp"
 HORIZONTAL, VERTICAL = ("top", "bottom"), ("left", "right")
 BALANCED_WEIGHTS = dict(mean=0.5, p10=0.5)      # a design choice, not validated
 
@@ -41,18 +42,18 @@ CRITERIA_LABELS = dict(
     min_trend_edges="edge-width votes that contradict a maximum")
 
 OBJECTIVES = dict(
-    roi_mean=dict(label="ROI average", formula="mean of the regional MTF values", roi=True,
+    roi_mean=dict(label="ROI average", formula="mean of the regional MTF50 values", roi=True,
                   use="Best average detail across the sampled regions inside the sensor circle."),
-    center=dict(label="Center focus", formula="MTF of the chart's center region", roi=False,
+    center=dict(label="Center focus", formula="MTF50 of the chart's center region", roi=False,
                 use="Comparison with a setup focused on the center."),
-    roi_p10=dict(label="ROI uniformity", formula="10th percentile of the regional MTF values (P10)", roi=True,
+    roi_p10=dict(label="ROI uniformity", formula="10th percentile of the regional MTF50 values (P10)", roi=True,
                  use="Protects the weaker regions."),
     balanced=dict(label="Balanced", formula="{mean:g} × mean + {p10:g} × P10".format(**BALANCED_WEIGHTS), roi=True,
                   use="Trades some average sharpness for the weaker regions. The weights are not validated."),
 )
 DEFAULT_OBJECTIVE = "roi_mean"
-INCLUSION_RULE = ("An edge counts when its midpoint lies on or inside the sensor circle and it has a valid measurement "
-                  "in every expected frame at every compared distance and sweep. A region counts with at least one "
+INCLUSION_RULE = ("An edge counts when its midpoint lies on or inside the sensor circle and at least half of "
+                  "the photos at every compared distance and sweep give a valid measurement. A region counts with at least one "
                   "horizontal and one vertical such edge; both orientations and all regions weigh the same. The "
                   "midpoint stands for the whole sampled area, and a square can cross the circle as the distance changes.")
 
@@ -104,7 +105,8 @@ def compared(frames, recipe):
 
 def select_edges(rows, sweeps, positions, ids, roi, chart):
     """Every edge of the chart with its place: {(region, edge): dict(status, reason, samples)}. Status: "complete",
-    "outside" (of the circle somewhere), "incomplete". `samples`: {(sweep, position): mean fixed MTF}."""
+    "outside" (of the circle somewhere), "incomplete" (fewer than half of the photos of some distance are valid).
+    `samples`: {(sweep, position): mean MTF50 of the valid photos}."""
     wanted = {(s, p): ids[s, p] for s in sweeps for p in positions}
     grouped = defaultdict(list)
     for row in rows:
@@ -116,23 +118,25 @@ def select_edges(rows, sweeps, positions, ids, roi, chart):
         for edge in (*HORIZONTAL, *VERTICAL):
             name = f"r{square['row']}_c{square['col']}", edge
             own = grouped[name]
-            good = {r["image_id"] for r in own if r["valid"] and r.get("fixed_mtf") is not None
-                    and math.isfinite(r["fixed_mtf"])}
+            good = [r for r in own if r["valid"] and r.get(METRIC) is not None and math.isfinite(r[METRIC])]
+            enough = lambda some: all(2 * len({r["image_id"] for r in some if (r["repetition"], key(r["commanded_wd_mm"])) == k})
+                                      >= len(expected) for k, expected in wanted.items())
             # A measurement without coordinates cannot be placed in or outside the circle.
             placed = {r["image_id"]: (r["x_px"], r["y_px"]) for r in own
                       if r.get("x_px") is not None and r.get("y_px") is not None}
             within = None if roi is None or not placed else all(inside(roi, *p) for p in placed.values())
             entry = dict(inside=within, samples={})
-            if not total or len(good) < total:
+            if not total or not enough(good):
                 entry.update(status="incomplete", reason=(
                     "no distance was measured completely" if not total else
                     f"valid in {len(good)} of {total} expected frames"), valid_frames=len(good))
-            elif len(good & set(placed)) < total:
+            elif not enough([r for r in good if r["image_id"] in placed]):
                 entry.update(status="incomplete", reason="no coordinates", valid_frames=len(good))
             else:
                 values = defaultdict(list)
-                for r in own:
-                    values[r["repetition"], key(r["commanded_wd_mm"])].append(r["fixed_mtf"])
+                for r in good:
+                    if r["image_id"] in placed:
+                        values[r["repetition"], key(r["commanded_wd_mm"])].append(r[METRIC])
                 entry.update(status="complete", reason="", valid_frames=len(good),
                              samples={k: float(np.mean(v)) for k, v in values.items()})
             result[name] = entry
@@ -140,7 +144,7 @@ def select_edges(rows, sweeps, positions, ids, roi, chart):
 
 
 def regional(entries, region, sweep, p):
-    """MTF of one region at one position: its horizontal and its vertical edges weigh the same."""
+    """MTF50 of one region at one position: its horizontal and its vertical edges weigh the same."""
     groups = [[entries[region, e]["samples"][sweep, p] for e in names if (region, e) in entries]
               for names in (HORIZONTAL, VERTICAL)]
     return float(np.mean([np.mean(g) for g in groups]))
@@ -176,9 +180,9 @@ def _candidate(name, curves, positions, step, criteria):
     for curve in curves:
         y = curve[name]
         best = max(y)
-        fit = fit_peak(curve["wd_mm"], y, min_peak=criteria["min_peak_mtf"] or MIN_PEAK_MTF,
-                       min_span=criteria["min_peak_span"] or MIN_PEAK_SPAN)
-        per_sweep.append(dict(sweep=curve["sweep"], sampled_max_wd_mm=positions[y.index(best)], sampled_max=best,
+        fit = fit_peak(curve["wd_mm"], y, min_peak=criteria["min_peak_mtf"] or MIN_PEAK_MTF50,
+                       min_span=criteria["min_peak_span"] or 0, min_change=MIN_PEAK_CHANGE)
+        per_sweep.append(dict(sweep=curve["sweep"], sampled_max_index=y.index(best), sampled_max_wd_mm=positions[y.index(best)], sampled_max=best,
                               ties_wd_mm=[p for p, v in zip(positions, y) if v == best], fit=fit))
     joint = [float(np.mean(v)) for v in zip(*(c[name] for c in curves))]
     order = sorted(range(len(joint)), key=lambda i: -joint[i])
@@ -311,7 +315,7 @@ def focus_objectives(rows, frames, recipe, chart, settings, *, frame_size, conte
                  "region without a usable edge in both orientations" if name in kept else
                  "never located in a photo" if e["inside"] is None and roi is not None else
                  "no saved circle to compare with" if roi is None else
-                 "not valid in every expected frame"] += 1
+                 "too few valid photos at one or more distances"] += 1
 
     reported = defaultdict(list)
     for frame in frames:
@@ -344,10 +348,10 @@ def focus_objectives(rows, frames, recipe, chart, settings, *, frame_size, conte
         elif definition["roi"] and roi is None:
             problem = roi_problem
         elif definition["roi"] and not regions:
-            problem = "No region inside the sensor circle has a valid horizontal and vertical edge in every expected frame."
+            problem = "No region inside the sensor circle has a valid horizontal and vertical edge at every distance."
         elif name == "center" and not has_center:
-            problem = (f"The chart's center region ({center}) has no valid horizontal and vertical edge in every "
-                       "expected frame. No other region takes its place.")
+            problem = (f"The chart's center region ({center}) has no valid horizontal and vertical edge at every "
+                       "distance. No other region takes its place.")
         if problem:
             entry.update(available=False, candidate=None, checks=[], decision=dict(
                 outcome="unavailable", headline="No reliable optimum", recommended_wd_mm=None, reasons=[problem]))
@@ -360,11 +364,11 @@ def focus_objectives(rows, frames, recipe, chart, settings, *, frame_size, conte
     return dict(
         schema_version=SCHEMA_VERSION, advisory=True, default_objective=DEFAULT_OBJECTIVE,
         recommendations_enabled=all(v is not None for v in criteria.values()), criteria=dict(criteria),
-        frequency_cpp=recipe.fixed_frequency_cpp, roi=roi, roi_problem=roi_problem, inclusion_rule=INCLUSION_RULE,
+        metric=METRIC, roi=roi, roi_problem=roi_problem, inclusion_rule=INCLUSION_RULE,
         percentile_method="linear interpolation between sorted regional values (numpy default)",
         balanced_weights=dict(BALANCED_WEIGHTS), counts=counts, regions=regions,
         center=dict(region=center, inside_circle=None if roi is None or None in center_edges else all(center_edges)),
         compared_sweeps=[s + 1 for s in sweeps], missing_positions=missing, edge_width_votes=votes,
-        edges=[dict(region=r, edge=e, used=v["used"], inside_circle=v["inside"], valid_frames=v["valid_frames"],
+        edges=[dict(region=r, edge=e, used=v["used"], complete=v["status"] == "complete", inside_circle=v["inside"], valid_frames=v["valid_frames"],
                     reason=v["reason"]) for (r, e), v in entries.items()],
         curves=curves, objectives=objectives)

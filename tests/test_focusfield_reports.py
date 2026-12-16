@@ -177,11 +177,11 @@ def test_the_page_shows_the_numbers_of_the_csv_and_json_and_never_recommends(two
     assert not any(word in text for word in ('http://', 'https://')) or text.count('http') == text.count('http://www.w3.org/2000/svg')
     rows = [r for r in csv.DictReader((path / 'sfr_results.csv').open()) if r['valid'] == 'True']
     k, region = 4, next(r for r in data['regions'] if r['role'] == 'center')
-    own = [float(r['fixed_mtf']) for r in rows if r['region'] == region['id'] and r['edge'] == 'top'
+    own = [float(r['mtf50_cpp']) for r in rows if r['region'] == region['id'] and r['edge'] == 'top'
            and r['repetition'] == '1' and abs(float(r['commanded_wd_mm']) - data['positions'][k]) < 1e-6]
     assert region['edges']['top']['mtf'][1][k] == pytest.approx(np.mean(own))
     section, distribution = summary['focus_objectives'], summary['field_distribution']
-    assert section['schema_version'] == 1 and distribution['schema_version'] == 1
+    assert section['schema_version'] == 2 and distribution['schema_version'] == 1
     assert data['modes']['raw']['objectives']['curves'][0]['roi_mean'] == section['curves'][0]['roi_mean']
     for s, sweep in enumerate(distribution['sweeps']):
         for shown, saved in zip(data['modes']['raw']['field']['sweeps'][s]['mtf50'], sweep['mtf50_cpp']):

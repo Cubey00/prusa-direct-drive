@@ -84,7 +84,7 @@ function curveChart(node, {curves, marks = [], band = null, label, recommended =
   for (const v of xt.out) add(svg, "text", {x: X(v), y: H - B + 18, "text-anchor": "middle"}, v.toFixed(xt.digits));
   add(svg, "text", {x: (L + W - R) / 2, y: H - 6, "text-anchor": "middle"},
     shift ? "Local working distance (mm)" : "Printer-derived working distance (mm)");
-  add(svg, "text", {x: 4, y: 12}, axis.name || `MTF at ${D.frequency_cpp} cycles/px`);
+  add(svg, "text", {x: 4, y: 12}, axis.name || "MTF50 (cycles/px)");
   if (axis.zero !== undefined) add(svg, "line", {x1: L, x2: W - R, y1: Y(axis.zero), y2: Y(axis.zero), stroke: "#999"});
   if (floor) add(svg, "line", {x1: L, x2: W - R, y1: Y(D.peak_minimum), y2: Y(D.peak_minimum), stroke: "#777", "stroke-width": 1.5, "stroke-dasharray": "6 4"});
   if (floor) add(svg, "text", {x: L + 4, y: Y(D.peak_minimum) - 5}, `Minimum for an edge's peak ${D.peak_minimum}`);
@@ -206,7 +206,7 @@ function regionDetail() {
     + e.fits.map((f, i) => `sweep ${i + 1}: ${f.tilt_residual_mm === null ? "–" : num(1000 * f.tilt_residual_mm, 0) + " µm"}`).join(", ") + "." : "No accepted peak, so nothing to compare with the fitted plane.");
   if (e.repeat_difference_mm !== null) add(box, "p", {}, `The sweeps' fitted peaks lie ${num(e.repeat_difference_mm)} mm apart.`);
   const table = add(add(box, "div", {class: "scroll"}), "table"), head = add(add(table, "thead"), "tr"), body = add(table, "tbody");
-  for (const t of ["Sweep", "Peak (fitted)", "Best MTF (fitted)", "MTF at nominal (measured)", "MTF at chosen distance (measured)", "Result"]) add(head, "th", {scope: "col"}, t);
+  for (const t of ["Sweep", "Peak (fitted)", "Best MTF50 (fitted)", "MTF50 at nominal (measured)", "MTF50 at chosen distance (measured)", "Result"]) add(head, "th", {scope: "col"}, t);
   e.fits.forEach((f, i) => {
     const row = add(body, "tr");
     for (const t of [sweepName(i), f.valid ? `${num(f.best_wd_mm)} ± ${num(f.fit_uncertainty_mm)} mm` : "–", num(f.best_mtf, 4), num(f.nominal_mtf, 4),
@@ -220,10 +220,10 @@ function regionDetail() {
 }
 // The map's values. key: field of region.maps[orientation]; at: the value belongs to the chosen distance.
 const QUANTITIES = {
-  selected: {label: "MTF at the chosen distance (measured)", key: "mtf", at: true, scale: "mtf"},
-  nominal: {label: "MTF at nominal (measured)", key: "nominal", scale: "mtf"},
+  selected: {label: "MTF50 at the chosen distance (measured)", key: "mtf", at: true, scale: "mtf"},
+  nominal: {label: "MTF50 at nominal (measured)", key: "nominal", scale: "mtf"},
   accepted: {label: "Accepted fits", key: "accepted", scale: "count"},
-  best: {label: "Best fitted MTF, each region at its own distance", key: "best", scale: "mtf"},
+  best: {label: "Best fitted MTF50, each region at its own distance", key: "best", scale: "mtf"},
   offset: {label: "Best-focus offset from nominal (fitted)", key: "offset_um", scale: "offset_um", signed: true},
   tilt: {label: "Apparent tilt residual (fitted)", key: "tilt_um", scale: "tilt_um", signed: true},
 };

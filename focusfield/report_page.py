@@ -12,7 +12,7 @@ import re
 import numpy as np
 
 from .field_maps import display
-from .focus_fit import MIN_PEAK_MTF
+from .focus_fit import MIN_PEAK_MTF50
 from .quality import required_regions
 
 ASSETS = Path(__file__).with_name("report_assets")
@@ -96,7 +96,8 @@ def build_data(summary, recipe, chart, rows, fits, frames, compensated=()):
         for edge in EDGES:
             mean, count = [], []
             for sweep in sweeps:
-                values = [[r["fixed_mtf"] for r in groups[name, edge, sweep, p] if r["valid"]] for p in positions]
+                values = [[r["mtf50_cpp"] for r in groups[name, edge, sweep, p] if r["valid"] and r.get("mtf50_cpp") is not None]
+                          for p in positions]
                 mean.append([_mean(v) for v in values])
                 count.append([len(v) for v in values])
             own = [by_fit[name, edge, s] for s in sweeps]
@@ -105,7 +106,7 @@ def build_data(summary, recipe, chart, rows, fits, frames, compensated=()):
                 mtf=mean, valid_frames=count, rejected=count_reasons(rejected[name, edge]),
                 fits=[dict(valid=f["valid"], reason=f["reason"], explanation=EXPLANATIONS.get(f["reason"], ""),
                            best_wd_mm=f.get("best_wd_mm"), fit_uncertainty_mm=f.get("fit_uncertainty_mm"),
-                           best_mtf=f.get("best_metric"), nominal_mtf=f["nominal_fixed_mtf"],
+                           best_mtf=f.get("best_metric"), nominal_mtf=f["nominal_mtf50_cpp"],
                            tilt_residual_mm=f.get("apparent_plane_residual_mm")) for f in own],
                 repeat_difference_mm=max(peaks) - min(peaks) if len(peaks) > 1 else None)
         maps = {}
@@ -130,7 +131,7 @@ def build_data(summary, recipe, chart, rows, fits, frames, compensated=()):
             for orientation, names in ORIENTATIONS.items():
                 own = [[[shifted[name, e, s, p] for e in names] for p in positions] for s in sweeps]
                 corrected[orientation] = dict(
-                    mtf=[[_mean([r["fixed_mtf"] for r in pair if r["valid"]]) for pair in line] for line in own],
+                    mtf=[[_mean([r["mtf50_cpp"] for r in pair if r["valid"] and r["mtf50_cpp"] is not None]) for pair in line] for line in own],
                     state=[["value" if any(r["valid"] for r in pair) else
                             "outside" if pair[0]["reason"].startswith("outside") else "rejected" for pair in line] for line in own],
                     offset_um=[None if v is None else v + depth[name] for v in maps[orientation]["offset_um"]])
@@ -173,8 +174,8 @@ def build_data(summary, recipe, chart, rows, fits, frames, compensated=()):
             focal=summary["focal_tilt"]),
         alignment=_compact(summary["alignment"]), start_index=start or 0,
         offsets_um=[1000 * (p - recipe.nominal_wd_mm) for p in positions], cell_px=0.9 * float(min(gaps, default=300)),
-        frequency_cpp=recipe.fixed_frequency_cpp, nominal_wd_mm=recipe.nominal_wd_mm,
-        nominal_index=at.get(position(recipe.nominal_wd_mm)), peak_minimum=MIN_PEAK_MTF,
+        nominal_wd_mm=recipe.nominal_wd_mm,
+        nominal_index=at.get(position(recipe.nominal_wd_mm)), peak_minimum=MIN_PEAK_MTF50,
         frames_per_position=recipe.frames_per_position,
         sweeps=[dict(number=s + 1, direction="reverse" if recipe.reverse_alternate and s % 2 else "forward",
                      wd_mm=[_mean([f["wd_mm"] for f in taken[s, p]]) for p in positions],
@@ -490,12 +491,12 @@ def write_page(path, summary, recipe, chart, rows, fits, frames, wd_uncertainty_
                     for name, label in (
                         ("through_focus_curves.png", "Through-focus curves; orientations and repeats preserved in CSV"),
                         ("focus_distance_map.png", "Apparent best focus distance; not intrinsic Petzval curvature"),
-                        ("mtf_20mm_map.png", f"MTF at the fixed nominal {recipe.nominal_wd_mm:g} mm plane"),
-                        ("best_mtf_map.png", "Best fitted regional MTF; each region at its own distance"),
+                        ("mtf_20mm_map.png", f"MTF50 at the fixed nominal {recipe.nominal_wd_mm:g} mm plane"),
+                        ("best_mtf_map.png", "Best fitted regional MTF50; each region at its own distance"),
                         ("apparent_tilt_residual_map.png", "Residual after separately fitted apparent plane")))
     fit_rows = [(f["region"], f["edge"], f["repetition"] + 1, "accepted" if f["valid"] else "rejected",
                  _num(f.get("best_wd_mm")), _num(f.get("fit_uncertainty_mm")), _num(f.get("best_metric")),
-                 _num(f["nominal_fixed_mtf"]), _num(f.get("repeatability_std_mm")), f["reason"]) for f in fits]
+                 _num(f["nominal_mtf50_cpp"]), _num(f.get("repeatability_std_mm")), f["reason"]) for f in fits]
     reasons = "".join(f"<li>{_e(r)}</li>" for r in summary["measurement_rejection_reasons"])
     page = (ASSETS / "page.html").read_text(encoding="utf-8")
     parts = dict(
@@ -510,8 +511,8 @@ def write_page(path, summary, recipe, chart, rows, fits, frames, wd_uncertainty_
         FIT_REASONS=_reason_table("Rejected focus fits", fits),
         EDGE_REASONS=_reason_table("Rejected edge measurements (per edge and frame)", rows),
         FRAME_REASONS=_reason_table("Frames where the chart was not found", frames),
-        FIT_TABLE=_table(("Region", "Edge", "Sweep", "Fit", "Best WD (mm)", "Fit uncertainty (mm)", "Best fitted MTF",
-                          "MTF at nominal", "Repeat SD (mm)", "Reason"), fit_rows, ident="fits"),
+        FIT_TABLE=_table(("Region", "Edge", "Sweep", "Fit", "Best WD (mm)", "Fit uncertainty (mm)", "Best fitted MTF50",
+                          "MTF50 at nominal", "Repeat SD (mm)", "Reason"), fit_rows, ident="fits"),
         DISTANCES=_distances(summary), PLOTS=plots, FREQUENCY=f"{recipe.fixed_frequency_cpp:g}",
         NOMINAL=f"{recipe.nominal_wd_mm:g}", WD_UNCERTAINTY=f"{wd_uncertainty_mm:g}", DATA=embed(data),
         SCRIPT=(ASSETS / "report.js").read_text(encoding="utf-8"))

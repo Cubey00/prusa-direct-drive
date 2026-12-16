@@ -86,10 +86,11 @@ def _leaning(votes):
     return None
 
 
-def propose_range(widths, recipe, wd_limits, *, visible_from=None, circle=None):
+def propose_range(widths, recipe, wd_limits, *, visible_from=None, circle=None, focused=False):
     """`widths`: {(region, edge): [(commanded WD, width), ...]}; `wd_limits`: the fixture's usable
     (closest, farthest) WD; `circle`: the names in `widths` inside the sensor circle, None when the run
-    has no circle. The circle decides the direction when its own edges agree on one.
+    has no circle; `focused`: the MTF50 of the circle already peaks within this sweep. The circle decides
+    alone when it is in focus or its own edges agree; only otherwise does the whole chart.
     Returns dict(direction, votes, circle_votes, circle, message, suggested_recipe or None); `circle` is
     what the edges in the circle say: "closer", "farther", "inside" (the sweep) or None."""
     votes = _count(widths, widths)
@@ -97,32 +98,23 @@ def propose_range(widths, recipe, wd_limits, *, visible_from=None, circle=None):
     verdict = _leaning(in_circle) if in_circle is not None else None
     result = dict(direction=None, votes=votes, circle_votes=in_circle, circle=verdict, message="",
                   suggested_recipe=None)
+    if focused or verdict == "inside":
+        return dict(result, circle="inside", message="The sensor circle is sharpest within this sweep.")
     direction, counted, where = _leaning(votes), votes, ""
     if verdict in ("closer", "farther"):
-        direction, counted, where = verdict, in_circle, " inside the sensor circle"
-    elif verdict == "inside":
-        counted = {k: votes[k] - in_circle[k] for k in votes}
-        where = " outside the sensor circle"
-    if direction not in ("closer", "farther") or not counted[direction]:
+        direction, counted, where = verdict, in_circle, " in the sensor circle"
+    if direction not in ("closer", "farther"):
         return result
     result["direction"] = direction
     start, end, nominal = recipe.wd_start_mm, recipe.wd_end_mm, recipe.nominal_wd_mm
-    seen = (f"{counted[direction]} of {sum(counted.values())} edges with a clear trend{where} get sharper "
-            f"{direction} than this sweep went.")
-    if verdict == "inside":
-        rest = "".join(f", {in_circle[k]} {k} than it went" for k in ("closer", "farther") if in_circle[k])
-        seen = (f"Inside the sensor circle most edges are sharpest within this sweep ({in_circle['inside']} of "
-                f"{sum(in_circle.values())} with a clear trend{rest}). Another sweep would mainly be for the area "
-                f"around the circle: {seen}")
+    seen = f"Sharper {direction} than this sweep ({counted[direction]} of {sum(counted.values())} edges{where})."
     lowest, highest = wd_limits
     chart_limits = direction == "closer" and visible_from is not None and visible_from > lowest
     if chart_limits:
-        why = (f"the size of the chart: closer than {visible_from:.1f} mm its outer squares leave the photo. The "
-               f"measured safe range goes on to {lowest:.1f} mm, so a smaller chart (generated for a shorter "
-               "working distance) allows a closer sweep")
+        why = (f"the chart leaves the photo below {visible_from:.1f} mm; a smaller chart allows down to {lowest:.1f} mm")
         lowest = visible_from
     else:
-        why = f"the measured safe range, which ends at {lowest if direction == 'closer' else highest:.1f} mm"
+        why = f"the safe range ends at {lowest if direction == 'closer' else highest:.1f} mm"
     if direction == "closer":
         lo, hi = max(lowest, start - SEARCH_MM), min(end, start + OVERLAP_MM)
         room, limited = start - lo, lowest > start - SEARCH_MM
@@ -130,7 +122,7 @@ def propose_range(widths, recipe, wd_limits, *, visible_from=None, circle=None):
         lo, hi = max(start, end - OVERLAP_MM), min(highest, end + SEARCH_MM)
         room, limited = hi - end, highest < end + SEARCH_MM
     if room < MIN_GAIN_MM:
-        result["message"] = f"{seen} There is no room to go {direction}. The limit is {why}."
+        result["message"] = f"{seen} No room to go {direction}: {why}."
         return result
     step = next((s for s in STEPS_MM if (hi - lo) / s <= MAX_POSITIONS - 1), STEPS_MM[-1])
     # On the nominal plane's grid, rounded inwards.
@@ -138,9 +130,9 @@ def propose_range(widths, recipe, wd_limits, *, visible_from=None, circle=None):
     last = math.floor((hi - nominal) / step + 1e-6)
     lo, hi = round(nominal + first*step, 3), round(nominal + last*step, 3)
     if last - first < 4:
-        result["message"] = f"{seen} There is no room for a new sweep. The limit is {why}."
+        result["message"] = f"{seen} No room for a new sweep: {why}."
         return result
     result["suggested_recipe"] = dict(wd_start_mm=lo, wd_end_mm=hi, step_mm=step)
-    result["message"] = (f"{seen} Proposed sweep: {lo:g}–{hi:g} mm in steps of {step:g} mm."
-                         + (f" The limit is {why}." if limited else ""))
+    result["message"] = (f"{seen} Proposed sweep: {lo:g}–{hi:g} mm, step {step:g} mm."
+                         + (f" Limit: {why}." if limited else ""))
     return result

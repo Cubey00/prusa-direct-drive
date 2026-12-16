@@ -317,9 +317,8 @@ def tilt_compensation(rows, frames, recipe, chart, section, raw, settings, *, fr
                       if (r["repetition"], r["commanded_wd_mm"]) in ids]
 
     center = required_regions(chart)[0]
-    per_edge = len(sweeps) * len(positions) * recipe.frames_per_position
     names = {(e["region"], e["edge"]) for e in raw["edges"]
-             if e["used"] or (e["region"] == center and raw["objectives"]["center"]["available"] and e["valid_frames"] >= per_edge)}
+             if e["used"] or (e["region"] == center and raw["objectives"]["center"]["available"] and e["complete"])}
     common = shared_positions(positions, offsets, {r for r, _ in names})
     if names and len(common) >= MIN_POSITIONS:
         made, own = stand_in(common, sweeps)

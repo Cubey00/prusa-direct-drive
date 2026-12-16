@@ -267,12 +267,13 @@ class ScanController:
                     measurement_validated=summary.get("measurement_valid", False),
                     measurement_rejection_reasons=summary.get("measurement_rejection_reasons", ["Unvalidated analysis"]))
                 details["focus_range"] = summary.get("focus_range")
+                details["focus_result"] = summary.get("focus_result")
                 for key in ('requested_nominal_wd_mm', 'nominal_plane_measured',
                             'nominal_plane_qa_passed', 'separate_nominal_plane_required'):
                     if key in summary:
                         self.writer.manifest[key] = summary[key]
                 message = (f"Acquisition complete: {len(self.writer.manifest['frames'])} frames; "
-                           f"{summary['valid_focus_fits']} / {summary['total_focus_fits']} valid focus fits. "
+                           f"{(summary.get('focus_result') or {}).get('headline', 'No focus result')}. "
                            f"Measurement valid: {self.writer.manifest['measurement_valid']}")
             elif self.dry_run:
                 message = "Motion-only dry run completed; no images acquired"

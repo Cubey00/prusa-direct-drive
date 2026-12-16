@@ -501,9 +501,9 @@ do a motion-only dry run for the new range, then check the chart and review the 
 goes to that motion check by itself.
 
 The edges inside the run's sensor circle are judged separately (`focus_range.circle_votes` in
-`analysis.json`). When most of them are sharpest within the sweep, the message says so and
-that another sweep is mainly for the area around it. When they agree on a direction, that direction is
-used, whatever the outer squares say. The message also names what limits a closer sweep: the measured safe
+`analysis.json`). When the circle's MTF50 peaks within the sweep, or most of its edges are sharpest there,
+no new sweep is proposed, whatever the outer squares say. When its edges agree on a direction, that
+direction is used. Only a circle without a clear answer leaves it to the whole chart. The message also names what limits a closer sweep: the measured safe
 range, or the size of the chart. A chart generated for a 20 mm working distance loses its outer squares at
 about 14 mm; generate one for a shorter working distance to go closer.
 
@@ -844,16 +844,17 @@ normal, bins at 4×, differentiates, applies a Tukey window and central-derivati
 correction. Gaussian-reference fixtures cover two orientations and multiple blur widths;
 these tests do not establish ISO certification or validate every lens/target/noise case.
 
-MTF50 and fixed-frequency MTF are saved per edge and frame. Focus fits use fixed-frequency
-MTF after averaging frames at a position, fitting each sweep and edge separately. They
+MTF50 and fixed-frequency MTF are saved per edge and frame. Focus fits, scores and maps use
+**MTF50**: out of focus the fixed-frequency MTF has bumps that look like peaks. Fits are made after averaging frames at a position, fitting each sweep and edge separately. They
 require at least five positions, with two positions on either side of the peak. Boundary,
-flat, nonconcave and unstable fits are invalid. The local quadratic's covariance provides
+flat, nonconcave and unstable fits are invalid, as is a peak below an MTF50 of 0.025 or a curve that
+changes less than 5% (`focus_fit.py`). The local quadratic's covariance provides
 statistical fit uncertainty; calibration uncertainty and inter-sweep repeatability are
 separate values, not a complete uncertainty budget. CSV retains sweep direction, so forward
 and reverse results can be compared.
 
-Maps separate horizontal/vertical image-edge groups. Best WD, fixed nominal-plane MTF,
-best fitted MTF and apparent tilt-plane residual are separate outputs. Nominal-plane
+Maps separate horizontal/vertical image-edge groups. Best WD, nominal-plane MTF50,
+best fitted MTF50 and apparent tilt-plane residual are separate outputs. Nominal-plane
 values come only from frames commanded at the requested nominal WD. They are not
 interpolated from neighboring distances or replaced with a peak/midpoint value.
 Missing nominal-plane acquisition leaves those CSV/map values empty and sets
@@ -867,30 +868,41 @@ The fitted plane is labelled **apparent tilt**; subtracting it does not isolate 
 lens curvature. Optical distortion, flatness, chart quality, camera/bed alignment and
 sensor processing remain contributors to measured system performance.
 
+### The result in short
+
+`focusfield/result.py` writes `focus_result` to `analysis.json`, from the average MTF50 over the sensor circle:
+
+| `state` | Meaning |
+|---|---|
+| `found` | Every sweep peaks within one step of the best sample. Gives `sharpest_wd_mm` (mean of the sweeps' peaks), `good_range_mm` (at least 95% of the best MTF50), `nominal_part_of_best` and `center_wd_mm` |
+| `not_reached` | Sharpest at the end of the sweep; `direction` says which way to scan |
+| `unclear` / `unavailable` | No distance; `reason` says why |
+
+`next` is the next step in one line. The distance is measured, not recommended; its absolute value carries `wd_uncertainty_mm`.
+
 ### Choosing one working distance
 
 The report asks which **single** distance is sharpest over the sensor circle, and shows what that
 rests on. It is advice only: it never moves the stage, changes the recipe, or replaces the nominal
 measurement, the QA or the physical validation. `focusfield/objectives.py` calculates it and writes
-`focus_objectives` (schema version 1) to `analysis.json`; the page only draws the stored numbers.
+`focus_objectives` (schema version 2) to `analysis.json`; the page only draws the stored numbers.
 
 | Objective | Score at one distance |
 |---|---|
-| ROI average (default) | Mean of the regional MTF values |
-| Center focus | MTF of the chart's center region, scored even when it lies outside the circle (the report says so) |
+| ROI average (default) | Mean of the regional MTF50 values |
+| Center focus | MTF50 of the chart's center region, scored even when it lies outside the circle (the report says so) |
 | ROI uniformity | 10th percentile of the regional values (P10, linear interpolation); P90 − P10 is shown beside it |
 | Balanced | 0.5 × mean + 0.5 × P10. The weights are a design choice, not validated |
 
-All scores use MTF at the recipe's fixed frequency, at each **sampled** distance and per sweep. The
+All scores use MTF50, at each **sampled** distance and per sweep. The
 average of the edges' own peaks is a different quantity and is not used.
 
 1. The circle is `settings.camera.roi_centre` / `roi_radius` from the run's `manifest.json`, with the
    convention of `pathprogrammer/roi_stats.py`: fractions of the frame, the radius of its shorter side.
    Later changes to the live settings do not matter. Without a valid saved circle only center focus is scored.
-2. An edge counts when its midpoint lies on or inside the circle **and** it is valid in every expected
-   frame at every compared distance and sweep. So a weak region that drops out at one distance cannot
-   improve that distance. One photo in which the chart was not found therefore excludes every edge; the
-   report then shows how many frames each edge was valid in. Everything left out is counted by reason.
+2. An edge counts when its midpoint lies on or inside the circle **and** it is valid in at least half
+   of the photos at every compared distance and sweep. So a weak region that drops out at one distance cannot
+   improve that distance. A rejected photo costs only itself. Everything left out is counted by reason.
 3. Frames are averaged per edge, then top/bottom and left/right. A region needs an edge in both groups;
    groups and regions weigh the same. That is an average over the sampled regions, not over the area.
 4. Sweeps are matched by commanded distance, also in reverse. Of a partial run only complete sweeps are
@@ -904,7 +916,7 @@ peak the report says **No reliable optimum**; a highest sample is then only call
 
 **Recommendations are switched off.** `objectives.CRITERIA` holds eight decision limits and all are
 `None`: not calibrated. While one is `None`, `recommended_wd_mm` stays `null`. The per-edge limits
-(MTF 0.05, span 0.02) and the voting rule of the range proposal are used to *reject*, not to approve.
+(MTF50 0.025, 5% change) and the voting rule of the range proposal are used to *reject*, not to approve.
 Data needed before setting them:
 
 - at least three scans whose best focus lies well inside the sweep, two or more sweeps each, with the
