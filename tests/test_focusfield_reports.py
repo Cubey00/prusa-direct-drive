@@ -48,7 +48,7 @@ def test_known_simulated_focus_surface_and_reports(optical_run):
                  "focus_distance_map.png", "mtf_20mm_map.png", "best_mtf_map.png",
                  "through_focus_curves.png", "report.html"):
         assert (path / name).stat().st_size > 100
-    report = (path / "report.html").read_text()
+    report = (path / "report.html").read_text(encoding='utf-8')
     assert "SIMULATED" in report and "It is not the lens alone" in report
 
 
@@ -104,7 +104,7 @@ def test_completed_acquisition_with_zero_usable_fits_is_not_a_valid_measurement(
     manifest = json.loads((path / 'manifest.json').read_text())
     assert not manifest['measurement_valid'] and manifest['analysis_complete']
     assert (path / 'images/frame_000001.tiff').is_file()
-    assert 'Why provisional?' in (path / 'report.html').read_text()
+    assert 'Why provisional?' in (path / 'report.html').read_text(encoding='utf-8')
 
 
 @pytest.mark.parametrize('mode', ['outside_sweep', 'between_samples'])
@@ -134,7 +134,7 @@ def test_unsampled_nominal_plane_is_explicitly_missing_not_interpolated(optical_
     assert any('Separate measurement at requested' in r for r in summary['qa_rejection_reasons'])
     rows = list(csv.DictReader((path / 'focus_results.csv').open()))
     assert all(not row['nominal_fixed_mtf'] and not row['nominal_mtf50_cpp'] for row in rows)
-    assert f'There are no photos at the planned {recipe.nominal_wd_mm:g} mm.' in (path / 'report.html').read_text()
+    assert f'There are no photos at the planned {recipe.nominal_wd_mm:g} mm.' in (path / 'report.html').read_text(encoding='utf-8')
 
 
 def _embedded(path):

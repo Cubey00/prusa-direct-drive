@@ -29,7 +29,7 @@ def test_a_record_holds_result_configuration_and_checksums_but_nothing_private(t
     run = run_folder(tmp_path)
     before = {p: p.read_bytes() for p in run.rglob("*") if p.is_file()}
     path = record.save(run, tmp_path / "records")
-    text = path.read_text()
+    text = path.read_text(encoding='utf-8')
     saved = json.loads(text)
     assert path.name == f"{run.name}.json" and saved["result"] == FOUND
     assert saved["configuration"]["recipe"] == dict(step_mm=0.25, chart_path="my_chart.json")
