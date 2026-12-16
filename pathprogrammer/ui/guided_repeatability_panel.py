@@ -116,9 +116,9 @@ class JogPad(QWidget):
         layout.addWidget(self.status)
         self.refresh(connected=False, starting=False, moving=False, blocked=False, force=None)
 
-    def refresh(self, *, connected, starting, moving, blocked, force):
-        self.connected, self.moving = connected, moving
-        self.connect_button.setText("Disconnect printer" if connected else "Connecting…" if starting
+    def refresh(self, *, connected, starting, moving, blocked, force, failed=False):
+        self.connected, self.starting, self.moving = connected, starting, moving
+        self.connect_button.setText("Disconnect printer" if connected or failed else "Connecting…" if starting
                                     else "Connect printer")
         self.connect_button.setEnabled(not (moving or blocked))
         self.stop_button.setEnabled(connected and moving)
@@ -235,7 +235,9 @@ class GuidedRepeatabilityPanel(OpticalRepeatabilityPanel):
         self._page(Step.MOUNT, _note("Do these in order and tick them off. To home, use the printer's own screen. The "
                                      "run does not home Z, so do not restart the printer afterwards."),
                    self.holder_ok, self.homed_ok, self.mounted_ok, self.placed_ok)
-        self._page(Step.CENTRE, _note("Connect, then move until the centre cross is at the green mark in the live image. "
+        self._page(Step.CENTRE, _note("Use Move Axis on the printer without connecting here. Only click Connect printer "
+                                      "if you want to use the buttons below. Wait for the connection to finish before moving. "
+                                      "Align the centre cross with the green mark in the live image. "
                                       "Lower the bed before long sideways moves, and stay away from the sensor holder at "
                                       "the front left. The image may be turned: try a small step first. Within 2 mm is "
                                       "good enough. Too dark? Set the LED ring in Printer Controls."),
@@ -421,6 +423,8 @@ class GuidedRepeatabilityPanel(OpticalRepeatabilityPanel):
             if not all(box.isChecked() for box in (self.holder_ok, self.homed_ok, self.mounted_ok, self.placed_ok)):
                 return "Tick off every point."
         elif self.step is Step.CENTRE:
+            if self.jog.starting:
+                return "Wait for the printer connection to finish."
             if self.jog.moving:
                 return "Wait for the move to finish."
             if not self.centred_ok.isChecked():
@@ -575,6 +579,15 @@ class GuidedRepeatabilityPanel(OpticalRepeatabilityPanel):
             self.view.set_image(QImage(str(figure)))
         else:
             self.view.hide()
+
+    def printer_setup_failed(self, reason):
+        """A stalled USB open can restart the printer and invalidate homing."""
+        if self.active or self.simulate.isChecked():
+            return
+        self._forget_setup()
+        if self.step in (Step.CENTRE, Step.REVIEW):
+            self._show_step(Step.MOUNT)
+            self.status.setText(f"{reason} Check the printer and repeat the setup before continuing.")
 
     def _forget_setup(self):
         """Something moved, or a run stopped half-way: home and centre again. The printed sheet stays."""

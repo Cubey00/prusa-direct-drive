@@ -736,6 +736,8 @@ class App:
             try:
                 if self.motion.pending:
                     return done(False, "Wait for the other jog to finish.")
+                if not _connected():  # read_position would open a new USB connection
+                    return done(False, "Printer disconnected. Check homing before reconnecting.")
                 index = "xyz".index(axis)
                 before = read_position()
                 low, high = (*SETTINGS.printer.travel, (0, SETTINGS.printer.z_max))[index]
@@ -895,6 +897,8 @@ class App:
                 def failed():
                     self._gauge_running = False
                     self.progress_label.config(text=f"No force data: {msg}")
+                    if self.link is not None:
+                        self.link.send_printer_ready(False, msg)
                     self.report_error("No force data", msg)
                 self.root.after(0, failed)
                 return
@@ -904,11 +908,15 @@ class App:
                 pos = read_position()
             except Exception as e:
                 print(f"Initial position read failed: {e}")
+                if self.link is not None:
+                    self.link.send_printer_ready(False, f"Initial position read failed: {e}")
                 pos = None
 
             def started():
                 self.gauge.start()
                 if pos:
+                    if self.link is not None:
+                        self.link.send_printer_ready(True)
                     for k, v in zip("xyz", pos):
                         if self.gauge.pos[k] is None:
                             self.gauge.pos[k] = v

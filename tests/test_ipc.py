@@ -13,6 +13,8 @@ def test_roundtrip():
         cli = CalibratorClient(srv.port, srv.key)
         assert cli.connected
         assert q.get(timeout=5)["type"] == "hello"
+        cli.send_printer_ready(True)
+        assert q.get(timeout=5) == {"v": 1, "type": "printer_ready", "ok": True, "message": ""}
         cli.send_position("F1", 1.5, 2.5, 3.5)
         m = q.get(timeout=5)
         assert (m["type"], m["point"], m["x"], m["y"], m["z"]) == ("position", "F1", 1.5, 2.5, 3.5)
