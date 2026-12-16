@@ -18,7 +18,7 @@ from .data import atomic_json
 from .field_maps import field_distribution
 from .focus_range import closest_visible_wd, propose_range
 from .focus_fit import MIN_PEAK_MTF, MIN_PEAK_SPAN, apparent_plane, fit_peak
-from .objectives import focus_objectives
+from .objectives import focus_objectives, inside, saved_roi
 from .optical_distance import verify_working_distance
 from .sfr import edge_width, slanted_edge
 from .report_page import write_page
@@ -289,7 +289,8 @@ def analyze_run(path, *, allow_partial=False, should_abort=lambda: False, acquis
             warning_frames=warnings, total_frames=len(distances), potentially_invalid=bool(warnings))
         manifest["optical_distance_potentially_invalid"] = bool(warnings)
     if qa_reasons:
-        summary["focus_range"] = _focus_range(chart, recipe, manifest["wd_calibration"], widths, nearest)
+        summary["focus_range"] = _focus_range(chart, recipe, manifest["wd_calibration"], widths, nearest,
+                                              _in_circle(results, manifest.get("settings"), frame_size))
     summary["focus_objectives"] = focus_objectives(
         results, detection, recipe, chart, manifest.get("settings"), frame_size=frame_size, context=_run_checks(summary))
     summary["field_distribution"] = field_distribution(results, detection, recipe, chart, frame_size)
@@ -339,7 +340,20 @@ def _run_checks(summary):
     ]
 
 
-def _focus_range(chart, recipe, calibration, widths, nearest):
+def _in_circle(results, settings, frame_size):
+    """The edges that stay in the run's sensor circle in every photo they were placed in; None without a circle."""
+    roi, _ = saved_roi(settings, frame_size)
+    if roi is None:
+        return None
+    placed = {}
+    for r in results:
+        if r.get("x_px") is not None and r.get("y_px") is not None:
+            name = r["region"], r["edge"]
+            placed[name] = placed.get(name, True) and inside(roi, r["x_px"], r["y_px"])
+    return {name for name, within in placed.items() if within}
+
+
+def _focus_range(chart, recipe, calibration, widths, nearest, circle=None):
     """The sweep to run next when this one did not reach best focus (advice only)."""
     fields = FocusFixture.__dataclass_fields__
     fixture = FocusFixture(**{k: v for k, v in calibration.items() if k in fields})
@@ -347,7 +361,7 @@ def _focus_range(chart, recipe, calibration, widths, nearest):
     visible = None
     if nearest is not None and recipe.lens_calibration is not None:
         visible = closest_visible_wd(chart, nearest[1], recipe.lens_calibration, nearest[0])
-    return propose_range(widths, recipe, limits, visible_from=visible)
+    return propose_range(widths, recipe, limits, visible_from=visible, circle=circle)
 
 
 def _plots(path, fits, rows, nominal):
