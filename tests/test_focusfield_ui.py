@@ -615,3 +615,16 @@ def test_the_standard_lens_is_loaded_for_its_camera_in_real_mode(window, tmp_pat
     panel.apply_standard_lens()
     panel.update_lens_label()
     assert panel.recipe.lens_calibration is None and "is for camera CAM-1, not CAM-2" in panel.lens_label.text()
+
+
+def test_the_slanted_squares_are_solid_black_by_default(tmp_path):
+    """Grey prints as a pattern of lines with stepped edges (2026-12-16), and the MTF is measured there."""
+    import re
+
+    from focusfield.generate_chart import build_parser, generate_chart
+
+    chart = tmp_path / "chart.svg"
+    generate_chart(build_parser().parse_args(["--output", str(chart)]))
+    colors = {color.upper() for color in re.findall(r'fill="(#[0-9A-Fa-f]{6})"', chart.read_text(encoding="utf-8"))}
+    assert "#404040" not in colors
+    assert build_parser().parse_args([]).edge_color == "#000000"

@@ -83,7 +83,9 @@ preserves actual size. For sheets too large for a single A4 page, save an SVG an
 The equivalent CLI command adds `--with-checkerboard`; use a `.pdf` output to get A4.
 For other generator
 options use the CLI, then **Use existing layout…**. The default is 31 slanted squares
-(5 × 7 grid) and four unique `DICT_4X4_50` markers, IDs 0/1/2/3. The markers sit one grid
+(5 × 7 grid) and four unique `DICT_4X4_50` markers, IDs 0/1/2/3. The squares are solid black:
+a printer turns grey into a pattern of dots or lines, and the measured edges then come out stepped
+(`--edge-color` sets another color; the supplied SVG still has the old dark grey squares). The markers sit one grid
 step in from the corners, in place of the four squares there, and are as large as fits
 between the squares (at most 8 mm; `--marker-size` sets it). The extreme corners of a
 wide-angle lens are squashed, out of focus and dark, and markers there could not be decoded;

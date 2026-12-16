@@ -368,8 +368,9 @@ def build_parser():
                         help="Minimum white space around ArUco markers, in mm")
     parser.add_argument("--angle", type=float, default=5.0,
                         help="Slanted edge angle in degrees (default: 5)")
-    parser.add_argument("--edge-color", default="#404040",
-                        help="Slanted square color, in SVG hex RGB; marker remains black")
+    parser.add_argument("--edge-color", default="#000000",
+                        help="Slanted square color, in SVG hex RGB (default: solid black; printers turn "
+                             "grey into a pattern of dots or lines, which roughens the measured edges)")
     parser.add_argument("--with-checkerboard", action="store_true",
                         help="Add a lens checkerboard and a manual focus star to the sheet")
     parser.add_argument("--focus-distance-mm", type=float, default=None,
