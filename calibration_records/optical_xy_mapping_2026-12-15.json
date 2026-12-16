@@ -1,0 +1,53 @@
+{
+  "calibration_id": "xy-20261215T120530-157ebfb6",
+  "fixture_id": "sems mount",
+  "camera_serial": "4110097721",
+  "measured": true,
+  "clearance_verified": true,
+  "jacobian_px_per_mm": [
+    [
+      -0.29687499999999994,
+      -86.52221679687499
+    ],
+    [
+      -87.92413330078122,
+      -0.00366210937499999
+    ]
+  ],
+  "optical_center_px": [
+    2099.759765625,
+    1347.618408203125
+  ],
+  "image_size_px": [
+    4056,
+    3040
+  ],
+  "valid_radius_px": 55.292035532166246,
+  "uncertainty_px": 2.2872779321494154,
+  "residual_px": 2.3890913380967933,
+  "max_residual_px": 12.0,
+  "safe_x_mm": [
+    73.0,
+    113.0
+  ],
+  "safe_y_mm": [
+    126.0,
+    166.0
+  ],
+  "safe_z_mm": [
+    39.0,
+    71.0
+  ],
+  "housing_radius_mm": 1.0,
+  "housing_below_nozzle_mm": 1.0,
+  "target_height_mm": 0.1,
+  "clearance_margin_mm": 2.0,
+  "method": "Fixed-Z checkerboard, four axis moves, two diagonal checks and two returns",
+  "operator": "Stef",
+  "measured_at": "2026-12-15T12:06:15.902976+00:00",
+  "sample_center_px": [
+    2099.759765625,
+    1347.618408203125
+  ],
+  "sample_z_mm": 46.0
+}
